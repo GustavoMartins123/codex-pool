@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +39,7 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 			"gemini-3.8-flash-high": {ID: "gemini-3.8-flash-high", DisplayName: "Gemini 3.8 Flash (High)"},
 			"gemini-pro-agent":      {ID: "gemini-pro-agent", DisplayName: "Gemini 3.1 Pro (High)"},
 			"gemini-4-neon-xhigh":   {ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (XHigh)"},
+			"gemini-3.1-flash-lite": {ID: "gemini-3.1-flash-lite", DisplayName: "Gemini 3.1 Flash Lite"},
 		},
 	})
 
@@ -53,8 +60,20 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 		upstreamModel = envelope.Model
 		mu.Unlock()
 		if r.URL.Path == "/v1internal:countTokens" {
+			var count struct {
+				Request struct {
+					Model    string            `json:"model"`
+					Contents []json.RawMessage `json:"contents"`
+				} `json:"request"`
+			}
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&count); err != nil || count.Request.Model != "models/gemini-3.8-flash-high" || len(count.Request.Contents) != 1 {
+				http.Error(w, "invalid Code Assist countTokens request", http.StatusBadRequest)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"response":{"totalTokens":7}}`)
+			_, _ = io.WriteString(w, `{"totalTokens":7}`)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -75,11 +94,13 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 	apiKey := generateGeminiAPIKey(jwtSecret, &PoolUser{ID: identity, Email: "agy@pool.local", PlanType: "pro", CreatedAt: time.Now()})
 
 	upstreamBase, _ := url.Parse(upstream.URL)
+	antigravity := NewAntigravityProvider(upstreamBase, upstreamBase)
+	antigravity.runtime = rt
 	registry := NewProviderRegistry(
 		NewCodexProvider(upstreamBase, upstreamBase, nil),
 		NewClaudeProvider(upstreamBase),
 		NewGeminiProvider(upstreamBase, upstreamBase),
-		NewAntigravityProvider(upstreamBase, upstreamBase),
+		antigravity,
 	)
 	antiAcc := &Account{Type: AccountTypeAntigravity, ID: accountID, AccessToken: "anti-token", google: googleAccountState{ProjectID: "proj-1"}, PlanType: "pro"}
 	h := &proxyHandler{
@@ -190,7 +211,7 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 		t.Fatalf("stream response missing SSE payload:\n%s", streamBody)
 	}
 
-	// 5. countTokens unwraps the upstream JSON response.
+	// The public and Code Assist endpoints count the same original contents.
 	resp = post("/v1beta/models/gemini-3.8-flash-high:countTokens", apiKey, contents)
 	countBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -205,6 +226,17 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 		t.Fatalf("upstream calls = %v", upstreamCalls)
 	}
 	mu.Unlock()
+	for path, body := range map[string]string{
+		"/v1beta/models/gemini-3.8-flash-high:countTokens": `{"generateContentRequest":` + contents + `}`,
+		"/v1internal:countTokens":                          `{"request":{"model":"models/gemini-3.8-flash-high","contents":[{"parts":[{"text":"test"}]}]}}`,
+	} {
+		resp = post(path, apiKey, body)
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || string(got) != `{"totalTokens":7}` {
+			t.Fatalf("%s status=%d body=%s err=%v", path, resp.StatusCode, got, err)
+		}
+	}
 
 	// 6. agy sends the base model and carries the tier as a thinking level.
 	tiered := `{"contents":[{"role":"user","parts":[{"text":"Reply with exactly: pool-ok"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"XHIGH"}}}`
@@ -219,6 +251,97 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 		t.Fatalf("gemini-4-neon with thinkingLevel XHIGH resolved upstream to %q, want gemini-4-neon-xhigh", upstreamModel)
 	}
 	mu.Unlock()
+
+	resp = post("/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent?alt=sse", apiKey, contents)
+	monitorBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(monitorBody), "pool-ok") {
+		t.Fatalf("Flash Lite monitor status = %d body=%s", resp.StatusCode, monitorBody)
+	}
+	mu.Lock()
+	monitorModel := upstreamModel
+	mu.Unlock()
+	if monitorModel != "gemini-3.1-flash-lite" {
+		t.Fatalf("Flash Lite monitor reached upstream as %q", monitorModel)
+	}
+
+	t.Run("installed CLI during account reload", func(t *testing.T) {
+		cli := os.Getenv("AGY_E2E_BINARY")
+		if cli == "" {
+			t.Skip("set AGY_E2E_BINARY to exercise the installed Antigravity CLI")
+		}
+		dir := t.TempDir()
+		accountDir := filepath.Join(dir, "antigravity")
+		if err := os.Mkdir(accountDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, _ := rt.models.AccountSnapshot(accountID)
+		data, err := json.Marshal(AntigravityAuthJSON{AccessToken: "test", ProjectID: "proj-1", ModelSnapshot: &snapshot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(accountDir, accountID+".json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		vault := credentialVault{store: inspectingReloadStore{beforeDecode: func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, cli, "-p", "Reply only with pool-ok. Do not use tools.", "--model", "gemini-4-neon-xhigh", "--output-format", "json")
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "GOOGLE_GEMINI_BASE_URL="+proxy.URL, "GEMINI_API_KEY="+apiKey)
+			output, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("agy failed: %v, output: %.600s", err, output)
+			}
+			if !json.Valid(output) || !bytes.Contains(output, []byte("pool-ok")) {
+				t.Fatalf("unexpected agy output: %.600s", output)
+			}
+		}}}
+		if _, err := loadPool(dir, registry, vault); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if upstreamModel != "gemini-4-neon-xhigh" {
+			t.Fatalf("agy reached upstream as %q during reload", upstreamModel)
+		}
+	})
+
+	t.Run("one-shot monitors at conversation capacity", func(t *testing.T) {
+		// Leave exactly one slot: a regular turn needs both its conversation
+		// and model pin, whereas a monitor needs neither.
+		for i := 0; ; i++ {
+			h.pool.mu.RLock()
+			size := len(h.pool.convPin)
+			h.pool.mu.RUnlock()
+			if size >= maxPinsPerPrincipal-1 {
+				break
+			}
+			if err := h.pool.pinForUser(identity, fmt.Sprintf("existing-%d", i), accountID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := 0; i < 3; i++ {
+			body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"You are a safety and security rater overseeing Jetski, trajectory %d"}]}],"generationConfig":{"thinkingConfig":{}}}`, i)
+			resp := post("/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent", apiKey, body)
+			got, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 200 || !bytes.Contains(got, []byte("pool-ok")) {
+				t.Fatalf("monitor %d: %d %s", i, resp.StatusCode, got)
+			}
+		}
+		resp := post("/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent", apiKey, strings.ReplaceAll(contents, "pool-ok", "new conversation"))
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 429 || !bytes.Contains(got, []byte("conversation_pin_quota_exceeded")) {
+			t.Fatalf("expected the conversation limit, got %d %s", resp.StatusCode, got)
+		}
+		h.pool.mu.RLock()
+		defer h.pool.mu.RUnlock()
+		if len(h.pool.convPin) != maxPinsPerPrincipal-1 {
+			t.Fatal("failed allocation left a partial conversation pin")
+		}
+	})
 }
 
 func TestAntigravityTieredModelResolvesThinkingLevel(t *testing.T) {
@@ -279,6 +402,17 @@ func TestDerivedGeminiConversationIDFollowsTheFirstUserTurn(t *testing.T) {
 	}
 	const path = "/v1beta/models/gemini-4-neon:streamGenerateContent"
 	first := derivedGeminiConversationID(path, "user-a", turn("fix the build"))
+	const flashPath = "/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent"
+	if got := derivedGeminiConversationID(flashPath, "user-a", turn("fix the build")); got != first {
+		t.Fatalf("ordinary Flash Lite chat lost its conversation: %q", got)
+	}
+	const sonarPath = "/v1beta/models/gemini-4-hydrogen-sonar:streamGenerateContent"
+	if got := derivedGeminiConversationID(sonarPath, "user-a", turn("evaluate this trajectory")); got != "" {
+		t.Fatalf("one-shot Sonar evaluation created a conversation: %q", got)
+	}
+	if got := derivedGeminiConversationID(sonarPath, "user-a", turn("fix the build", "done", "run tests")); got != first {
+		t.Fatalf("multi-turn Sonar chat lost its conversation: %q", got)
+	}
 	if first == "" {
 		t.Fatal("no conversation id derived for a native Gemini request")
 	}

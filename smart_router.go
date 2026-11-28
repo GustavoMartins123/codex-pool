@@ -444,8 +444,14 @@ func (p *poolState) selectSmartRoute(req routing.Request) routeSelection {
 		return routeSelection{Policy: req.Profile, Reasons: []string{"circuit_unavailable:" + scope}}
 	}
 	if req.ConversationID != "" {
-		if err := p.pinForUserLocked(req.UserID, req.ConversationID, selected.account.ID, now); err != nil {
-			return routeSelection{Policy: req.Profile, Reasons: []string{err.Error()}}
+		var err error
+		if req.Mode == routing.MatchModelFamily {
+			err = p.pinAntigravityConversationLocked(req, model, selected.account.ID, now)
+		} else {
+			err = p.pinForUserLocked(req.UserID, req.ConversationID, selected.account.ID, now)
+		}
+		if err != nil {
+			return routeSelection{Policy: req.Profile, Err: err, Reasons: []string{err.Error()}}
 		}
 	}
 	decision := routeSelection{Account: selected.account, Policy: req.Profile, Score: selected.score.Score}

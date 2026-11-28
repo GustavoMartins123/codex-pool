@@ -28,6 +28,18 @@ func TestAstraCostThreshold(t *testing.T) {
 	}
 }
 
+func TestAstra62AndNeonPublishedPrices(t *testing.T) {
+	pd := testPricingData(t)
+	for model, want := range map[string]ModelPricing{
+		"gpt-6.2-astra":                   TieredPricing(8, 40, 0.4, 10, 272000, 16, 60, 0.8, 20),
+		"antigravity/gemini-4-neon-xhigh": FlatPricing(3, 15, 0.15, 0),
+	} {
+		if got, ok := pd.LookupPricing(model); !ok || got != want {
+			t.Errorf("%s: got %+v, want %+v", model, got, want)
+		}
+	}
+}
+
 func TestNonCodexReasoningCost(t *testing.T) {
 	pd := testPricingData(t)
 	for _, provider := range []account.AccountType{account.AccountTypeGemini, account.AccountTypeAntigravity, account.AccountTypeClaude} {

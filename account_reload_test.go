@@ -1,10 +1,63 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/credstore"
 )
+
+type inspectingReloadStore struct {
+	credstore.PlainStore
+	beforeDecode func()
+}
+
+func (s inspectingReloadStore) Decode(data []byte) ([]byte, error) {
+	s.beforeDecode()
+	return s.PlainStore.Decode(data)
+}
+
+func TestReloadPublishesCompleteAntigravityInventory(t *testing.T) {
+	const monitor = "gemini-3.1-flash-lite"
+	provider := NewAntigravityProvider(nil, nil)
+	registry := NewProviderRegistry(nil, nil, nil, provider)
+	rt := provider.antigravityRuntime()
+	rt.models.ReplaceAccount("old", AntigravityAccountSnapshot{
+		Models: map[string]AntigravityModelInfo{monitor: {ID: monitor}},
+	})
+	dir := t.TempDir()
+	accountDir := filepath.Join(dir, "antigravity")
+	if err := os.Mkdir(accountDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first.json", "second.json"} {
+		data := []byte(`{"access_token":"test","project_id":"test","model_snapshot":{"models":{"gemini-4-neon-xhigh":{"id":"gemini-4-neon-xhigh"}}}}`)
+		if err := os.WriteFile(filepath.Join(accountDir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := 0
+	vault := credentialVault{store: inspectingReloadStore{beforeDecode: func() {
+		reads++
+		resolved := antigravityTieredModel(rt, monitor+"-preview", nil)
+		if resolved != monitor || !shouldRouteAntigravityModel(rt, resolved) {
+			t.Fatalf("monitor lost its Antigravity route while reading account %d", reads)
+		}
+		if _, visible := rt.models.AccountSnapshot("first"); visible {
+			t.Fatal("a partially loaded inventory was visible")
+		}
+	}}}
+	if _, err := loadPool(dir, registry, vault); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 || rt.models.Supports("old", monitor) ||
+		!rt.models.Supports("first", "gemini-4-neon-xhigh") || !rt.models.Supports("second", "gemini-4-neon-xhigh") {
+		t.Fatal("reload did not replace the complete inventory")
+	}
+}
 
 func TestMergeReloadedAccountsPreservesRuntimeState(t *testing.T) {
 	cooldown := time.Now().Add(30 * time.Minute).UTC()
