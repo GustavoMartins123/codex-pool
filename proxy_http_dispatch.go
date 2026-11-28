@@ -277,7 +277,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 		if errClass != errclass.None {
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			resp.Body.Close()
-			errBody = bodyForInspection(nil, errBody)
+			errBody = httpwire.BodyForInspection(nil, errBody)
 			errBodyStr := string(errBody)
 			if provider.WireFormat() == WireResponses && resp.StatusCode == http.StatusNotFound && errclass.IsCodexItemReference(errBody) {
 				errClass = errclass.Invalid

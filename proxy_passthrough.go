@@ -78,7 +78,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	passthroughTranslateDir := wire.TranslateNone
 	compactRequest := providerType == AccountTypeCodex && r.Method == http.MethodPost && isCompactPath(path)
 	if compactRequest {
-		decoded, changed, err := decodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes)
+		decoded, changed, err := httpwire.DecodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

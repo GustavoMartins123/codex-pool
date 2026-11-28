@@ -424,7 +424,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
 		// Log the error response body for debugging
 		if h.cfg.debug.Load() {
-			decompressed := bodyForInspection(nil, errBody)
+			decompressed := httpwire.BodyForInspection(nil, errBody)
 			log.Printf("[%s] got %d from upstream, body: %s", reqID, resp.StatusCode, safeText(decompressed))
 		}
 		acc.mu.Lock()
@@ -463,7 +463,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 				if h.cfg.debug.Load() && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 					retryErrBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 					_ = resp.Body.Close()
-					decompressed := bodyForInspection(nil, retryErrBody)
+					decompressed := httpwire.BodyForInspection(nil, retryErrBody)
 					log.Printf("[%s] after refresh retry got %d, body: %s", reqID, resp.StatusCode, safeText(decompressed))
 					// Recreate body for downstream processing
 					resp.Body = io.NopCloser(bytes.NewReader(retryErrBody))

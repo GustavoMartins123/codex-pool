@@ -310,7 +310,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 		return
 	}
-	if decoded, changed, err := decodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes); err != nil {
+	if decoded, changed, err := httpwire.DecodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	} else if changed {
@@ -341,7 +341,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	if len(inspect) == 0 {
 		inspect = bodySample
 	}
-	inspect = bodyForInspection(r, inspect)
+	inspect = httpwire.BodyForInspection(r, inspect)
 	var originalObject map[string]any
 	originalJSONErr := json.Unmarshal(inspect, &originalObject)
 	if originalJSONErr != nil {
@@ -545,7 +545,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			capped, previous, changed := effortcap.CapBody(bodyBytes, limit)
 			if changed {
 				bodyBytes = capped
-				inspect = bodyForInspection(r, capped)
+				inspect = httpwire.BodyForInspection(r, capped)
 				if json.Unmarshal(inspect, &originalObject) != nil {
 					originalObject = nil
 				}

@@ -481,7 +481,7 @@ func TestDecodeZstdRequestBodyEnablesGrokRouting(t *testing.T) {
 	compressed := encoder.EncodeAll(plain, nil)
 	encoder.Close()
 
-	decoded, changed, err := decodeRequestBody("zstd", compressed, 1<<20)
+	decoded, changed, err := httpwire.DecodeRequestBody("zstd", compressed, 1<<20)
 	if err != nil {
 		t.Fatalf("decode zstd request: %v", err)
 	}
