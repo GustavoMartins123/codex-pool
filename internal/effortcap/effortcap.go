@@ -1,4 +1,4 @@
-package main
+package effortcap
 
 import (
 	"encoding/json"
@@ -8,11 +8,11 @@ import (
 	"codex-pool-proxy/internal/poolid"
 )
 
-// codexEffortRank orders Codex reasoning efforts from cheapest to most
+// effortRank orders Codex reasoning efforts from cheapest to most
 // expensive. Reasoning tokens bill as output, so an uncapped xhigh client
 // burns subscription quota far faster than its request count suggests.
 // Unranked values (unknown future efforts) are left untouched.
-var codexEffortRank = map[string]int{
+var effortRank = map[string]int{
 	"none":    0,
 	"minimal": 1,
 	"low":     2,
@@ -22,26 +22,26 @@ var codexEffortRank = map[string]int{
 	"max":     6,
 }
 
-// effortCap clamps Codex reasoning effort for specific principals and
+// Cap clamps Codex reasoning effort for specific principals and
 // origins. Matching is by pool user ID (with or without the "-c-" client
 // suffix) and by raw client IP, so a single noisy machine can be capped
 // without affecting the rest of that principal's clients.
-type effortCap struct {
+type Cap struct {
 	mu           sync.RWMutex
 	users        map[string]string
 	origins      map[string]string
 	dynamicUsers map[string]string
 }
 
-func newEffortCap(users, origins map[string]string) *effortCap {
-	c := &effortCap{
+func New(users, origins map[string]string) *Cap {
+	c := &Cap{
 		dynamicUsers: make(map[string]string),
 	}
-	c.reload(users, origins)
+	c.Reload(users, origins)
 	return c
 }
 
-func (c *effortCap) reload(users, origins map[string]string) {
+func (c *Cap) Reload(users, origins map[string]string) {
 	normalized := func(cfg map[string]string) map[string]string {
 		out := make(map[string]string, len(cfg))
 		for key, effort := range cfg {
@@ -50,7 +50,7 @@ func (c *effortCap) reload(users, origins map[string]string) {
 			if key == "" || effort == "" {
 				continue
 			}
-			if _, ok := codexEffortRank[effort]; !ok {
+			if _, ok := effortRank[effort]; !ok {
 				continue
 			}
 			out[key] = effort
@@ -63,7 +63,7 @@ func (c *effortCap) reload(users, origins map[string]string) {
 	c.origins = normalized(origins)
 }
 
-func (c *effortCap) setDynamicUser(userID, effort string) {
+func (c *Cap) SetDynamicUser(userID, effort string) {
 	if c == nil {
 		return
 	}
@@ -78,15 +78,15 @@ func (c *effortCap) setDynamicUser(userID, effort string) {
 		delete(c.dynamicUsers, userID)
 		return
 	}
-	if _, ok := codexEffortRank[effort]; ok {
+	if _, ok := effortRank[effort]; ok {
 		c.dynamicUsers[userID] = effort
 	}
 }
 
-// limitFor returns the strictest configured cap for this identity, or "" when
+// LimitFor returns the strictest configured cap for this identity, or "" when
 // the request is unrestricted. A principal-wide rule and a per-client or
 // per-IP rule can both match; the cheaper effort wins.
-func (c *effortCap) limitFor(userID, clientIP string) string {
+func (c *Cap) LimitFor(userID, clientIP string) string {
 	if c == nil {
 		return ""
 	}
@@ -101,7 +101,7 @@ func (c *effortCap) limitFor(userID, clientIP string) string {
 		if candidate == "" {
 			return
 		}
-		if best == "" || codexEffortRank[candidate] < codexEffortRank[best] {
+		if best == "" || effortRank[candidate] < effortRank[best] {
 			best = candidate
 		}
 	}
@@ -123,14 +123,14 @@ func (c *effortCap) limitFor(userID, clientIP string) string {
 	return best
 }
 
-// capCodexEffortValue clamps obj["reasoning"]["effort"] to limit. It reports
+// capValue clamps obj["reasoning"]["effort"] to limit. It reports
 // the effort that was replaced so callers can log the override, and whether
 // the object changed.
-func capCodexEffortValue(obj map[string]any, limit string) (previous string, changed bool) {
+func capValue(obj map[string]any, limit string) (previous string, changed bool) {
 	if obj == nil || limit == "" {
 		return "", false
 	}
-	ceiling, ok := codexEffortRank[limit]
+	ceiling, ok := effortRank[limit]
 	if !ok {
 		return "", false
 	}
@@ -143,7 +143,7 @@ func capCodexEffortValue(obj map[string]any, limit string) (previous string, cha
 	if current == "" {
 		return "", false
 	}
-	rank, known := codexEffortRank[current]
+	rank, known := effortRank[current]
 	if !known || rank <= ceiling {
 		return "", false
 	}
@@ -152,10 +152,10 @@ func capCodexEffortValue(obj map[string]any, limit string) (previous string, cha
 	return current, true
 }
 
-// capCodexEffortInBody clamps reasoning effort in a flat Responses body or a
+// CapBody clamps reasoning effort in a flat Responses body or a
 // nested websocket "response.create" envelope. The body is returned unchanged
 // when no cap applies, so non-matching traffic pays no re-encoding cost.
-func capCodexEffortInBody(body []byte, limit string) (out []byte, previous string, changed bool) {
+func CapBody(body []byte, limit string) (out []byte, previous string, changed bool) {
 	if len(body) == 0 || limit == "" {
 		return body, "", false
 	}
@@ -168,9 +168,9 @@ func capCodexEffortInBody(body []byte, limit string) (out []byte, previous strin
 		return body, "", false
 	}
 
-	previous, changed = capCodexEffortValue(obj, limit)
+	previous, changed = capValue(obj, limit)
 	if response, ok := obj["response"].(map[string]any); ok {
-		nestedPrev, nestedChanged := capCodexEffortValue(response, limit)
+		nestedPrev, nestedChanged := capValue(response, limit)
 		if nestedChanged {
 			obj["response"] = response
 			changed = true
@@ -188,4 +188,16 @@ func capCodexEffortInBody(body []byte, limit string) (out []byte, previous strin
 		return body, "", false
 	}
 	return encoded, previous, true
+}
+
+// Known reports whether effort is a ranked reasoning effort.
+func Known(effort string) bool {
+	_, ok := effortRank[effort]
+	return ok
+}
+
+// Exceeds reports whether effort ranks above limit. Unranked values rank as
+// the cheapest effort.
+func Exceeds(effort, limit string) bool {
+	return effortRank[effort] > effortRank[limit]
 }

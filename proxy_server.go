@@ -16,6 +16,7 @@ import (
 	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/ctxstore"
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/fsperm"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/pacing"
@@ -410,7 +411,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		duckAnalytics:        duckAnalytics,
 		pricing:              prices,
 		aliases:              modelalias.New(cfg.modelAliases),
-		effortCap:            newEffortCap(cfg.maxReasoningEffortByUser, cfg.maxReasoningEffortByOrigin),
+		effortCap:            effortcap.New(cfg.maxReasoningEffortByUser, cfg.maxReasoningEffortByOrigin),
 		bruteForce:           bruteforce.New(),
 		accountLocks:         bruteforce.NewWithPolicy(accountLockMaxFailures, accountLockDuration),
 		metrics:              newMetrics(),
@@ -435,9 +436,9 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		passport.mu.RLock()
 		for _, pr := range passport.principals {
 			if pr.MaxReasoningEffort != "" {
-				h.effortCap.setDynamicUser(pr.ID, pr.MaxReasoningEffort)
+				h.effortCap.SetDynamicUser(pr.ID, pr.MaxReasoningEffort)
 				if pr.Username != "" {
-					h.effortCap.setDynamicUser(pr.Username, pr.MaxReasoningEffort)
+					h.effortCap.SetDynamicUser(pr.Username, pr.MaxReasoningEffort)
 				}
 			}
 		}

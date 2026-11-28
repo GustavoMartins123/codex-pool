@@ -12,6 +12,7 @@ import (
 
 	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/routing"
 
@@ -46,7 +47,7 @@ func TestSecurityPrivilegeEscalation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cap := newEffortCap(nil, nil)
+	cap := effortcap.New(nil, nil)
 	h := &proxyHandler{
 		cfg:       &config{},
 		passport:  p,
@@ -340,7 +341,7 @@ func TestSecurityEffortCapBypassDefense(t *testing.T) {
 	}))
 
 	// Limit victim to medium
-	h.effortCap = newEffortCap(map[string]string{principal: "medium"}, nil)
+	h.effortCap = effortcap.New(map[string]string{principal: "medium"}, nil)
 
 	// Attempt bypass 1: Sending model with suffix "-xhigh"
 	body1 := `{"model":"gpt-5.5-xhigh","stream":true,"reasoning":{"effort":"low"},"input":"test"}`
@@ -438,8 +439,8 @@ func TestSecurityClientIPHeaderSpoofing(t *testing.T) {
 	}
 
 	// 3. Untrusted client cannot evade origin-based reasoning effort caps
-	cap := newEffortCap(nil, map[string]string{"203.0.113.50": "low"})
-	if limit := cap.limitFor("unrestricted-user", clientIP); limit != "low" {
+	cap := effortcap.New(nil, map[string]string{"203.0.113.50": "low"})
+	if limit := cap.LimitFor("unrestricted-user", clientIP); limit != "low" {
 		t.Fatalf("effort cap for physical origin 203.0.113.50 must be enforced, got %q", limit)
 	}
 

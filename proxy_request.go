@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/modelalias"
@@ -540,8 +541,8 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		// Applied after suffix controls so a "-xhigh" model name cannot escape
 		// the cap. inspect is the routing/analytics view of the body and must
 		// stay consistent with what is actually sent upstream.
-		if limit := h.effortCap.limitFor(userID, originIP); limit != "" {
-			capped, previous, changed := capCodexEffortInBody(bodyBytes, limit)
+		if limit := h.effortCap.LimitFor(userID, originIP); limit != "" {
+			capped, previous, changed := effortcap.CapBody(bodyBytes, limit)
 			if changed {
 				bodyBytes = capped
 				inspect = bodyForInspection(r, capped)

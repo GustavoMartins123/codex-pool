@@ -16,6 +16,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/credstore"
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/sse"
 	"github.com/BurntSushi/toml"
@@ -226,7 +227,7 @@ func validateConfigFile(cfg *ConfigFile) error {
 	}
 	for _, caps := range []map[string]string{cfg.MaxReasoningEffortByUser, cfg.MaxReasoningEffortByOrigin} {
 		for k, v := range caps {
-			if _, ok := codexEffortRank[strings.ToLower(strings.TrimSpace(v))]; !ok || strings.TrimSpace(k) == "" {
+			if !effortcap.Known(strings.ToLower(strings.TrimSpace(v))) || strings.TrimSpace(k) == "" {
 				return fmt.Errorf("invalid reasoning effort cap for %q", k)
 			}
 		}

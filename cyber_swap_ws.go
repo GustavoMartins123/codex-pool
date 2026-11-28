@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -941,17 +942,17 @@ func applyModelAliasToJSONFrame(h *proxyHandler, reqID string, data []byte) []by
 
 // applyEffortCapToJSONFrame clamps reasoning effort on a websocket
 // response.create frame for capped principals/origins. Codex Desktop sends
-// effort inside the nested "response" envelope, which capCodexEffortInBody
+// effort inside the nested "response" envelope, which effortcap.CapBody
 // handles alongside the flat shape.
 func applyEffortCapToJSONFrame(h *proxyHandler, reqID, userID, clientIP string, data []byte) []byte {
 	if h == nil || len(data) == 0 {
 		return data
 	}
-	limit := h.effortCap.limitFor(userID, clientIP)
+	limit := h.effortCap.LimitFor(userID, clientIP)
 	if limit == "" {
 		return data
 	}
-	capped, previous, changed := capCodexEffortInBody(data, limit)
+	capped, previous, changed := effortcap.CapBody(data, limit)
 	if !changed {
 		return data
 	}

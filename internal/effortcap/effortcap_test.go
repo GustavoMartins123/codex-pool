@@ -1,4 +1,4 @@
-package main
+package effortcap
 
 import (
 	"encoding/json"
@@ -6,7 +6,7 @@ import (
 )
 
 func TestEffortCapLimitFor(t *testing.T) {
-	cap := newEffortCap(
+	cap := New(
 		map[string]string{
 			"1f85c8154331cf17": "medium",
 			"other-user":       "high",
@@ -27,28 +27,28 @@ func TestEffortCapLimitFor(t *testing.T) {
 		{name: "empty identity", want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := cap.limitFor(tc.userID, tc.clientIP); got != tc.want {
-				t.Fatalf("limitFor(%q, %q) = %q, want %q", tc.userID, tc.clientIP, got, tc.want)
+			if got := cap.LimitFor(tc.userID, tc.clientIP); got != tc.want {
+				t.Fatalf("LimitFor(%q, %q) = %q, want %q", tc.userID, tc.clientIP, got, tc.want)
 			}
 		})
 	}
 }
 
 func TestEffortCapIgnoresInvalidConfig(t *testing.T) {
-	cap := newEffortCap(map[string]string{
+	cap := New(map[string]string{
 		"user-a": "ludicrous",
 		"user-b": "",
 		"":       "medium",
 		"user-c": "  MEDIUM  ",
 	}, nil)
 
-	if got := cap.limitFor("user-a", ""); got != "" {
+	if got := cap.LimitFor("user-a", ""); got != "" {
 		t.Errorf("unknown effort should be ignored, got %q", got)
 	}
-	if got := cap.limitFor("user-b", ""); got != "" {
+	if got := cap.LimitFor("user-b", ""); got != "" {
 		t.Errorf("empty effort should be ignored, got %q", got)
 	}
-	if got := cap.limitFor("user-c", ""); got != "medium" {
+	if got := cap.LimitFor("user-c", ""); got != "medium" {
 		t.Errorf("whitespace/case should normalize, got %q", got)
 	}
 }
@@ -56,7 +56,7 @@ func TestEffortCapIgnoresInvalidConfig(t *testing.T) {
 func TestCapCodexEffortInBodyFlatShape(t *testing.T) {
 	body := []byte(`{"model":"gpt-6-astra","reasoning":{"context":"all_turns","effort":"xhigh","mode":"standard","summary":"detailed"},"input":[]}`)
 
-	out, previous, changed := capCodexEffortInBody(body, "medium")
+	out, previous, changed := CapBody(body, "medium")
 	if !changed || previous != "xhigh" {
 		t.Fatalf("changed=%v previous=%q, want true/xhigh", changed, previous)
 	}
@@ -81,7 +81,7 @@ func TestCapCodexEffortInBodyFlatShape(t *testing.T) {
 func TestCapCodexEffortInBodyNestedResponseCreate(t *testing.T) {
 	body := []byte(`{"type":"response.create","response":{"model":"gpt-6-astra","reasoning":{"context":"all_turns","effort":"xhigh"}}}`)
 
-	out, previous, changed := capCodexEffortInBody(body, "medium")
+	out, previous, changed := CapBody(body, "medium")
 	if !changed || previous != "xhigh" {
 		t.Fatalf("changed=%v previous=%q, want true/xhigh", changed, previous)
 	}
@@ -106,7 +106,7 @@ func TestCapCodexEffortInBodyLowersEveryEffortAboveCap(t *testing.T) {
 	for _, effort := range []string{"high", "xhigh", "max"} {
 		t.Run(effort, func(t *testing.T) {
 			body := []byte(`{"reasoning":{"effort":"` + effort + `"}}`)
-			out, previous, changed := capCodexEffortInBody(body, "medium")
+			out, previous, changed := CapBody(body, "medium")
 			if !changed {
 				t.Fatalf("effort %q above the medium cap was not clamped", effort)
 			}
@@ -130,7 +130,7 @@ func TestCapCodexEffortIgnoresNonCodexEffortFields(t *testing.T) {
 		{name: "effort on a tool schema", body: `{"tools":[{"name":"x","input_schema":{"properties":{"effort":"high"}}}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, previous, changed := capCodexEffortInBody([]byte(tc.body), "medium")
+			out, previous, changed := CapBody([]byte(tc.body), "medium")
 			if changed || previous != "" {
 				t.Fatalf("non-Codex effort field rewritten: changed=%v previous=%q", changed, previous)
 			}
@@ -151,7 +151,7 @@ func TestCapCodexEffortInBodyOnlyLowersEffort(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(`{"reasoning":{"effort":"` + tc.effort + `"}}`)
-			out, _, changed := capCodexEffortInBody(body, "medium")
+			out, _, changed := CapBody(body, "medium")
 			if changed {
 				t.Fatalf("effort %q should not be raised to the cap", tc.effort)
 			}
@@ -174,7 +174,7 @@ func TestCapCodexEffortInBodyNoOpCases(t *testing.T) {
 		{name: "empty body", body: ``, limit: "medium"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, previous, changed := capCodexEffortInBody([]byte(tc.body), tc.limit)
+			out, previous, changed := CapBody([]byte(tc.body), tc.limit)
 			if changed || previous != "" {
 				t.Fatalf("changed=%v previous=%q, want no-op", changed, previous)
 			}
@@ -186,8 +186,8 @@ func TestCapCodexEffortInBodyNoOpCases(t *testing.T) {
 }
 
 func TestCapCodexEffortNilSafety(t *testing.T) {
-	var cap *effortCap
-	if got := cap.limitFor("user", "ip"); got != "" {
+	var cap *Cap
+	if got := cap.LimitFor("user", "ip"); got != "" {
 		t.Fatalf("nil cap should not match, got %q", got)
 	}
 }
