@@ -282,7 +282,8 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			streamBody = false
 		}
 	}
-	if preparation.bufferBody || preparation.bufferResponses && isCodexResponsesPath(r.URL.Path) {
+	countTokens := r.URL.Path == "/v1internal:countTokens" || strings.HasPrefix(r.URL.Path, "/v1beta/models/") && strings.HasSuffix(r.URL.Path, ":countTokens")
+	if countTokens || preparation.bufferBody || preparation.bufferResponses && isCodexResponsesPath(r.URL.Path) {
 		streamBody = false
 	}
 	if streamBody {
@@ -367,6 +368,10 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	if conversationID == "" {
 		conversationID = derivedGeminiConversationID(r.URL.Path, userID, originalObject)
 	}
+	if countTokens {
+		// Counting does not advance a conversation or switch its provider.
+		conversationID = ""
+	}
 	// Traffic-experiment legs run in their own conversation namespace: they
 	// may never pin, rewrite handoff state, or append assistant history to
 	// the production conversation.
@@ -385,7 +390,11 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		log.Printf("[%s] conv_id empty; top-level keys (first %d): %s", reqID, len(keys), strings.Join(keys, ","))
 	}
 	requestedModel := originalModel
-	if requestedModel == "" {
+	if countTokens && r.URL.Path == "/v1internal:countTokens" {
+		request, _ := originalObject["request"].(map[string]any)
+		model, _ := request["model"].(string)
+		requestedModel = strings.TrimPrefix(model, "models/")
+	} else if countTokens || requestedModel == "" {
 		requestedModel = antigravityModelFromGeminiPath(r.URL.Path)
 	}
 	if h.pool != nil {
@@ -512,10 +521,12 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(AccountTypeAntigravity) }) {
 			return
 		}
-		bodyBytes, err = h.prepareProviderContextHandoff(w, userID, conversationID, AccountTypeAntigravity, r.URL.Path, bodyBytes)
-		if err != nil {
-			http.Error(w, "context handoff error: "+err.Error(), http.StatusBadRequest)
-			return
+		if !countTokens {
+			bodyBytes, err = h.prepareProviderContextHandoff(w, userID, conversationID, AccountTypeAntigravity, r.URL.Path, bodyBytes)
+			if err != nil {
+				http.Error(w, "context handoff error: "+err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 		if h.handleAntigravityProxy(w, r, bodyBytes, requestedModel, conversationID, userID, originID, originIP, reqID, routingProfile) {
 			return

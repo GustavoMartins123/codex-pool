@@ -10,6 +10,7 @@ import (
 
 type routeSelection struct {
 	Account      *Account
+	Err          error
 	Policy       string
 	Reasons      []string
 	Score        float64
@@ -37,24 +38,18 @@ func (p *poolState) selectRoute(req routing.Request) routeSelection {
 		req.Profile = string(p.defaultRoutingProfile())
 	}
 	if RoutingProfile(req.Profile) != RoutingLegacy {
-		decision := p.selectSmartRoute(req)
-		if req.Mode == routing.MatchModelFamily && req.ConversationID != "" && decision.Account != nil {
-			canonical := antigravityCanonicalModel(p.antigravity, req.Model)
-			p.mu.Lock()
-			err := p.pinForUserLocked(req.UserID, "antigravity:"+canonical+":"+req.ConversationID, decision.Account.ID, time.Now())
-			p.mu.Unlock()
-			if err != nil {
-				return routeSelection{Policy: req.Profile, Reasons: []string{err.Error()}}
-			}
-		}
-		return decision
+		return p.selectSmartRoute(req)
 	}
 
 	var account *Account
 	if req.Mode == routing.MatchModelFamily {
 		req.Exclude = p.accountExclusions(req.UserID, req.Exclude, req.Model)
 		req.Exclude = p.controlExclusions(req.UserID, req.ConversationID, req.Exclude)
-		account = p.selectAntigravityAccount(req)
+		var err error
+		account, err = p.selectAntigravityAccount(req)
+		if err != nil {
+			return routeSelection{Policy: req.Profile, Err: err}
+		}
 	} else {
 		account = p.selectTierAccount(req)
 	}
