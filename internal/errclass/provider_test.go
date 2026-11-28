@@ -32,3 +32,24 @@ func TestClassifyAntigravityErrors(t *testing.T) {
 		})
 	}
 }
+
+// The class values are persisted with conversation transitions, so renaming a
+// constant must not change its stored string.
+func TestProviderClassValuesAreStable(t *testing.T) {
+	for class, want := range map[ProviderClass]string{
+		ProviderUnknown:      "unknown",
+		ProviderQuota:        "quota",
+		ProviderSession:      "session",
+		ProviderContext:      "context",
+		ProviderProtocol:     "protocol",
+		ProviderCapacity:     "capacity",
+		ProviderAuth:         "auth",
+		ProviderVerification: "verification",
+		ProviderPolicy:       "policy",
+		ProviderTransient:    "transient",
+	} {
+		if string(class) != want {
+			t.Fatalf("class %q, want %q", class, want)
+		}
+	}
+}
