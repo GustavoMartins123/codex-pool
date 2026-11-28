@@ -91,18 +91,6 @@ func (lw *limitedWriter) Write(p []byte) (int, error) {
 	return len(p), err
 }
 
-type loggingReadCloser struct {
-	io.ReadCloser
-	onClose func()
-}
-
-func (rc *loggingReadCloser) Close() error {
-	if rc.onClose != nil {
-		rc.onClose()
-	}
-	return rc.ReadCloser.Close()
-}
-
 type flushWriter struct {
 	w             http.ResponseWriter
 	f             http.Flusher
