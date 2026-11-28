@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/poolid"
 	"github.com/coder/websocket"
 )
 
@@ -72,7 +73,7 @@ func TestAuthenticatedWebSocketRevocationStopsNextTurn(t *testing.T) {
 			turn(bob)
 			if mode == "client_revoked" {
 				identity := testPoolIdentity(t, h, "alice")
-				principal, client := splitClientIdentity(identity)
+				principal, client := poolid.Split(identity)
 				if err := h.passport.revokeClient("operator", principal, client); err != nil {
 					t.Fatal(err)
 				}

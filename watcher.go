@@ -236,7 +236,7 @@ func (pw *poolWatcher) reloadConfigCandidate() error {
 		h.aliases.Reload(cfg.ModelAliases)
 	}
 	if h.effortCap != nil {
-		h.effortCap.reload(cfg.MaxReasoningEffortByUser, cfg.MaxReasoningEffortByOrigin)
+		h.effortCap.Reload(cfg.MaxReasoningEffortByUser, cfg.MaxReasoningEffortByOrigin)
 	}
 	h.cfg.debug.Store(newDebug)
 	log.Printf("config hot-reload complete (debug=%v, tier_threshold=%.2f)", newDebug, threshold)

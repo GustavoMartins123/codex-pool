@@ -7,6 +7,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 const (
@@ -22,7 +24,7 @@ const (
 )
 
 func conversationQuotaOwner(identity string) string {
-	principal, _ := splitClientIdentity(identity)
+	principal, _ := poolid.Split(identity)
 	return principal
 }
 

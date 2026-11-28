@@ -12,6 +12,8 @@ import (
 
 	"go.etcd.io/bbolt"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 func TestCanaryAssignmentIsDeterministic(t *testing.T) {
@@ -533,7 +535,7 @@ func TestTrafficShadowDoesNotConsumeClientPolicyBudget(t *testing.T) {
 		Accounts: []string{"codex-a"}, Principals: []string{owner},
 		MaxInflight: 4, DailyBudget: 10, TimeoutSeconds: 5,
 	})
-	principal, clientID := splitClientIdentity(owner)
+	principal, clientID := poolid.Split(owner)
 	principalRef := h.passport.principal(principal)
 	if principalRef == nil || clientID == "" {
 		t.Fatal("fixture identity missing")

@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"codex-pool-proxy/internal/effortcap"
 )
 
 // Verifies the cap survives the full proxy path and reaches the upstream
@@ -74,7 +76,7 @@ func TestProxyRequestAppliesEffortCap(t *testing.T) {
 				}
 				return preflightReply(), nil
 			}))
-			h.effortCap = newEffortCap(tc.capUsers, nil)
+			h.effortCap = effortcap.New(tc.capUsers, nil)
 
 			body := `{"model":"` + tc.model + `","stream":true,"reasoning":{"effort":"` + tc.effort + `","summary":"detailed"},"input":"hi"}`
 			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/effortcap"
 )
 
 func nextCredentialCutoff(now time.Time) time.Time {
@@ -193,7 +195,7 @@ func (p *PassportStore) setPrincipalKind(actorID, principalID string, kind Princ
 func (p *PassportStore) setPrincipalReasoningEffort(actorID, principalID, effort string) (*Principal, error) {
 	effort = strings.ToLower(strings.TrimSpace(effort))
 	if effort != "" {
-		if _, ok := codexEffortRank[effort]; !ok {
+		if !effortcap.Known(effort) {
 			return nil, fmt.Errorf("invalid reasoning effort: %s", effort)
 		}
 	}
@@ -692,9 +694,9 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if h.effortCap != nil {
-			h.effortCap.setDynamicUser(principal.ID, *input.MaxReasoningEffort)
+			h.effortCap.SetDynamicUser(principal.ID, *input.MaxReasoningEffort)
 			if principal.Username != "" {
-				h.effortCap.setDynamicUser(principal.Username, *input.MaxReasoningEffort)
+				h.effortCap.SetDynamicUser(principal.Username, *input.MaxReasoningEffort)
 			}
 		}
 	}

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/effortcap"
 )
 
 func testPassportWithOperator(t *testing.T) (*PassportStore, *Principal) {
@@ -299,7 +301,7 @@ func TestPrincipalItemPatchMaxReasoningEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cap := newEffortCap(nil, nil)
+	cap := effortcap.New(nil, nil)
 	h := &proxyHandler{passport: p, effortCap: cap}
 
 	// Set effort cap to medium
@@ -316,11 +318,11 @@ func TestPrincipalItemPatchMaxReasoningEffort(t *testing.T) {
 	if got := p.principal(member.ID).MaxReasoningEffort; got != "medium" {
 		t.Fatalf("stored MaxReasoningEffort = %q, want medium", got)
 	}
-	if got := cap.limitFor(member.ID, ""); got != "medium" {
-		t.Fatalf("cap.limitFor(%s) = %q, want medium", member.ID, got)
+	if got := cap.LimitFor(member.ID, ""); got != "medium" {
+		t.Fatalf("cap.LimitFor(%s) = %q, want medium", member.ID, got)
 	}
-	if got := cap.limitFor("neon", ""); got != "medium" {
-		t.Fatalf("cap.limitFor(neon) = %q, want medium", got)
+	if got := cap.LimitFor("neon", ""); got != "medium" {
+		t.Fatalf("cap.LimitFor(neon) = %q, want medium", got)
 	}
 
 	// Clear effort cap
@@ -337,7 +339,7 @@ func TestPrincipalItemPatchMaxReasoningEffort(t *testing.T) {
 	if got := p.principal(member.ID).MaxReasoningEffort; got != "" {
 		t.Fatalf("stored MaxReasoningEffort = %q, want empty", got)
 	}
-	if got := cap.limitFor(member.ID, ""); got != "" {
-		t.Fatalf("cap.limitFor(%s) = %q, want empty", member.ID, got)
+	if got := cap.LimitFor(member.ID, ""); got != "" {
+		t.Fatalf("cap.LimitFor(%s) = %q, want empty", member.ID, got)
 	}
 }

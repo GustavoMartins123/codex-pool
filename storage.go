@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/boltguard"
+	"codex-pool-proxy/internal/poolid"
 	"go.etcd.io/bbolt"
 )
 
@@ -265,7 +266,7 @@ func (s *usageStore) record(u RequestUsage) error {
 
 func (s *usageStore) recordWithCost(u RequestUsage, costUSD float64) error {
 	if u.UserID != "" {
-		principalID, clientID := splitClientIdentity(u.UserID)
+		principalID, clientID := poolid.Split(u.UserID)
 		u.UserID = principalID
 		if u.ClientCredentialID == "" {
 			u.ClientCredentialID = clientID

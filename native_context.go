@@ -18,6 +18,7 @@ import (
 
 	"codex-pool-proxy/internal/ctxstore"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/poolid"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -126,7 +127,7 @@ func contextAllTurns(obj map[string]any) bool {
 }
 
 func contextScope(userID string) string {
-	principal, _ := splitClientIdentity(userID)
+	principal, _ := poolid.Split(userID)
 	return principal
 }
 

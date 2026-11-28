@@ -18,6 +18,8 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/google/uuid"
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 const (
@@ -229,7 +231,7 @@ func (a *DuckAnalytics) importLegacyBolt() error {
 				if json.Unmarshal(value, &usage) != nil || usage.UserID == "" {
 					return nil
 				}
-				principalID, clientID := splitClientIdentity(usage.UserID)
+				principalID, clientID := poolid.Split(usage.UserID)
 				if first, ok := earliestRaw[principalID]; !ok || usage.Timestamp.Before(first) {
 					earliestRaw[principalID] = usage.Timestamp
 				}

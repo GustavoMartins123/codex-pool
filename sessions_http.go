@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/runnerproto"
 	"github.com/google/uuid"
 )
@@ -94,7 +95,7 @@ func (h *proxyHandler) authorizeSessionModel(identity string, q *runnerproto.Cre
 	}
 	for _, model := range poolModelsForClients(visible) {
 		if model.ID == q.Model {
-			effort, err := sessionReasoningEffort(q.Agent, q.ReasoningEffort, model, h.effortCap.limitFor(identity, ""))
+			effort, err := sessionReasoningEffort(q.Agent, q.ReasoningEffort, model, h.effortCap.LimitFor(identity, ""))
 			if err != nil {
 				return err
 			}
@@ -126,7 +127,7 @@ func sessionReasoningEffort(agent, effort string, model poolModelDescriptor, lim
 	if agent == "claude" && (effort == "none" || effort == "minimal") {
 		return "", sessionError(400, "reasoning effort is not supported by the selected agent")
 	}
-	if limit != "" && effort != "" && codexEffortRank[effort] > codexEffortRank[limit] {
+	if limit != "" && effort != "" && effortcap.Exceeds(effort, limit) {
 		return "", sessionError(403, "reasoning effort exceeds the account limit")
 	}
 	return effort, nil

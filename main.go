@@ -18,6 +18,7 @@ import (
 	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/claudecode"
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/modelalias"
@@ -76,7 +77,7 @@ type proxyHandler struct {
 	duckAnalytics        *DuckAnalytics
 	pricing              *pricing.PricingData
 	aliases              *modelalias.Aliases
-	effortCap            *effortCap
+	effortCap            *effortcap.Cap
 	bruteForce           *bruteforce.Tracker
 	accountLocks         *bruteforce.Tracker
 	passkeyIssueMu       sync.Mutex
