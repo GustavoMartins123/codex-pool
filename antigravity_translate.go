@@ -289,6 +289,14 @@ func derivedGeminiConversationID(path, userID string, object map[string]any) str
 	if seed == "" {
 		return ""
 	}
+	// agy sends each monitor evaluation as a fresh user turn containing a
+	// changing trajectory. It supplies the whole evaluation on every call.
+	model := antigravityModelFromGeminiPath(path)
+	if len(jsonvalue.Slice(request["contents"])) == 1 && request["tools"] == nil && request["systemInstruction"] == nil && request["system_instruction"] == nil {
+		if model == "gemini-4-hydrogen-sonar" || (model == "gemini-3.1-flash-lite-preview" && strings.HasPrefix(seed, "You are a safety and security rater overseeing Jetski,")) {
+			return ""
+		}
+	}
 	sum := sha256.Sum256([]byte(userID + "\x00" + seed))
 	return "gemini-first-turn:" + hex.EncodeToString(sum[:16])
 }
@@ -371,6 +379,10 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		})
 		account := selection.Account
 		if account == nil {
+			if selection.Err != nil {
+				respondPolicyError(w, selection.Err)
+				return true
+			}
 			if err := h.checkAccountRoutingAccess(userID, AccountTypeAntigravity, canonical); err != nil {
 				respondPolicyError(w, err)
 				return true
@@ -661,7 +673,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		return true
 	}
 	if lastError == nil {
-		lastError = fmt.Errorf("no Antigravity account currently supports %s", requestedModel)
+		lastError = fmt.Errorf("no eligible Antigravity account is available for %s", requestedModel)
 	}
 	antigravityWriteError(w, antigravityFormatForPath(r.URL.Path), http.StatusServiceUnavailable, []byte(lastError.Error()))
 	return true

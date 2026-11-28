@@ -898,7 +898,23 @@ func antigravityCanonicalModel(rt *antigravityRuntime, model string) string {
 	return canonical
 }
 
-func (p *poolState) selectAntigravityAccount(req routing.Request) *Account {
+func (p *poolState) pinAntigravityConversationLocked(req routing.Request, model, accountID string, now time.Time) error {
+	key := req.ConversationID
+	oldAccount, oldOwner, oldTime := p.convPin[key], p.convOwner[key], p.convUpdatedAt[key]
+	if err := p.pinForUserLocked(req.UserID, key, accountID, now); err != nil {
+		return err
+	}
+	if err := p.pinForUserLocked(req.UserID, "antigravity:"+model+":"+key, accountID, now); err != nil {
+		p.unpinLocked(key)
+		if oldAccount != "" {
+			p.convPin[key], p.convOwner[key], p.convUpdatedAt[key] = oldAccount, oldOwner, oldTime
+		}
+		return err
+	}
+	return nil
+}
+
+func (p *poolState) selectAntigravityAccount(req routing.Request) (*Account, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	model := antigravityCanonicalModel(p.antigravity, req.Model)
@@ -928,7 +944,7 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) *Account {
 				account.mu.Unlock()
 				if eligible {
 					if allowed, _, _ := p.circuitBreakers.AllowTarget(req.Provider, account.ID, model, nil); allowed {
-						return account
+						return account, nil
 					}
 				}
 			}
@@ -947,10 +963,10 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) *Account {
 					if allowed, _, _ := p.circuitBreakers.AllowTarget(req.Provider, account.ID, model, nil); !allowed {
 						continue
 					}
-					if err := p.pinForUserLocked(p.convOwner[conversationID], pinKey, account.ID, now); err != nil {
-						return nil
+					if err := p.pinAntigravityConversationLocked(req, model, account.ID, now); err != nil {
+						return nil, err
 					}
-					return account
+					return account, nil
 				}
 			}
 		}
@@ -978,19 +994,15 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) *Account {
 	}
 	if best != nil {
 		if allowed, _, _ := p.circuitBreakers.AllowTarget(req.Provider, best.ID, model, nil); !allowed {
-			return nil
+			return nil, nil
 		}
 	}
 	if best != nil && conversationID != "" {
-		if err := p.pinForUserLocked(p.convOwner[conversationID], pinKey, best.ID, now); err != nil {
-			return nil
-		}
-		if err := p.pinForUserLocked(p.convOwner[conversationID], conversationID, best.ID, now); err != nil {
-			p.unpinLocked(pinKey)
-			return nil
+		if err := p.pinAntigravityConversationLocked(req, model, best.ID, now); err != nil {
+			return nil, err
 		}
 	}
-	return best
+	return best, nil
 }
 
 func setAntigravityModelCooldown(rt *antigravityRuntime, account *Account, model string, until time.Time) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -305,6 +306,42 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 			t.Fatalf("agy reached upstream as %q during reload", upstreamModel)
 		}
 	})
+
+	t.Run("one-shot monitors at conversation capacity", func(t *testing.T) {
+		// Leave exactly one slot: a regular turn needs both its conversation
+		// and model pin, whereas a monitor needs neither.
+		for i := 0; ; i++ {
+			h.pool.mu.RLock()
+			size := len(h.pool.convPin)
+			h.pool.mu.RUnlock()
+			if size >= maxPinsPerPrincipal-1 {
+				break
+			}
+			if err := h.pool.pinForUser(identity, fmt.Sprintf("existing-%d", i), accountID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := 0; i < 3; i++ {
+			body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"You are a safety and security rater overseeing Jetski, trajectory %d"}]}],"generationConfig":{"thinkingConfig":{}}}`, i)
+			resp := post("/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent", apiKey, body)
+			got, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 200 || !bytes.Contains(got, []byte("pool-ok")) {
+				t.Fatalf("monitor %d: %d %s", i, resp.StatusCode, got)
+			}
+		}
+		resp := post("/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent", apiKey, strings.ReplaceAll(contents, "pool-ok", "new conversation"))
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 429 || !bytes.Contains(got, []byte("conversation_pin_quota_exceeded")) {
+			t.Fatalf("expected the conversation limit, got %d %s", resp.StatusCode, got)
+		}
+		h.pool.mu.RLock()
+		defer h.pool.mu.RUnlock()
+		if len(h.pool.convPin) != maxPinsPerPrincipal-1 {
+			t.Fatal("failed allocation left a partial conversation pin")
+		}
+	})
 }
 
 func TestAntigravityTieredModelResolvesThinkingLevel(t *testing.T) {
@@ -365,6 +402,17 @@ func TestDerivedGeminiConversationIDFollowsTheFirstUserTurn(t *testing.T) {
 	}
 	const path = "/v1beta/models/gemini-4-neon:streamGenerateContent"
 	first := derivedGeminiConversationID(path, "user-a", turn("fix the build"))
+	const flashPath = "/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent"
+	if got := derivedGeminiConversationID(flashPath, "user-a", turn("fix the build")); got != first {
+		t.Fatalf("ordinary Flash Lite chat lost its conversation: %q", got)
+	}
+	const sonarPath = "/v1beta/models/gemini-4-hydrogen-sonar:streamGenerateContent"
+	if got := derivedGeminiConversationID(sonarPath, "user-a", turn("evaluate this trajectory")); got != "" {
+		t.Fatalf("one-shot Sonar evaluation created a conversation: %q", got)
+	}
+	if got := derivedGeminiConversationID(sonarPath, "user-a", turn("fix the build", "done", "run tests")); got != first {
+		t.Fatalf("multi-turn Sonar chat lost its conversation: %q", got)
+	}
 	if first == "" {
 		t.Fatal("no conversation id derived for a native Gemini request")
 	}
