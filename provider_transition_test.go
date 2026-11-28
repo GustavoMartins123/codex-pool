@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/jsonvalue"
 )
 
@@ -223,23 +224,23 @@ func TestProviderTransitionAntigravityStrictUpstream(t *testing.T) {
 	for _, test := range []struct {
 		failure string
 		want    int
-		class   ProviderErrorClass
+		class   errclass.ProviderClass
 	}{
-		{"", 200, ProviderErrorUnknown},
-		{"quota", 429, ProviderErrorQuota},
-		{"session", 429, ProviderErrorSession},
-		{"context", 429, ProviderErrorContext},
-		{"signature", 429, ProviderErrorProtocol},
-		{"capacity", 503, ProviderErrorCapacity},
-		{"auth", 401, ProviderErrorAuth},
-		{"provider", 500, ProviderErrorTransient},
+		{"", 200, errclass.ProviderUnknown},
+		{"quota", 429, errclass.ProviderQuota},
+		{"session", 429, errclass.ProviderSession},
+		{"context", 429, errclass.ProviderContext},
+		{"signature", 429, errclass.ProviderProtocol},
+		{"capacity", 503, errclass.ProviderCapacity},
+		{"auth", 401, errclass.ProviderAuth},
+		{"provider", 500, errclass.ProviderTransient},
 	} {
 		t.Run(test.failure, func(t *testing.T) {
 			status, payload := strictAntigravityTransitionStatus(prepared.Body, test.failure)
 			if status != test.want {
 				t.Fatalf("status=%d want=%d payload=%s sent=%s", status, test.want, payload, prepared.Body)
 			}
-			if class := classifyAntigravityError(status, []byte(payload)).Class; class != test.class {
+			if class := errclass.ClassifyAntigravity(status, []byte(payload)).Class; class != test.class {
 				t.Fatalf("status=%d class=%s want=%s", status, class, test.class)
 			}
 			t.Logf("status=%d error=%s sent=%s", status, payload, prepared.Body)

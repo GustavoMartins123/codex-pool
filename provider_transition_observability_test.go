@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"codex-pool-proxy/internal/errclass"
 )
 
 func TestTransitionDiagnosticsRedactNativeState(t *testing.T) {
@@ -46,9 +48,9 @@ func TestTransitionDiagnosticsRedactNativeState(t *testing.T) {
 	if trace == nil || !trace.FreshSession || trace.Epoch != 1 {
 		t.Fatalf("trace=%+v", trace)
 	}
-	store.MarkTransitionOutcome(conversationScopedKey("user", "conversation-1"), 1, 429, ProviderErrorContext, false)
+	store.MarkTransitionOutcome(conversationScopedKey("user", "conversation-1"), 1, 429, errclass.ProviderContext, false)
 	events := store.TransitionDiagnostics(conversationScopedKey("user", "conversation-1"))
-	if len(events) != 1 || events[0].ErrorClass != ProviderErrorContext || events[0].StatusCode != 429 {
+	if len(events) != 1 || events[0].ErrorClass != errclass.ProviderContext || events[0].StatusCode != 429 {
 		t.Fatalf("events=%+v", events)
 	}
 }

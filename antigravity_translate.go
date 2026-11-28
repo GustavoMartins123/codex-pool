@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/jsonvalue"
 	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
@@ -471,13 +472,13 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			}
 			resp.Body = io.NopCloser(bytes.NewReader(errBody))
 			resp.ContentLength = int64(len(errBody))
-			providerErr := classifyAntigravityError(resp.StatusCode, errBody)
+			providerErr := errclass.ClassifyAntigravity(resp.StatusCode, errBody)
 			if trace.Transition != nil {
 				trace.Transition.ErrorClass = providerErr.Class
 				h.contextHandoff.MarkTransitionOutcome(conversationScopedKey(userID, conversationID), trace.Transition.Epoch, resp.StatusCode, providerErr.Class, false)
 			}
 			state, ok := h.contextHandoff.State(conversationScopedKey(userID, conversationID))
-			if ok && (providerErr.Class == ProviderErrorSession || providerErr.Class == ProviderErrorContext || providerErr.Class == ProviderErrorUnknown) {
+			if ok && (providerErr.Class == errclass.ProviderSession || providerErr.Class == errclass.ProviderContext || providerErr.Class == errclass.ProviderUnknown) {
 				transition := &TransitionAttempt{
 					Owner: userID, ConversationID: conversationID, Epoch: state.TransitionEpoch,
 					From: state.LastTransitionFrom, To: AccountTypeAntigravity,
@@ -550,8 +551,8 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 				antigravityWriteError(w, prepared.Format, http.StatusBadGateway, []byte(readErr.Error()))
 				return true
 			}
-			providerErr := classifyAntigravityError(resp.StatusCode, errBody)
-			if providerErr.Class == ProviderErrorContext {
+			providerErr := errclass.ClassifyAntigravity(resp.StatusCode, errBody)
+			if providerErr.Class == errclass.ProviderContext {
 				compacted, didCompact, compactErr := compactAntigravityRequestBodyWithRecentTokens(h.pool.antigravity, r.URL.Path, body, antigravityEmergencyRecentTokens)
 				if compactErr == nil && didCompact {
 					h.antigravityClearNativeReplayOnError(replayScope, resp.StatusCode, errBody)
@@ -575,13 +576,13 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			resp.Body.Close()
 			h.antigravityClearNativeReplayOnError(replayScope, resp.StatusCode, errBody)
-			providerErr := classifyAntigravityError(resp.StatusCode, errBody)
+			providerErr := errclass.ClassifyAntigravity(resp.StatusCode, errBody)
 			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, providerErr)
-			if providerErr.Class == ProviderErrorProtocol || providerErr.Class == ProviderErrorPolicy {
+			if providerErr.Class == errclass.ProviderProtocol || providerErr.Class == errclass.ProviderPolicy {
 				antigravityWriteError(w, prepared.Format, resp.StatusCode, errBody)
 				return true
 			}
-			if providerErr.Class == ProviderErrorQuota {
+			if providerErr.Class == errclass.ProviderQuota {
 				until := providerErr.ResetAt
 				if wait, ok := parseRetryAfter(resp.Header); ok && time.Now().Add(wait).After(until) {
 					until = time.Now().Add(wait)
@@ -603,7 +604,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			resp.Body.Close()
 			h.antigravityClearNativeReplayOnError(replayScope, resp.StatusCode, errBody)
-			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, classifyAntigravityError(resp.StatusCode, errBody))
+			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, errclass.ClassifyAntigravity(resp.StatusCode, errBody))
 			recordAntigravityForbidden(h.pool.antigravity, account, errBody)
 			lastError = fmt.Errorf("Antigravity account %s was rejected: %s", account.ID, safeText(errBody))
 			continue
@@ -614,7 +615,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			resp.Body.Close()
 			h.antigravityClearNativeReplayOnError(replayScope, resp.StatusCode, errBody)
-			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, classifyAntigravityError(resp.StatusCode, errBody))
+			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, errclass.ClassifyAntigravity(resp.StatusCode, errBody))
 			lastFailureStatus, lastFailureBody = resp.StatusCode, errBody
 			lastError = fmt.Errorf("Antigravity %s returned %d on account %s", canonical, resp.StatusCode, account.ID)
 			// A failure the request itself causes would repeat on every
@@ -628,7 +629,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			resp.Body.Close()
 			h.antigravityClearNativeReplayOnError(replayScope, resp.StatusCode, errBody)
-			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, classifyAntigravityError(resp.StatusCode, errBody))
+			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, errclass.ClassifyAntigravity(resp.StatusCode, errBody))
 			antigravityWriteError(w, prepared.Format, resp.StatusCode, errBody)
 			return true
 		}
@@ -821,8 +822,8 @@ func antigravityErrorSummary(body []byte) string {
 	return safeText([]byte(summary))
 }
 
-func logAntigravityUpstreamError(reqID, path string, format wire.RequestFormat, model string, status int, body []byte, providerErr ProviderError) {
-	log.Printf("[%s] provider=antigravity path=%s format=%s model=%s status=%d error_class=%s retryable=%t quota_affected=%t summary=%s", reqID, path, format, model, status, providerErr.Class, providerErr.Retryable, providerErr.Class == ProviderErrorQuota, antigravityErrorSummary(body))
+func logAntigravityUpstreamError(reqID, path string, format wire.RequestFormat, model string, status int, body []byte, providerErr errclass.ProviderError) {
+	log.Printf("[%s] provider=antigravity path=%s format=%s model=%s status=%d error_class=%s retryable=%t quota_affected=%t summary=%s", reqID, path, format, model, status, providerErr.Class, providerErr.Retryable, providerErr.Class == errclass.ProviderQuota, antigravityErrorSummary(body))
 }
 
 func isAntigravityResponsesPath(path string) bool {
@@ -878,7 +879,7 @@ func (h *proxyHandler) doAntigravityRequest(ctx context.Context, incoming http.H
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		resp.ContentLength = int64(len(body))
-		if classifyAntigravityError(resp.StatusCode, body).Class != ProviderErrorQuota {
+		if errclass.ClassifyAntigravity(resp.StatusCode, body).Class != errclass.ProviderQuota {
 			return resp, nil
 		}
 	}
@@ -941,7 +942,7 @@ func (h *proxyHandler) doAntigravityRequestWithTransientRetry(ctx context.Contex
 }
 
 func antigravityInstantRetryDelay(body []byte, now time.Time) (time.Duration, bool) {
-	if classifyAntigravityError(http.StatusTooManyRequests, body).Class != ProviderErrorQuota || !strings.Contains(strings.ToLower(string(body)), "rate_limit_exceeded") {
+	if errclass.ClassifyAntigravity(http.StatusTooManyRequests, body).Class != errclass.ProviderQuota || !strings.Contains(strings.ToLower(string(body)), "rate_limit_exceeded") {
 		return 0, false
 	}
 	until, ok := ratelimit.AntigravityRetry(body, now)

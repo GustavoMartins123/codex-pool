@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/ids"
 	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
@@ -475,11 +476,11 @@ func (h *proxyHandler) validateAntigravityRelogin(ctx context.Context, target, a
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return false, nil
 	}
-	providerErr := classifyAntigravityError(resp.StatusCode, responseBody)
-	if providerErr.Class == ProviderErrorQuota {
+	providerErr := errclass.ClassifyAntigravity(resp.StatusCode, responseBody)
+	if providerErr.Class == errclass.ProviderQuota {
 		return true, nil
 	}
-	if providerErr.Class == ProviderErrorContext || resp.StatusCode == http.StatusForbidden {
+	if providerErr.Class == errclass.ProviderContext || resp.StatusCode == http.StatusForbidden {
 		h.persistAntigravityReloginFailure(target, responseBody)
 	}
 	return false, fmt.Errorf("Antigravity revalidation failed (%s): %s", providerErr.Class, antigravityErrorSummary(responseBody))

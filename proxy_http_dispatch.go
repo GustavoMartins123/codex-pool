@@ -291,8 +291,8 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				h.pool.circuitBreakers.RecordFailure(string(accountType), acc.ID, requestedModel, reqCaps.Modalities, recordClass.Retryable())
 			}
 			if resp.StatusCode == http.StatusTooManyRequests {
-				providerErr := classifyAntigravityError(resp.StatusCode, errBody)
-				if providerErr.Class != ProviderErrorQuota {
+				providerErr := errclass.ClassifyAntigravity(resp.StatusCode, errBody)
+				if providerErr.Class != errclass.ProviderQuota {
 					// A bare 429 is not proof of exhausted quota. Preserve the
 					// original status without cooling or rerouting the account.
 					errClass = errclass.Fatal

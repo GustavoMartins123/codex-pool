@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/jsonvalue"
 	"codex-pool-proxy/internal/wire"
 )
@@ -100,18 +101,18 @@ type contextHandoffResult struct {
 // TransitionDiagnostic contains only protocol metadata. Native IDs and request
 // content are intentionally excluded from administrative diagnostics.
 type TransitionDiagnostic struct {
-	ConversationID string             `json:"conversation_id"`
-	From           AccountType        `json:"from_provider"`
-	To             AccountType        `json:"to_provider"`
-	Epoch          uint64             `json:"transition_epoch"`
-	Mode           TransitionMode     `json:"handoff_mode"`
-	FreshSession   bool               `json:"fresh_session"`
-	RecoveryRetry  bool               `json:"recovery_retry"`
-	RemovedState   []string           `json:"removed_state,omitempty"`
-	Warnings       []string           `json:"warnings,omitempty"`
-	StatusCode     int                `json:"status_code,omitempty"`
-	ErrorClass     ProviderErrorClass `json:"error_class,omitempty"`
-	Timestamp      time.Time          `json:"timestamp"`
+	ConversationID string                 `json:"conversation_id"`
+	From           AccountType            `json:"from_provider"`
+	To             AccountType            `json:"to_provider"`
+	Epoch          uint64                 `json:"transition_epoch"`
+	Mode           TransitionMode         `json:"handoff_mode"`
+	FreshSession   bool                   `json:"fresh_session"`
+	RecoveryRetry  bool                   `json:"recovery_retry"`
+	RemovedState   []string               `json:"removed_state,omitempty"`
+	Warnings       []string               `json:"warnings,omitempty"`
+	StatusCode     int                    `json:"status_code,omitempty"`
+	ErrorClass     errclass.ProviderClass `json:"error_class,omitempty"`
+	Timestamp      time.Time              `json:"timestamp"`
 }
 
 type conversationHandoffRecord struct {
@@ -1566,7 +1567,7 @@ func (h *proxyHandler) transitionForTrace(owner, conversationID string, target A
 	return &event
 }
 
-func (s *conversationHandoffStore) MarkTransitionOutcome(key conversationKey, epoch uint64, status int, class ProviderErrorClass, recovery bool) {
+func (s *conversationHandoffStore) MarkTransitionOutcome(key conversationKey, epoch uint64, status int, class errclass.ProviderClass, recovery bool) {
 	if s == nil || key.conversationID == "" {
 		return
 	}
