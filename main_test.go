@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
@@ -1767,7 +1768,7 @@ func TestPrepareCompactModelControls(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
-	if err := prepareCompactRequest(req, got); err != nil {
+	if err := compaction.PrepareRequest(req, got); err != nil {
 		t.Fatal(err)
 	}
 	if got["stream"] != true || got["store"] != false {

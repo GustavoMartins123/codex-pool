@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestlog"
 )
@@ -198,7 +199,7 @@ func TestPreflightHostedMCP(t *testing.T) {
 				tools, _ := obj["tools"].([]any)
 				input, _ := obj["input"].([]any)
 				wantTools, wantInput := 2, 1
-				if isCompactPath(path) {
+				if compaction.IsPath(path) {
 					wantTools, wantInput = 0, 2
 				}
 				if len(tools) != wantTools || len(input) != wantInput {

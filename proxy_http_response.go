@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -61,7 +62,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 ) (retryWithCyberAccount bool) {
 	acc, sampleBuf := opts.account, opts.sample
 	if opts.compact {
-		if err := compactHTTPResponse(resp, cancel); err != nil {
+		if err := compaction.CollectHTTPResponse(resp, cancel); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return false
 		}

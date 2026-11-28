@@ -17,6 +17,7 @@ import (
 
 	"codex-pool-proxy/internal/claudecode"
 	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/requestlog"
@@ -77,7 +78,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 
 	passthroughTranslateDir := wire.TranslateNone
-	compactRequest := providerType == AccountTypeCodex && r.Method == http.MethodPost && isCompactPath(path)
+	compactRequest := providerType == AccountTypeCodex && r.Method == http.MethodPost && compaction.IsPath(path)
 	if compactRequest {
 		decoded, changed, err := httpwire.DecodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes)
 		if err != nil {
@@ -92,7 +93,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 			http.Error(w, "compaction request must be a JSON object", http.StatusBadRequest)
 			return
 		}
-		if err := prepareCompactRequest(r, obj); err != nil {
+		if err := compaction.PrepareRequest(r, obj); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -212,7 +213,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 	defer resp.Body.Close()
 	if compactRequest {
-		if err := compactHTTPResponse(resp, cancel); err != nil {
+		if err := compaction.CollectHTTPResponse(resp, cancel); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}

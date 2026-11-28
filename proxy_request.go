@@ -17,6 +17,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -725,7 +726,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 	}
 	imageGenerationRequest := false
-	compactRequest := provider.WireFormat() == WireResponses && r.Method == http.MethodPost && isCompactPath(r.URL.Path)
+	compactRequest := provider.WireFormat() == WireResponses && r.Method == http.MethodPost && compaction.IsPath(r.URL.Path)
 	if provider.WireFormat() == WireResponses {
 		// Byte-oriented translators retain their contracts. Reuse the original
 		// tree only when none of them changed the body; decode changed bytes once.
@@ -743,7 +744,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		if upstreamObject != nil && codexrequest.IsResponsesPath(r.URL.Path) {
 			changed := false
 			if compactRequest {
-				if err := prepareCompactRequest(r, upstreamObject); err != nil {
+				if err := compaction.PrepareRequest(r, upstreamObject); err != nil {
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
