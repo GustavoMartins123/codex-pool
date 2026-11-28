@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 // BenchmarkAuthorizePrincipal proves the claim in DELIVERY.md that per-request
@@ -33,7 +35,7 @@ func BenchmarkAuthorizePrincipal(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		identities = append(identities, pr.ID+"-c-"+client.ID)
+		identities = append(identities, poolid.Join(pr.ID, client.ID))
 	}
 
 	issuedAt := time.Now().Add(-time.Hour)

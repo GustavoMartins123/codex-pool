@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 func TestGuestPassesFollowSponsorStatus(t *testing.T) {
@@ -22,7 +24,7 @@ func TestGuestPassesFollowSponsorStatus(t *testing.T) {
 	if _, err := p.setPrincipalStatus(operator.ID, benched.ID, PrincipalSuspended); err != nil {
 		t.Fatal(err)
 	}
-	identity := guest.ID + "-c-" + client.ID
+	identity := poolid.Join(guest.ID, client.ID)
 	_, session, _, err := p.redeemJoin(joinToken)
 	if err != nil {
 		t.Fatal(err)

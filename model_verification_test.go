@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 func testModelVerification(t *testing.T) modelVerification {
@@ -94,7 +96,7 @@ func TestModelVerificationTargetAndBearerAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.passportConfig.jwtSecret = "verification-test-secret"
-	token := generateClaudePoolToken(h.passportConfig.jwtSecret, operator+"-c-"+client.ID)
+	token := generateClaudePoolToken(h.passportConfig.jwtSecret, poolid.Join(operator, client.ID))
 	request := func(method, path, bearer string, payload any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(payload)
 		r := httptest.NewRequest(method, path, strings.NewReader(string(raw)))

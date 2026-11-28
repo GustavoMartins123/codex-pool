@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 type authoritySession struct {
@@ -73,7 +75,7 @@ func TestPoolCredentialModelDiscoveryOmitsCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := principal.ID + "-c-" + client.ID
+	identity := poolid.Join(principal.ID, client.ID)
 	h := &proxyHandler{passportConfig: resolvePassportConfig(ConfigFile{}), cfg: &config{}, passport: passport, metrics: newMetrics(), pool: newPoolState([]*Account{{ID: "codex-one", Type: AccountTypeCodex}}, false)}
 	request := httptest.NewRequest(http.MethodGet, "/api/pool/models", nil)
 	request.Header.Set("Authorization", "Bearer "+generateClaudePoolToken(h.passportConfig.jwtSecret, identity))
@@ -113,7 +115,7 @@ func TestPoolCredentialRequiresLivePassportState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := principal.ID + "-c-" + client.ID
+	identity := poolid.Join(principal.ID, client.ID)
 	request := func(id string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/api/pool/models", nil)
 		r.Header.Set("Authorization", "Bearer "+generateClaudePoolToken(secret, id))
@@ -182,7 +184,7 @@ func TestPoolCredentialCLIUsageDoesNotExposeGlobalTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := principal.ID + "-c-" + client.ID
+	identity := poolid.Join(principal.ID, client.ID)
 	h := &proxyHandler{passportConfig: resolvePassportConfig(ConfigFile{}), cfg: &config{}, passport: passport, metrics: newMetrics(), pool: newPoolState([]*Account{{ID: "private-account", Type: AccountTypeCodex}}, false)}
 	for _, path := range []string{"/api/codex/usage", "/api/oauth/profile", "/api/oauth/usage"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
