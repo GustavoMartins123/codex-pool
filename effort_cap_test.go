@@ -190,7 +190,4 @@ func TestCapCodexEffortNilSafety(t *testing.T) {
 	if got := cap.limitFor("user", "ip"); got != "" {
 		t.Fatalf("nil cap should not match, got %q", got)
 	}
-	if cap.configured() {
-		t.Fatal("nil cap should not report configured")
-	}
 }

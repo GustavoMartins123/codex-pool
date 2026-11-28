@@ -81,15 +81,6 @@ func (c *effortCap) setDynamicUser(userID, effort string) {
 	}
 }
 
-func (c *effortCap) configured() bool {
-	if c == nil {
-		return false
-	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return len(c.users) > 0 || len(c.origins) > 0 || len(c.dynamicUsers) > 0
-}
-
 // limitFor returns the strictest configured cap for this identity, or "" when
 // the request is unrestricted. A principal-wide rule and a per-client or
 // per-IP rule can both match; the cheaper effort wins.
