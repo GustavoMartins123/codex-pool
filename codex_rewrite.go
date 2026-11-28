@@ -119,27 +119,6 @@ func prepareCodexSchemasInBody(obj map[string]any) {
 	}
 }
 
-func valueHasImageGenerationTool(v any) bool {
-	switch x := v.(type) {
-	case map[string]any:
-		if typ, _ := x["type"].(string); typ == "image_generation" {
-			return true
-		}
-		for _, child := range x {
-			if valueHasImageGenerationTool(child) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range x {
-			if valueHasImageGenerationTool(child) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func codexPassthroughRewrite(path string, body []byte) (rewrittenPath string, rewrittenBody []byte, err error) {
 	switch {
 	case strings.HasPrefix(path, "/v1/messages"):

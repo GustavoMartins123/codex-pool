@@ -313,7 +313,7 @@ func shadowSafeRequest(r *http.Request, body []byte) bool {
 	if requestObjectUsesTools(object) {
 		return false
 	}
-	return !valueHasImageGenerationTool(object)
+	return !requestjson.HasImageGenerationTool(object)
 }
 
 func requestUsesTools(body []byte) bool {

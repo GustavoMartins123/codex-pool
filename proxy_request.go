@@ -352,7 +352,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	originalModel, _ := originalObject["model"].(string)
 	originalModel = strings.TrimSpace(originalModel)
 	originalStream, _ := originalObject["stream"].(bool)
-	intent := requestIntent{stream: originalStream, image: valueHasImageGenerationTool(originalObject)}
+	intent := requestIntent{stream: originalStream, image: requestjson.HasImageGenerationTool(originalObject)}
 	conversationID := requestjson.ConversationIDFromObject(originalObject)
 	if conversationID == "" {
 		conversationID = extractConversationIDFromHeaders(r.Header)
@@ -763,7 +763,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 				}
 			}
 		}
-		imageGenerationRequest = valueHasImageGenerationTool(upstreamObject)
+		imageGenerationRequest = requestjson.HasImageGenerationTool(upstreamObject)
 	}
 
 	bodyBytes = wire.NormalizeResponsesSchemaBody(bodyBytes)

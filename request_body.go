@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"codex-pool-proxy/internal/requestjson"
 )
 
 func bodyForInspection(r *http.Request, body []byte) []byte {
@@ -90,7 +92,7 @@ func clientOrDefaultTimeout(r *http.Request, reqTimeout, streamTimeout time.Dura
 	stream, _ := request["stream"].(bool)
 	return timeoutForRequestIntent(r, reqTimeout, streamTimeout, requestIntent{
 		stream: stream,
-		image:  valueHasImageGenerationTool(obj),
+		image:  requestjson.HasImageGenerationTool(obj),
 	})
 }
 
