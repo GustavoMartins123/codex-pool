@@ -108,7 +108,7 @@ func geminiThinkingLevel(body []byte) string {
 	if len(body) == 0 || json.Unmarshal(body, &root) != nil {
 		return ""
 	}
-	for _, request := range []map[string]any{root, jsonvalue.Map(root["request"])} {
+	for _, request := range []map[string]any{root, jsonvalue.Map(root["request"]), jsonvalue.Map(root["generateContentRequest"])} {
 		if request == nil {
 			continue
 		}
@@ -146,10 +146,13 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 	if publicModel == "" {
 		return antigravityPreparedRequest{}, errors.New("Antigravity model is required")
 	}
+	upstreamModel := antigravityCanonicalModel(rt, publicModel)
+	if strings.HasSuffix(path, ":countTokens") {
+		return prepareAntigravityCountTokens(path, body, publicModel, upstreamModel)
+	}
 	if strings.TrimSpace(projectID) == "" {
 		return antigravityPreparedRequest{}, errors.New("Antigravity project ID is required")
 	}
-	upstreamModel := antigravityCanonicalModel(rt, publicModel)
 	return prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
 		if !strings.Contains(strings.ToLower(upstreamModel), "claude") {
 			if generationConfig := jsonvalue.Map(gemini["generationConfig"]); generationConfig != nil {
@@ -169,6 +172,36 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 			"project": projectID, "requestId": requestID, "request": gemini,
 		}
 	})
+}
+
+// Code Assist counts the supplied contents verbatim. Generation adds a
+// session ID and can rewrite tool turns, both of which change this request.
+func prepareAntigravityCountTokens(path string, body []byte, publicModel, upstreamModel string) (antigravityPreparedRequest, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(body, &request); err != nil {
+		return antigravityPreparedRequest{}, fmt.Errorf("invalid countTokens request: %w", err)
+	}
+	var nested json.RawMessage
+	if path == "/v1internal:countTokens" {
+		nested = request["request"]
+		if nested == nil {
+			return antigravityPreparedRequest{}, errors.New("countTokens requires request")
+		}
+	} else if nested = request["generateContentRequest"]; nested != nil && request["contents"] != nil {
+		return antigravityPreparedRequest{}, errors.New("countTokens accepts either contents or generateContentRequest")
+	}
+	if nested != nil {
+		request = nil
+		if err := json.Unmarshal(nested, &request); err != nil {
+			return antigravityPreparedRequest{}, fmt.Errorf("invalid nested countTokens request: %w", err)
+		}
+	}
+	if len(request["contents"]) == 0 {
+		return antigravityPreparedRequest{}, errors.New("countTokens requires contents")
+	}
+	request["model"], _ = json.Marshal("models/" + upstreamModel)
+	encoded, err := json.Marshal(map[string]any{"request": request})
+	return antigravityPreparedRequest{Body: encoded, Format: wire.FormatGemini, PublicModel: publicModel, UpstreamModel: upstreamModel, Operation: "countTokens"}, err
 }
 
 // prepareGeminiNativeRequest translates a client request (Gemini, Chat
@@ -388,7 +421,9 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			state, _ := h.contextHandoff.State(conversationScopedKey(userID, conversationID))
 			transitionEpoch = state.TransitionEpoch
 		}
-		prepared.Body, replayScope, _ = h.antigravityScopedReplay(prepared.Body, conversationID, transitionEpoch, freshSession)
+		if prepared.Operation != "countTokens" {
+			prepared.Body, replayScope, _ = h.antigravityScopedReplay(prepared.Body, conversationID, transitionEpoch, freshSession)
+		}
 		prepared.EstimatedInputTokens = estimateAntigravitySerializedTokens(prepared.Body)
 		if conversationID != "" {
 			var envelope map[string]any
@@ -495,7 +530,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 				continue
 			}
 		}
-		if resp.StatusCode == http.StatusBadRequest && !contextCompactionRetry {
+		if resp.StatusCode == http.StatusBadRequest && prepared.Operation != "countTokens" && !contextCompactionRetry {
 			errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
 			if readErr != nil {
@@ -593,13 +628,15 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 				antigravityWriteError(w, prepared.Format, http.StatusBadGateway, []byte(readErr.Error()))
 				return true
 			}
-			unwrapped, unwrapErr := wire.UnwrapAntigravityResponse(responseBody)
-			if unwrapErr != nil {
-				antigravityWriteError(w, prepared.Format, http.StatusBadGateway, []byte(unwrapErr.Error()))
+			var count struct {
+				TotalTokens *int64 `json:"totalTokens"`
+			}
+			if json.Unmarshal(responseBody, &count) != nil || count.TotalTokens == nil || *count.TotalTokens < 0 {
+				antigravityWriteError(w, prepared.Format, http.StatusBadGateway, []byte("invalid upstream countTokens response"))
 				return true
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(unwrapped)
+			_, _ = w.Write(responseBody)
 			return true
 		}
 		if conversationID != "" {
