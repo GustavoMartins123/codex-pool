@@ -1,12 +1,10 @@
-package main
+package credstore
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"codex-pool-proxy/internal/credstore"
 )
 
 // P1-05: the vault is mandatory — no key, no startup, regardless of pool state.
@@ -20,7 +18,7 @@ func TestInitCredentialVaultRequiresKey(t *testing.T) {
 		if pool == "" {
 			t.Fatal("unreachable")
 		}
-		_, err := credstore.OpenVault(pool)
+		_, err := OpenVault(pool)
 		if err == nil || !strings.Contains(err.Error(), "POOL_CREDENTIAL_KEY is required") {
 			t.Fatalf("startup without key must be refused, got: %v", err)
 		}
@@ -42,7 +40,7 @@ func TestInitCredentialVaultMigratesPlaintextPool(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vault, err := credstore.OpenVault(poolDir)
+	vault, err := OpenVault(poolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +51,7 @@ func TestInitCredentialVaultMigratesPlaintextPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !credstore.IsEncrypted(raw) {
+	if !IsEncrypted(raw) {
 		t.Fatal("plaintext survived startup migration")
 	}
 	decoded, err := vault.Store.Decode(raw)
@@ -80,7 +78,7 @@ func TestCredentialVaultRejectsExamplePlaceholder(t *testing.T) {
 		t.Setenv("POOL_CREDENTIAL_KEY", raw)
 		t.Setenv("POOL_CREDENTIAL_KEY_VERSION", "")
 		os.Unsetenv("POOL_CREDENTIAL_KEY_VERSION")
-		if _, err := credstore.OpenVault(t.TempDir()); err == nil {
+		if _, err := OpenVault(t.TempDir()); err == nil {
 			t.Fatalf("placeholder %q must be rejected", raw)
 		}
 	}
