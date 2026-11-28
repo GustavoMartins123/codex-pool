@@ -9,25 +9,14 @@ import (
 	"strings"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
 )
-
-func normalizeNoopPath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return "/"
-	}
-	// Reverse proxies and clients sometimes leave a trailing slash.
-	if path != "/" {
-		path = strings.TrimRight(path, "/")
-	}
-	return path
-}
 
 // isCodexAppsMCPPath matches the streamable-HTTP endpoint Codex uses for the
 // built-in codex_apps MCP server. Path can arrive with or without the
 // /backend-api prefix depending on how the public reverse proxy rewrites.
 func isCodexAppsMCPPath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	switch path {
 	case "/api/codex/apps",
 		"/backend-api/wham/apps",
@@ -44,13 +33,13 @@ func isCodexAppsMCPPath(path string) bool {
 }
 
 func isCodexResetCreditsPath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	return strings.HasSuffix(path, "/rate-limit-reset-credits") ||
 		strings.HasSuffix(path, "/rate-limit-reset-credits/consume")
 }
 
 func servePoolCodexResetCredits(w http.ResponseWriter, r *http.Request) {
-	path := normalizeNoopPath(r.URL.Path)
+	path := httpwire.NormalizePath(r.URL.Path)
 	if strings.HasSuffix(path, "/consume") {
 		respondJSON(w, map[string]any{
 			"code":          "no_credit",
@@ -65,7 +54,7 @@ func servePoolCodexResetCredits(w http.ResponseWriter, r *http.Request) {
 }
 
 func shouldNoopCodexPath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	if isCodexAppsMCPPath(path) {
 		return true
 	}
@@ -89,7 +78,7 @@ func shouldNoopCodexPath(path string) bool {
 }
 
 func serveNoopCodexPath(w http.ResponseWriter, r *http.Request) {
-	path := normalizeNoopPath(r.URL.Path)
+	path := httpwire.NormalizePath(r.URL.Path)
 	if isCodexAppsMCPPath(path) {
 		serveNoopCodexAppsMCP(w, r)
 		return

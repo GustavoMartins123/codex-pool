@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"codex-pool-proxy/internal/hostedmcp"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -29,7 +30,7 @@ func mapResponsesPath(in string) string {
 // that, Grok/Kimi/etc. are forwarded to ChatGPT and fail with
 // "not supported when using Codex with a ChatGPT account".
 func isCodexResponsesPath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	if path == "/responses" || path == "/v1/responses" ||
 		strings.HasPrefix(path, "/responses/") || strings.HasPrefix(path, "/v1/responses/") {
 		return true
@@ -44,7 +45,7 @@ func isCodexResponsesPath(path string) bool {
 }
 
 func isStreamedModelRoutePath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	return path == "/v1/messages" || isCodexResponsesPath(path)
 }
 

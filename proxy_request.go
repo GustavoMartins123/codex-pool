@@ -109,15 +109,15 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		h.proxyNativeContext(w, r, userID)
 		return
 	}
-	if r.Method == http.MethodGet && normalizeNoopPath(r.URL.Path) == "/api/pool/models" {
+	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/api/pool/models" {
 		serveClientPoolModels(w, h.catalogPool(userID))
 		return
 	}
-	if r.Method == http.MethodGet && normalizeNoopPath(r.URL.Path) == "/v1/models" {
+	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1/models" {
 		serveUnifiedOpenAIModels(w, h.catalogPool(userID))
 		return
 	}
-	if r.Method == http.MethodGet && normalizeNoopPath(r.URL.Path) == "/v1beta/models" {
+	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1beta/models" {
 		serveUnifiedGeminiModels(w, h.catalogPool(userID))
 		return
 	}
@@ -205,7 +205,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		largeOrChunked := r.ContentLength < 0 || r.ContentLength > h.cfg.maxInMemoryBodyBytes
 		encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
 		uncompressedJSON := encoding == "" || encoding == "identity"
-		isCompact := strings.HasSuffix(normalizeNoopPath(r.URL.Path), "/compact")
+		isCompact := strings.HasSuffix(httpwire.NormalizePath(r.URL.Path), "/compact")
 		if largeOrChunked && uncompressedJSON && !isCompact {
 			releaseSpool, err := h.acquireLargeReplayBody(r.Context(), r.ContentLength)
 			if err != nil {

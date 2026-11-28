@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/compaction"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/sse"
 )
 
@@ -43,7 +44,7 @@ func compactHTTPResponse(resp *http.Response, cancel context.CancelFunc) error {
 }
 
 func isCompactPath(path string) bool {
-	switch normalizeNoopPath(path) {
+	switch httpwire.NormalizePath(path) {
 	case "/v1/responses/compact", "/responses/compact", "/backend-api/codex/responses/compact":
 		return true
 	default:
@@ -100,6 +101,6 @@ func prepareCompactRequest(r *http.Request, obj map[string]any) error {
 	}
 	r.Header.Set("Accept", "text/event-stream")
 	r.Header.Del("Content-Length")
-	r.URL.Path = strings.TrimSuffix(normalizeNoopPath(r.URL.Path), "/compact")
+	r.URL.Path = strings.TrimSuffix(httpwire.NormalizePath(r.URL.Path), "/compact")
 	return nil
 }

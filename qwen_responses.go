@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/jsonvalue"
 )
 
@@ -131,7 +132,7 @@ func (p *qwenResponsesRequest) convertTools(raw any, namespace string) ([]any, e
 }
 
 func prepareQwenResponsesRequest(path string, body []byte, model string) (*qwenResponsesRequest, error) {
-	if strings.HasSuffix(normalizeNoopPath(path), "/compact") {
+	if strings.HasSuffix(httpwire.NormalizePath(path), "/compact") {
 		return nil, fmt.Errorf("Qwen does not support the Responses compaction endpoint")
 	}
 	var root map[string]any

@@ -8,6 +8,8 @@ import (
 	"mime/multipart"
 	"net/url"
 	"strings"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 // rewriteCodexLiveCall adapts the public Live SDP multipart shape to the
@@ -26,7 +28,7 @@ func codexRealtimeCallIDFromRequest(path string, query url.Values) string {
 	if callID := strings.TrimSpace(query.Get("call_id")); callID != "" {
 		return callID
 	}
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	for _, prefix := range []string{"/live/", "/v1/live/"} {
 		if strings.HasPrefix(path, prefix) {
 			return strings.TrimSpace(strings.TrimPrefix(path, prefix))
@@ -59,7 +61,7 @@ func isCodexVoiceAccessDenied(body []byte) bool {
 }
 
 func isCodexRealtimeCallCreatePath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	return path == "/v1/realtime/calls" || path == "/live" || path == "/v1/live"
 }
 
