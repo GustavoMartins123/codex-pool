@@ -105,9 +105,16 @@ func newAntigravityRuntime() *antigravityRuntime {
 	}
 }
 
-func (r *antigravityModelRegistry) Reset() {
+func (r *antigravityModelRegistry) replaceInventory(loaded map[string]AntigravityAccountSnapshot, started time.Time) {
 	r.mu.Lock()
-	r.accounts = make(map[string]AntigravityAccountSnapshot)
+	// A discovery request may have refreshed a surviving account since its
+	// file was read. Removed accounts must disappear with the old inventory.
+	for id, snapshot := range loaded {
+		if current := r.accounts[id]; current.FetchedAt.After(started) && current.FetchedAt.After(snapshot.FetchedAt) {
+			loaded[id] = current
+		}
+	}
+	r.accounts = loaded
 	r.mu.Unlock()
 }
 
