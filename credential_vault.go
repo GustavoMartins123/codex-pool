@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"codex-pool-proxy/internal/atomicfile"
 	"codex-pool-proxy/internal/credstore"
@@ -17,7 +16,7 @@ import (
 // credentialVault owns the store used by this application's account files.
 type credentialVault struct {
 	store  credstore.Store
-	writer atomicWriter
+	writer atomicfile.Writer
 }
 
 // buildCredentialStore requires a master key and accepts an explicitly configured rotation key.
@@ -62,69 +61,6 @@ func (v credentialVault) readAccountFile(path string) ([]byte, error) {
 	return credstore.ReadFile(v.store, path)
 }
 
-// renameRetryDelays bounds how long an atomic replace waits for transient
-// destination locks. Windows is the only platform with such locks (see
-// rename_retry_windows.go); the total budget stays small because writers run
-// inside request paths (token refresh, admin saves).
-var renameRetryDelays = []time.Duration{
-	25 * time.Millisecond,
-	50 * time.Millisecond,
-	100 * time.Millisecond,
-	200 * time.Millisecond,
-	400 * time.Millisecond,
-	800 * time.Millisecond,
-}
-
-type atomicWriter struct {
-	// retryHook, when non-nil, fires after each failed rename attempt. Tests
-	// use it to coordinate releasing a simulated lock exactly after the writer
-	// has observed it.
-	retryHook func()
-}
-
-// renameWithRetry replaces oldPath with newPath, retrying transient
-// destination locks (Windows only) with a bounded backoff. Permanent locks
-// still fail, after at most the total retry budget.
-func (w atomicWriter) renameWithRetry(oldPath, newPath string) error {
-	var err error
-	for attempt := 0; ; attempt++ {
-		err = atomicfile.Replace(oldPath, newPath)
-		if err == nil || !atomicfile.IsTransientRenameError(err) || attempt >= len(renameRetryDelays) {
-			return err
-		}
-		if w.retryHook != nil {
-			w.retryHook()
-		}
-		time.Sleep(renameRetryDelays[attempt])
-	}
-}
-
-// writeFileAtomic replaces path with payload via a temp file in the same
-// directory plus rename, so a crash mid-write can never truncate an existing
-// credential file. The payload is written verbatim (already at-rest form).
-func (w atomicWriter) writeFileAtomic(path string, payload []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(payload); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return w.renameWithRetry(tmpName, path)
-}
-
 // writeAccountFile encodes plaintext JSON into its at-rest form and writes it
 // atomically with owner-only permissions. Every path that persists an account
 // credential file must go through this (or atomicWriteJSON) so the vault
@@ -137,7 +73,7 @@ func (v credentialVault) writeAccountFile(path string, plaintext []byte) error {
 	if err != nil {
 		return fmt.Errorf("encode credential file %s: %w", path, err)
 	}
-	return v.writer.writeFileAtomic(path, payload)
+	return v.writer.WriteFile(path, payload)
 }
 
 func (v credentialVault) atomicWriteJSON(path string, data any) error {
@@ -180,7 +116,7 @@ func (v credentialVault) migrateCredentialFiles(poolDir string) (int, int, error
 			if err != nil {
 				return fmt.Errorf("encrypt %s: %w", path, err)
 			}
-			if err := v.writer.writeFileAtomic(path, atRest); err != nil {
+			if err := v.writer.WriteFile(path, atRest); err != nil {
 				return fmt.Errorf("write %s: %w", path, err)
 			}
 			encrypted++
@@ -203,7 +139,7 @@ func (v credentialVault) migrateCredentialFiles(poolDir string) (int, int, error
 		if err != nil {
 			return fmt.Errorf("re-encrypt %s: %w", path, err)
 		}
-		if err := v.writer.writeFileAtomic(path, atRest); err != nil {
+		if err := v.writer.WriteFile(path, atRest); err != nil {
 			return fmt.Errorf("write %s: %w", path, err)
 		}
 		rotated++
@@ -238,7 +174,7 @@ func (v credentialVault) decryptCredentialFiles(poolDir string) (int, error) {
 		if err != nil {
 			return fmt.Errorf("decrypt %s: %w", path, err)
 		}
-		if err := v.writer.writeFileAtomic(path, plain); err != nil {
+		if err := v.writer.WriteFile(path, plain); err != nil {
 			return err
 		}
 		count++

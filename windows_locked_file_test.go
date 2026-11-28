@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/atomicfile"
 )
 
 // openAuditFileExclusive opens path for reading with no share modes,
@@ -87,7 +89,7 @@ func TestAuditWriteFileAtomicSurvivesTransientExclusiveHolder(t *testing.T) {
 		},
 		func(retryHook func()) error {
 			v := plainTestVault()
-			v.writer.retryHook = retryHook
+			v.writer.RetryHook = retryHook
 			return v.writeAccountFile(path, []byte(`{"tokens":{"access_token":"new"}}`))
 		})
 	raw, err := os.ReadFile(path)
@@ -119,7 +121,7 @@ func TestAuditWriteFileAtomicSurvivesTransientGoReader(t *testing.T) {
 		},
 		func(retryHook func()) error {
 			v := plainTestVault()
-			v.writer.retryHook = retryHook
+			v.writer.RetryHook = retryHook
 			return v.writeAccountFile(path, []byte(`{"v":2}`))
 		})
 	raw, err := os.ReadFile(path)
@@ -147,7 +149,7 @@ func TestAuditWriteFileAtomicGivesUpOnPermanentLockWithinBudget(t *testing.T) {
 	defer syscall.CloseHandle(handle)
 
 	budget := time.Duration(0)
-	for _, d := range renameRetryDelays {
+	for _, d := range atomicfile.RenameRetryDelays {
 		budget += d
 	}
 	deadline := time.Now().Add(budget + 5*time.Second)
