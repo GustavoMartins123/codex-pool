@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/ratelimit"
 )
 
 type ProviderErrorClass string
@@ -87,7 +89,7 @@ func classifyAntigravityError(status int, body []byte) ProviderError {
 		result.Class = ProviderErrorPolicy
 	case contains("rate_limit_exceeded", "rate limit exceeded", "rate limit", "rate_limit", "quota_exceeded", "quota exceeded", "quota exhausted", "quota limit", "exceeded quota", "resource has been exhausted", "resource_exhausted: quota", "rate limited", "too many requests"):
 		result.Class, result.Retryable = ProviderErrorQuota, true
-		result.ResetAt, _ = parseAntigravityRetry(body, time.Now())
+		result.ResetAt, _ = ratelimit.AntigravityRetry(body, time.Now())
 	case status >= 500:
 		result.Class, result.Retryable = ProviderErrorTransient, true
 	}

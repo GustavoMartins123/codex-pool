@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/jsonvalue"
+	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
 )
 
@@ -186,7 +187,7 @@ func (h *proxyHandler) handleAIStudioProxy(w http.ResponseWriter, r *http.Reques
 			h.antigravityClearNativeReplayOnError(replayScope, resp.StatusCode, errBody)
 			switch {
 			case resp.StatusCode == http.StatusTooManyRequests:
-				until, ok := parseGeminiRateLimitReset(errBody, time.Now())
+				until, ok := ratelimit.GeminiReset(errBody, time.Now())
 				if wait, hasRetry := parseRetryAfter(resp.Header); hasRetry && time.Now().Add(wait).After(until) {
 					until, ok = time.Now().Add(wait), true
 				}

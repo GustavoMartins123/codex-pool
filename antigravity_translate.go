@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"codex-pool-proxy/internal/jsonvalue"
+	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/wire"
 )
@@ -943,7 +944,7 @@ func antigravityInstantRetryDelay(body []byte, now time.Time) (time.Duration, bo
 	if classifyAntigravityError(http.StatusTooManyRequests, body).Class != ProviderErrorQuota || !strings.Contains(strings.ToLower(string(body)), "rate_limit_exceeded") {
 		return 0, false
 	}
-	until, ok := parseAntigravityRetry(body, now)
+	until, ok := ratelimit.AntigravityRetry(body, now)
 	if !ok {
 		return 0, false
 	}
@@ -959,43 +960,6 @@ func antigravityInstantRetryDelay(body []byte, now time.Time) (time.Duration, bo
 
 func antigravityShouldRetryNoCapacity(statusCode int, body []byte) bool {
 	return statusCode == http.StatusServiceUnavailable && strings.Contains(strings.ToLower(string(body)), "no capacity available")
-}
-
-func parseAntigravityRetry(body []byte, now time.Time) (time.Time, bool) {
-	if reset, ok := parseGeminiRateLimitReset(body, now); ok {
-		return reset, true
-	}
-	var root any
-	if json.Unmarshal(body, &root) != nil {
-		return time.Time{}, false
-	}
-	var walk func(any) string
-	walk = func(value any) string {
-		switch node := value.(type) {
-		case map[string]any:
-			for key, child := range node {
-				if key == "retryDelay" {
-					if text, ok := child.(string); ok {
-						return text
-					}
-				}
-				if found := walk(child); found != "" {
-					return found
-				}
-			}
-		case []any:
-			for _, child := range node {
-				if found := walk(child); found != "" {
-					return found
-				}
-			}
-		}
-		return ""
-	}
-	if duration, err := time.ParseDuration(walk(root)); err == nil && duration > 0 {
-		return now.Add(duration), true
-	}
-	return time.Time{}, false
 }
 
 func (h *proxyHandler) writeAntigravityResponse(w http.ResponseWriter, resp *http.Response, prepared antigravityPreparedRequest, replayScope antigravityReplayScope, account *Account, conversationID, userID, originID, reqID string) {

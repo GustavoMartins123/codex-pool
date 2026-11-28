@@ -24,6 +24,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/ids"
+	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
 )
 
@@ -955,7 +956,7 @@ func (h *proxyHandler) handleAntigravityModelVerify(w http.ResponseWriter, r *ht
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			entry.Error = strings.TrimSpace(string(body))
 			if resp.StatusCode == http.StatusTooManyRequests {
-				if until, ok := parseAntigravityRetry(body, time.Now()); ok {
+				if until, ok := ratelimit.AntigravityRetry(body, time.Now()); ok {
 					setAntigravityModelCooldown(h.pool.antigravity, account, model.ID, until)
 				}
 			}
