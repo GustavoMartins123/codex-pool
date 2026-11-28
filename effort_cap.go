@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 // codexEffortRank orders Codex reasoning efforts from cheapest to most
@@ -109,7 +111,7 @@ func (c *effortCap) limitFor(userID, clientIP string) string {
 		consider(c.dynamicUsers[userID])
 		// A credential-scoped ID ("principal-c-client") must also honor a rule
 		// written against the bare principal.
-		if principal, _ := splitClientIdentity(userID); principal != userID {
+		if principal, _ := poolid.Split(userID); principal != userID {
 			principalLower := strings.ToLower(principal)
 			consider(c.users[principalLower])
 			consider(c.dynamicUsers[principalLower])

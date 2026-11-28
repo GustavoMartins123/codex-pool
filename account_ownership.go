@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 const bucketAccountResources = "account_resources"
@@ -159,7 +161,7 @@ func (p *PassportStore) initializeAccountAuthority(accounts []*Account) error {
 }
 
 func (p *PassportStore) accountActor(identity string) string {
-	principalID, clientID := splitClientIdentity(identity)
+	principalID, clientID := poolid.Split(identity)
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if clientID != "" {

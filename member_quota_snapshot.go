@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 type memberQuotaAccess struct {
@@ -28,7 +30,7 @@ func (a memberQuotaAccess) allows(model string) bool {
 // Authorization is read once per request, never retained across requests. All
 // resources and model grants come from the same database read transaction.
 func (h *proxyHandler) memberQuotaSnapshot(identity string, now time.Time) (*poolState, error) {
-	principalID, clientID := splitClientIdentity(identity)
+	principalID, clientID := poolid.Split(identity)
 	principal, policy, _, err := h.passport.evaluateClientPolicy(principalID, clientID, h.cfg.hotClientPolicies())
 	if err != nil {
 		return nil, err

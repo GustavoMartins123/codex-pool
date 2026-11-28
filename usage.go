@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 // clampNonNegative ensures a value is never negative.
@@ -327,7 +329,7 @@ func (h *proxyHandler) recordUsage(a *Account, ru RequestUsage, admissions ...*p
 	a.mu.Unlock()
 	a.applyRequestUsage(ru)
 	if ru.UserID != "" {
-		principalID, clientID := splitClientIdentity(ru.UserID)
+		principalID, clientID := poolid.Split(ru.UserID)
 		ru.UserID = principalID
 		if ru.ClientCredentialID == "" {
 			ru.ClientCredentialID = clientID

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 type policySource struct {
@@ -447,7 +449,7 @@ func (h *proxyHandler) checkLivePolicy(identity, model string, provider AccountT
 	if h.passport == nil || identity == "" || identity == "break-glass" {
 		return nil
 	}
-	principal, client := splitClientIdentity(identity)
+	principal, client := poolid.Split(identity)
 	_, policy, _, err := h.passport.evaluateClientPolicy(principal, client, h.cfg.hotClientPolicies())
 	if err != nil {
 		return accountControlError("policy_unavailable", 503)

@@ -21,6 +21,8 @@ import (
 
 	"go.etcd.io/bbolt"
 	"golang.org/x/crypto/argon2"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 const (
@@ -737,15 +739,8 @@ func (p *PassportStore) login(email, password string) (*Principal, string, strin
 	return pr, t, c, e
 }
 
-func splitClientIdentity(identity string) (string, string) {
-	if principal, client, ok := strings.Cut(identity, "-c-"); ok && principal != "" && client != "" {
-		return principal, client
-	}
-	return identity, ""
-}
-
 func (p *PassportStore) credentialState(identity string) (*Principal, *ClientCredential, bool) {
-	principalID, clientID := splitClientIdentity(identity)
+	principalID, clientID := poolid.Split(identity)
 	pr := p.principal(principalID)
 	if pr == nil || pr.Status != PrincipalActive || (pr.ExpiresAt != nil && time.Now().After(*pr.ExpiresAt)) || (pr.Kind == PrincipalOperator && !principalIsUsableOperator(pr)) || p.guestSponsorUnavailable(pr) {
 		return nil, nil, false
