@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/routing"
@@ -325,7 +326,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				continue
 			}
 
-			if provider.WireFormat() == WireResponses && isCodexVoiceAccessDenied(errBody) {
+			if provider.WireFormat() == WireResponses && codexrequest.IsVoiceAccessDenied(errBody) {
 				// AVAS voice entitlement is account-independent for this pool. Retrying
 				// every account only delays the same terminal response and leaves the
 				// caller holding a Location header without a valid SDP answer.

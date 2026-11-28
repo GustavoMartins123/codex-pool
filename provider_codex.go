@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/account"
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/httpwire"
 )
 
@@ -413,7 +414,7 @@ func (p *CodexProvider) NormalizePath(path string) string {
 	if strings.HasPrefix(normalized, "/v1/live/") {
 		return normalized
 	}
-	if mapped := mapResponsesPath(path); mapped != "" {
+	if mapped := codexrequest.MapResponsesPath(path); mapped != "" {
 		return mapped
 	}
 	if strings.HasPrefix(path, "/v1/responses/") {

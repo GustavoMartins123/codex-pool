@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/codexrequest"
 )
 
 func TestCodexLoadAccountUsesAccessTokenExpiry(t *testing.T) {
@@ -70,7 +72,7 @@ func TestCodexBackendAPIResponsesKeepsCodexJoinPath(t *testing.T) {
 	provider := NewCodexProvider(responsesBase, whamBase, nil)
 
 	path := "/backend-api/codex/responses"
-	if !isCodexResponsesPath(path) {
+	if !codexrequest.IsResponsesPath(path) {
 		t.Fatal("backend-api responses path should be treated as Responses for spool/model-route")
 	}
 	upstream := provider.UpstreamURL(path)

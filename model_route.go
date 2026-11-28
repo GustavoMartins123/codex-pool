@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 
+	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/requestjson"
 )
 
@@ -126,7 +128,7 @@ func shouldPeekStreamedModelRoute(r *http.Request) bool {
 	// Chunked Responses bodies never advertise a size. Peek anyway so a leading
 	// "model" field can divert Grok/Kimi/etc. before Codex streaming fallthrough.
 	if r.ContentLength < 0 {
-		return isCodexResponsesPath(r.URL.Path)
+		return codexrequest.IsResponsesPath(r.URL.Path)
 	}
 	return r.ContentLength >= streamedModelRoutePeekBytes
 }
@@ -206,4 +208,9 @@ func (h *proxyHandler) resolveStreamedModelRoute(path, model string) (ProviderDr
 		return nil, nil, canonical
 	}
 	return provider, provider.UpstreamURL(path), canonical
+}
+
+func isStreamedModelRoutePath(path string) bool {
+	path = httpwire.NormalizePath(path)
+	return path == "/v1/messages" || codexrequest.IsResponsesPath(path)
 }

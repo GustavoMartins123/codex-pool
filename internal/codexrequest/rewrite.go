@@ -1,4 +1,6 @@
-package main
+// Package codexrequest adapts client requests to the shapes the Codex
+// (ChatGPT OAuth) backend accepts.
+package codexrequest
 
 import (
 	"encoding/json"
@@ -9,7 +11,7 @@ import (
 	"codex-pool-proxy/internal/wire"
 )
 
-func mapResponsesPath(in string) string {
+func MapResponsesPath(in string) string {
 	// Only public/v1 Responses paths map to ChatGPT's /responses join form.
 	// /backend-api/codex/responses must keep the /codex/responses suffix so
 	// CodexProvider.NormalizePath + whamBase still produce
@@ -24,12 +26,12 @@ func mapResponsesPath(in string) string {
 	}
 }
 
-// isCodexResponsesPath reports Codex-shaped Responses endpoints, including the
+// IsResponsesPath reports Codex-shaped Responses endpoints, including the
 // private ChatGPT backend path clients often configure as OPENAI_BASE_URL.
 // Oversized/chunked requests on these paths must still model-route: without
 // that, Grok/Kimi/etc. are forwarded to ChatGPT and fail with
 // "not supported when using Codex with a ChatGPT account".
-func isCodexResponsesPath(path string) bool {
+func IsResponsesPath(path string) bool {
 	path = httpwire.NormalizePath(path)
 	if path == "/responses" || path == "/v1/responses" ||
 		strings.HasPrefix(path, "/responses/") || strings.HasPrefix(path, "/v1/responses/") {
@@ -44,18 +46,13 @@ func isCodexResponsesPath(path string) bool {
 	return false
 }
 
-func isStreamedModelRoutePath(path string) bool {
-	path = httpwire.NormalizePath(path)
-	return path == "/v1/messages" || isCodexResponsesPath(path)
-}
-
-func codexPassthroughNeedsBodyRewrite(path string) bool {
+func NeedsBodyRewrite(path string) bool {
 	return strings.HasPrefix(path, "/v1/messages") ||
 		strings.HasPrefix(path, "/v1/chat/completions") ||
 		strings.HasPrefix(path, "/v1/completions")
 }
 
-func ensureCodexResponsesInstructions(body []byte) []byte {
+func EnsureInstructions(body []byte) []byte {
 	if len(body) == 0 {
 		return body
 	}
@@ -63,7 +60,7 @@ func ensureCodexResponsesInstructions(body []byte) []byte {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return body
 	}
-	prepareResponsesObject(obj)
+	PrepareResponsesObject(obj)
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return body
@@ -71,13 +68,13 @@ func ensureCodexResponsesInstructions(body []byte) []byte {
 	return out
 }
 
-func prepareResponsesObject(obj map[string]any) {
+func PrepareResponsesObject(obj map[string]any) {
 	if _, ok := obj["instructions"]; !ok {
 		obj["instructions"] = ""
 	}
 	obj["store"] = false
 	obj["stream"] = true
-	prepareCodexSchemasInBody(obj)
+	prepareSchemas(obj)
 	wire.SanitizeCodexResponsesParams(obj)
 	if input, ok := obj["input"].(string); ok {
 		obj["input"] = []any{
@@ -93,7 +90,7 @@ func prepareResponsesObject(obj map[string]any) {
 	hostedmcp.StripFromRequest(obj)
 }
 
-func prepareCodexSchemasInBody(obj map[string]any) {
+func prepareSchemas(obj map[string]any) {
 	if text, _ := obj["text"].(map[string]any); text != nil {
 		if format, _ := text["format"].(map[string]any); format != nil {
 			if schema, _ := format["schema"].(map[string]any); schema != nil {
@@ -119,7 +116,7 @@ func prepareCodexSchemasInBody(obj map[string]any) {
 	}
 }
 
-func codexPassthroughRewrite(path string, body []byte) (rewrittenPath string, rewrittenBody []byte, err error) {
+func Rewrite(path string, body []byte) (rewrittenPath string, rewrittenBody []byte, err error) {
 	switch {
 	case strings.HasPrefix(path, "/v1/messages"):
 		rewritten, err := wire.AnthropicRequestToResponses(body)

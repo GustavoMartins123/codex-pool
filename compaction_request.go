@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/sse"
@@ -72,7 +73,7 @@ func prepareCompactRequest(r *http.Request, obj map[string]any) error {
 	for _, key := range []string{"text", "tools", "tool_choice"} {
 		delete(obj, key)
 	}
-	prepareResponsesObject(obj)
+	codexrequest.PrepareResponsesObject(obj)
 	input, ok := obj["input"].([]any)
 	if !ok {
 		return errors.New("compaction input must be an array or string")

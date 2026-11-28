@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -121,7 +122,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 			opts.isSSE = false
 		}
 	}
-	if opts.provider.WireFormat() == WireResponses && isCodexResponsesPath(r.URL.Path) && !opts.isSSE {
+	if opts.provider.WireFormat() == WireResponses && codexrequest.IsResponsesPath(r.URL.Path) && !opts.isSSE {
 		response, err := hostedmcp.FilterNonStreamingResponse(resp)
 		if err != nil {
 			resp.Body.Close()

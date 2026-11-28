@@ -15,6 +15,7 @@ import (
 
 	"codex-pool-proxy/internal/claudecode"
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/dateline"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
@@ -126,7 +127,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 			return nil, err
 		}
 		authAccount := acc
-		if provider.WireFormat() == WireResponses && isCodexResponsesPath(in.URL.Path) {
+		if provider.WireFormat() == WireResponses && codexrequest.IsResponsesPath(in.URL.Path) {
 			authAccount = contextAuthSnapshot(acc)
 			bodyBytes = contextBody
 			if contextObject != nil {
@@ -495,9 +496,9 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		}
 	}
 
-	if provider.WireFormat() == WireResponses && isCodexRealtimeCallCreatePath(in.URL.Path) && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if callID := codexRealtimeCallIDFromLocation(resp.Header.Get("Location")); callID != "" {
-			h.pool.pin(codexRealtimeCallPinKey(callID), acc.ID)
+	if provider.WireFormat() == WireResponses && codexrequest.IsCallCreatePath(in.URL.Path) && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if callID := codexrequest.CallIDFromLocation(resp.Header.Get("Location")); callID != "" {
+			h.pool.pin(codexrequest.CallPinKey(callID), acc.ID)
 			// OpenAI currently returns 201 with text/plain even though the body is
 			// an SDP answer. Normalize the public contract for Codex clients that
 			// require the documented signaling shape.

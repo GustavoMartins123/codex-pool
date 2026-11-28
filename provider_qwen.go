@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/codexrequest"
 )
 
 const (
@@ -157,7 +159,7 @@ func (p *QwenProvider) UpstreamURL(string) *url.URL { return p.base }
 func (p *QwenProvider) MatchesPath(string) bool     { return false }
 
 func (p *QwenProvider) NormalizePath(path string) string {
-	if isCodexResponsesPath(path) {
+	if codexrequest.IsResponsesPath(path) {
 		return strings.TrimPrefix(strings.TrimPrefix(path, "/backend-api/codex"), "/v1")
 	}
 	return strings.TrimPrefix(path, "/v1")
