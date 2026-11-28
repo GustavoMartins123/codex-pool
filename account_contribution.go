@@ -53,7 +53,7 @@ func (h *proxyHandler) persistContribution(actor string, provider AccountType, i
 	if h.passport == nil || h.cfg == nil || !h.passport.contributionActorAllowed(actor) {
 		return "", errors.New("account contribution is not authorized")
 	}
-	if keyed, ok := h.cfg.vault.store.(*credstore.KeyedStore); !ok || keyed == nil {
+	if keyed, ok := h.cfg.vault.Store.(*credstore.KeyedStore); !ok || keyed == nil {
 		return "", errors.New("encrypted credential vault is required")
 	}
 	dir, err := contributionDirectory(provider)
@@ -137,7 +137,7 @@ func (h *proxyHandler) persistContribution(actor string, provider AccountType, i
 	if err := write(path); err != nil {
 		return "", err
 	}
-	data, err := h.cfg.vault.readAccountFile(path)
+	data, err := h.cfg.vault.ReadAccountFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -188,7 +188,7 @@ func (h *proxyHandler) saveContributionIdentity(r *http.Request, provider Accoun
 	if err != nil {
 		return "", err
 	}
-	return h.persistContribution(providerContributionActor(r), provider, ident, func(path string) error { return h.cfg.vault.writeAccountFile(path, data) })
+	return h.persistContribution(providerContributionActor(r), provider, ident, func(path string) error { return h.cfg.vault.WriteAccountFile(path, data) })
 }
 
 func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.Request) {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/sse"
 	"github.com/BurntSushi/toml"
@@ -379,7 +380,7 @@ func getConfigBool(envKey string, configValue bool, defaultValue bool) bool {
 }
 
 type config struct {
-	vault                  credentialVault
+	vault                  credstore.Vault
 	ipAccess               clientip.Settings
 	passport               passportConfig
 	configPath             string

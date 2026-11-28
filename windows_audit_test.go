@@ -42,12 +42,12 @@ func TestAuditCredentialRoundTripInSpacedUnicodeDirectory(t *testing.T) {
 	}
 	file := filepath.Join(dir, "conta um.json")
 	secret := `{"tokens":{"access_token":"SECRET_SHOULD_NEVER_APPEAR_12345","refresh_token":"r"}}`
-	if err := plainTestVault().writeAccountFile(file, []byte(secret)); err != nil {
-		t.Fatalf("writeAccountFile in spaced unicode dir: %v", err)
+	if err := plainTestVault().WriteAccountFile(file, []byte(secret)); err != nil {
+		t.Fatalf("WriteAccountFile in spaced unicode dir: %v", err)
 	}
-	got, err := plainTestVault().readAccountFile(file)
+	got, err := plainTestVault().ReadAccountFile(file)
 	if err != nil {
-		t.Fatalf("readAccountFile in spaced unicode dir: %v", err)
+		t.Fatalf("ReadAccountFile in spaced unicode dir: %v", err)
 	}
 	if string(got) != secret {
 		t.Fatalf("credential round-trip corrupted payload: %q", got)
@@ -69,7 +69,7 @@ func TestAuditCredentialFilesAreNotObservablyTruncatedByWatcherReload(t *testing
 	dir := t.TempDir()
 	file := filepath.Join(dir, "one.json")
 	payload := []byte(`{"api_key":"` + strings.Repeat("k", 4096) + `"}`)
-	if err := plainTestVault().writeAccountFile(file, payload); err != nil {
+	if err := plainTestVault().WriteAccountFile(file, payload); err != nil {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
@@ -85,7 +85,7 @@ func TestAuditCredentialFilesAreNotObservablyTruncatedByWatcherReload(t *testing
 					return
 				default:
 				}
-				data, err := plainTestVault().readAccountFile(file)
+				data, err := plainTestVault().ReadAccountFile(file)
 				if err != nil {
 					corrupt.Store(err.Error(), true)
 					return
@@ -104,7 +104,7 @@ func TestAuditCredentialFilesAreNotObservablyTruncatedByWatcherReload(t *testing
 	}
 	var writeErr error
 	for i := 0; i < 150; i++ {
-		if err := plainTestVault().writeAccountFile(file, payload); err != nil {
+		if err := plainTestVault().WriteAccountFile(file, payload); err != nil {
 			writeErr = err
 			break
 		}
@@ -145,7 +145,7 @@ func TestAuditWatcherHotReloadsAtomicCredentialSave(t *testing.T) {
 	}
 	defer pw.close()
 
-	if err := plainTestVault().writeAccountFile(file, []byte(`{"tokens":{"access_token":"new-token","refresh_token":"r"}}`)); err != nil {
+	if err := plainTestVault().WriteAccountFile(file, []byte(`{"tokens":{"access_token":"new-token","refresh_token":"r"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	if !auditWaitFor(t, 5*time.Second, func() bool {

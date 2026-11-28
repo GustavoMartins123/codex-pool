@@ -13,6 +13,7 @@ import (
 
 	"codex-pool-proxy/internal/account"
 	"codex-pool-proxy/internal/accountstate"
+	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/usage"
 )
@@ -41,7 +42,7 @@ type Account struct {
 	Type            AccountType // codex, gemini, or claude
 	ID              string
 	File            string
-	vault           credentialVault
+	vault           credstore.Vault
 	Label           string
 	AccessToken     string
 	RefreshToken    string
@@ -330,7 +331,7 @@ type ClaudeOAuthData struct {
 	RateLimitTier    string   `json:"rateLimitTier"`
 }
 
-func loadPool(dir string, registry *ProviderRegistry, vault credentialVault) ([]*Account, error) {
+func loadPool(dir string, registry *ProviderRegistry, vault credstore.Vault) ([]*Account, error) {
 	var accs []*Account
 	if registry != nil {
 		if provider, ok := registry.ForType(AccountTypeAntigravity).(*AntigravityProvider); ok && provider != nil {
@@ -375,7 +376,7 @@ func loadPool(dir string, registry *ProviderRegistry, vault credentialVault) ([]
 				continue
 			}
 			path := filepath.Join(providerDir, e.Name())
-			data, err := vault.readAccountFile(path)
+			data, err := vault.ReadAccountFile(path)
 			if err != nil {
 				return nil, fmt.Errorf("read %s: %w", path, err)
 			}
@@ -1090,7 +1091,7 @@ func saveCodexAccount(a *Account) error {
 	// Preserve ALL fields in the original auth.json by modifying only token fields that
 	// refresh updates. If we can't parse the existing file, fail closed to avoid
 	// clobbering user-provided auth.json content.
-	raw, err := a.vault.readAccountFile(a.File)
+	raw, err := a.vault.ReadAccountFile(a.File)
 	if err != nil {
 		return err
 	}
@@ -1179,12 +1180,12 @@ func saveCodexAccount(a *Account) error {
 		delete(root, "disabled")
 	}
 
-	return a.vault.atomicWriteJSON(a.File, root)
+	return a.vault.AtomicWriteJSON(a.File, root)
 }
 
 func saveGeminiAccount(a *Account) error {
 	// Preserve existing fields in the file
-	raw, err := a.vault.readAccountFile(a.File)
+	raw, err := a.vault.ReadAccountFile(a.File)
 	if err != nil {
 		return err
 	}
@@ -1218,12 +1219,12 @@ func saveGeminiAccount(a *Account) error {
 		delete(root, "disabled")
 	}
 
-	return a.vault.atomicWriteJSON(a.File, root)
+	return a.vault.AtomicWriteJSON(a.File, root)
 }
 
 // saveAPIKeyAccount saves an API-key-based account (kimi, minimax, etc.)
 func saveAPIKeyAccount(a *Account) error {
-	raw, err := a.vault.readAccountFile(a.File)
+	raw, err := a.vault.ReadAccountFile(a.File)
 	if err != nil {
 		return err
 	}
@@ -1262,11 +1263,11 @@ func saveAPIKeyAccount(a *Account) error {
 	} else {
 		delete(root, "disabled")
 	}
-	return a.vault.atomicWriteJSON(a.File, root)
+	return a.vault.AtomicWriteJSON(a.File, root)
 }
 
 func saveGrokAccount(a *Account) error {
-	raw, err := a.vault.readAccountFile(a.File)
+	raw, err := a.vault.ReadAccountFile(a.File)
 	if err != nil {
 		return err
 	}
@@ -1278,12 +1279,12 @@ func saveGrokAccount(a *Account) error {
 
 	if _, ok := root["access"]; ok {
 		applyGrokTokenFields(root, a, "access", "refresh", "expires", "tokenEndpoint", true)
-		return a.vault.atomicWriteJSON(a.File, root)
+		return a.vault.AtomicWriteJSON(a.File, root)
 	}
 
 	if _, ok := root["access_token"]; ok {
 		applyGrokTokenFields(root, a, "access_token", "refresh_token", "expires_at", "token_endpoint", false)
-		return a.vault.atomicWriteJSON(a.File, root)
+		return a.vault.AtomicWriteJSON(a.File, root)
 	}
 
 	for key, value := range root {
@@ -1298,7 +1299,7 @@ func saveGrokAccount(a *Account) error {
 		}
 		applyGrokTokenFields(entry, a, "key", "refresh_token", "expires_at", "", false)
 		root[key] = entry
-		return a.vault.atomicWriteJSON(a.File, root)
+		return a.vault.AtomicWriteJSON(a.File, root)
 	}
 
 	return fmt.Errorf("grok account %s has no recognized token entry", a.ID)

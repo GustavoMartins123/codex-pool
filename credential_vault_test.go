@@ -33,7 +33,7 @@ func TestVaultMigrationRejectsUnauthenticatedFiles(t *testing.T) {
 			if err := os.WriteFile(path, tc.raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := vault.migrateCredentialFiles(dir); err == nil {
+			if _, _, err := vault.MigrateFiles(dir); err == nil {
 				t.Fatal("unauthenticated file accepted")
 			}
 			after, err := os.ReadFile(path)
@@ -50,22 +50,22 @@ func TestVaultRuntimeRejectsIntroducedPlaintext(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"api_key":"synthetic"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := vault.readAccountFile(path); err == nil {
+	if _, err := vault.ReadAccountFile(path); err == nil {
 		t.Fatal("runtime accepted plaintext")
 	}
 }
 
-func keyedTestVault(t *testing.T, current credstore.Key, previous *credstore.Key) credentialVault {
+func keyedTestVault(t *testing.T, current credstore.Key, previous *credstore.Key) credstore.Vault {
 	t.Helper()
 	store, err := credstore.NewKeyedStore(current, previous)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return credentialVault{store: store}
+	return credstore.Vault{Store: store}
 }
 
-func plainTestVault() credentialVault {
-	return credentialVault{store: credstore.PlainStore{}}
+func plainTestVault() credstore.Vault {
+	return credstore.Vault{Store: credstore.PlainStore{}}
 }
 
 func hexKey(t *testing.T, version int, char byte) credstore.Key {
@@ -82,7 +82,7 @@ func TestVaultRoundTripThroughAtomicWrite(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "account.json")
 
-	if err := vault.atomicWriteJSON(path, map[string]any{"api_key": "super-secret"}); err != nil {
+	if err := vault.AtomicWriteJSON(path, map[string]any{"api_key": "super-secret"}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -95,7 +95,7 @@ func TestVaultRoundTripThroughAtomicWrite(t *testing.T) {
 	if strings.Contains(string(raw), "super-secret") {
 		t.Fatal("plaintext secret leaked to disk")
 	}
-	back, err := vault.readAccountFile(path)
+	back, err := vault.ReadAccountFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestLoadPoolDecodesEncryptedCredentials(t *testing.T) {
 	plaintext := []byte(`{"tokens":{"access_token":"tok-123","account_id":"acct-1"},"email":"a@example.com"}`)
 
 	vault := keyedTestVault(t, hexKey(t, 1, 'b'), nil)
-	atRest, err := vault.store.Encode(plaintext)
+	atRest, err := vault.Store.Encode(plaintext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestLoadPoolDecodesEncryptedCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertEncryptedCredentialFile(t, vault, account.File, "updated-token")
-	if _, err := otherVault.readAccountFile(account.File); err == nil {
+	if _, err := otherVault.ReadAccountFile(account.File); err == nil {
 		t.Fatal("another application's vault decoded the saved account")
 	}
 }
@@ -175,7 +175,7 @@ func TestMigrateAndRollbackCredentialFiles(t *testing.T) {
 	}
 
 	vault := keyedTestVault(t, v2, &v1)
-	encrypted, rotated, err := vault.migrateCredentialFiles(poolDir)
+	encrypted, rotated, err := vault.MigrateFiles(poolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,13 +196,13 @@ func TestMigrateAndRollbackCredentialFiles(t *testing.T) {
 	}
 
 	// Second run is a no-op.
-	encrypted, rotated, err = vault.migrateCredentialFiles(poolDir)
+	encrypted, rotated, err = vault.MigrateFiles(poolDir)
 	if err != nil || encrypted != 0 || rotated != 0 {
 		t.Fatalf("second migration must be a no-op, got encrypted=%d rotated=%d err=%v", encrypted, rotated, err)
 	}
 
 	// Rollback: decrypt everything back to plaintext.
-	count, err := vault.decryptCredentialFiles(poolDir)
+	count, err := vault.DecryptFiles(poolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestMigrateAndRollbackCredentialFiles(t *testing.T) {
 func TestBuildCredentialStoreFromEnv(t *testing.T) {
 	t.Setenv("POOL_CREDENTIAL_KEY", "")
 	os.Unsetenv("POOL_CREDENTIAL_KEY")
-	store, err := buildCredentialStore()
+	store, err := credstore.KeyedStoreFromEnv()
 	if err == nil || store != nil {
 		t.Fatalf("missing encryption key: store=%v, err=%v", store, err)
 	}
@@ -231,7 +231,7 @@ func TestBuildCredentialStoreFromEnv(t *testing.T) {
 	t.Setenv("POOL_CREDENTIAL_KEY", strings.Repeat("f", 64))
 	t.Setenv("POOL_CREDENTIAL_KEY_VERSION", "3")
 	t.Setenv("POOL_CREDENTIAL_KEY_PREVIOUS", strings.Repeat("e", 64))
-	store, err = buildCredentialStore()
+	store, err = credstore.KeyedStoreFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestBuildCredentialStoreFromEnv(t *testing.T) {
 	}
 
 	t.Setenv("POOL_CREDENTIAL_KEY", "short")
-	if _, err := buildCredentialStore(); err == nil {
+	if _, err := credstore.KeyedStoreFromEnv(); err == nil {
 		t.Fatal("weak key material must be rejected")
 	}
 }

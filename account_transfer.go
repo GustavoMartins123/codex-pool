@@ -283,7 +283,7 @@ func (h *proxyHandler) importPlaceholderAccount(actor string, accountType Accoun
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := h.cfg.vault.writeAccountFile(path, data); err != nil {
+	if err := h.cfg.vault.WriteAccountFile(path, data); err != nil {
 		return err
 	}
 	owner, operatorManaged := importedAccountOwner(actor, entry.OperatorManaged)

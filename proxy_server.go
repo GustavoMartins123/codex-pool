@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/bruteforce"
+	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/ctxstore"
 	"codex-pool-proxy/internal/fsperm"
 	"codex-pool-proxy/internal/modelalias"
@@ -94,12 +95,12 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 	// closed when encrypted files exist without a key. Must run before the
 	// pool is loaded and before any provider refresh touches the files.
 	if cfg.decryptCredentials {
-		store, err := buildCredentialStore()
+		store, err := credstore.KeyedStoreFromEnv()
 		if err != nil {
 			return false, fmt.Errorf("credential vault: %w", err)
 		}
-		vault := credentialVault{store: store}
-		count, err := vault.decryptCredentialFiles(cfg.poolDir)
+		vault := credstore.Vault{Store: store}
+		count, err := vault.DecryptFiles(cfg.poolDir)
 		if err != nil {
 			return false, fmt.Errorf("decrypt credentials: %w", err)
 		}
@@ -107,12 +108,12 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 		return true, nil
 	}
 	if cfg.checkCredentials {
-		store, err := buildCredentialStore()
+		store, err := credstore.KeyedStoreFromEnv()
 		if err != nil {
 			return false, fmt.Errorf("credential vault: %w", err)
 		}
-		vault := credentialVault{store: store}
-		stats, err := vault.verifyCredentialFiles(cfg.poolDir)
+		vault := credstore.Vault{Store: store}
+		stats, err := vault.VerifyFiles(cfg.poolDir)
 		if err != nil {
 			return false, fmt.Errorf("credential check: %w", err)
 		}
@@ -128,7 +129,7 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 		log.Printf("credential check: %d file(s) decode with the current key", stats.Checked)
 		return true, nil
 	}
-	vault, err := newCredentialVault(cfg.poolDir)
+	vault, err := credstore.OpenVault(cfg.poolDir)
 	if err != nil {
 		return false, fmt.Errorf("credential vault: %w", err)
 	}

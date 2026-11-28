@@ -340,7 +340,7 @@ func TestAccountsImportCreatesWaitingAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plaintext, err := target.cfg.vault.readAccountFile(live); err != nil || !strings.Contains(string(plaintext), "target-refresh-secret") {
+	if plaintext, err := target.cfg.vault.ReadAccountFile(live); err != nil || !strings.Contains(string(plaintext), "target-refresh-secret") {
 		t.Fatalf("existing account changed: %v %s", err, plaintext)
 	} else if strings.Contains(string(raw), "target-refresh-secret") {
 		t.Fatal("the pool directory holds a plaintext credential")
@@ -362,7 +362,7 @@ func TestAccountsImportCreatesWaitingAccounts(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("waiting account mode=%v", info.Mode().Perm())
 	}
-	plaintext, err := target.cfg.vault.readAccountFile(waiting)
+	plaintext, err := target.cfg.vault.ReadAccountFile(waiting)
 	if err != nil {
 		t.Fatal(err)
 	}

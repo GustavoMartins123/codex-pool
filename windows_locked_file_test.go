@@ -89,8 +89,8 @@ func TestAuditWriteFileAtomicSurvivesTransientExclusiveHolder(t *testing.T) {
 		},
 		func(retryHook func()) error {
 			v := plainTestVault()
-			v.writer.RetryHook = retryHook
-			return v.writeAccountFile(path, []byte(`{"tokens":{"access_token":"new"}}`))
+			v.Writer.RetryHook = retryHook
+			return v.WriteAccountFile(path, []byte(`{"tokens":{"access_token":"new"}}`))
 		})
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -121,8 +121,8 @@ func TestAuditWriteFileAtomicSurvivesTransientGoReader(t *testing.T) {
 		},
 		func(retryHook func()) error {
 			v := plainTestVault()
-			v.writer.RetryHook = retryHook
-			return v.writeAccountFile(path, []byte(`{"v":2}`))
+			v.Writer.RetryHook = retryHook
+			return v.WriteAccountFile(path, []byte(`{"v":2}`))
 		})
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestAuditWriteFileAtomicGivesUpOnPermanentLockWithinBudget(t *testing.T) {
 	}
 	deadline := time.Now().Add(budget + 5*time.Second)
 	writeErr := make(chan error, 1)
-	go func() { writeErr <- plainTestVault().writeAccountFile(path, []byte(`{"v":2}`)) }()
+	go func() { writeErr <- plainTestVault().WriteAccountFile(path, []byte(`{"v":2}`)) }()
 	select {
 	case err := <-writeErr:
 		if err == nil {
