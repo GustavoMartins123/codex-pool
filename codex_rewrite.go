@@ -119,14 +119,6 @@ func prepareCodexSchemasInBody(obj map[string]any) {
 	}
 }
 
-func requestHasImageGenerationTool(body []byte) bool {
-	var obj any
-	if err := json.Unmarshal(body, &obj); err != nil {
-		return false
-	}
-	return valueHasImageGenerationTool(obj)
-}
-
 func valueHasImageGenerationTool(v any) bool {
 	switch x := v.(type) {
 	case map[string]any:
