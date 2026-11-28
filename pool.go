@@ -332,13 +332,13 @@ type ClaudeOAuthData struct {
 
 func loadPool(dir string, registry *ProviderRegistry, vault credentialVault) ([]*Account, error) {
 	var accs []*Account
-	if registry == nil {
-		return nil, fmt.Errorf("cannot load accounts without a provider registry")
-	}
 	started := time.Now()
 	// LoadAccount registers model snapshots as it decodes each file. Stage those
 	// writes so requests can use the complete live catalog throughout a reload.
-	antigravity, _ := registry.ForType(AccountTypeAntigravity).(*AntigravityProvider)
+	var antigravity *AntigravityProvider
+	if registry != nil {
+		antigravity, _ = registry.ForType(AccountTypeAntigravity).(*AntigravityProvider)
+	}
 	var staged AntigravityProvider
 
 	// Load accounts from provider subdirectories: pool/codex/, pool/claude/, pool/gemini/
@@ -368,17 +368,19 @@ func loadPool(dir string, registry *ProviderRegistry, vault credentialVault) ([]
 			return nil, fmt.Errorf("read pool dir %s: %w", providerDir, err)
 		}
 
-		provider := registry.ForType(accountType)
-		if provider == nil {
-			continue
-		}
-		if accountType == AccountTypeAntigravity && antigravity != nil {
-			provider = &staged
-		}
-
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 				continue
+			}
+			if registry == nil {
+				return nil, fmt.Errorf("cannot load accounts without a provider registry")
+			}
+			provider := registry.ForType(accountType)
+			if provider == nil {
+				continue
+			}
+			if accountType == AccountTypeAntigravity && antigravity != nil {
+				provider = &staged
 			}
 			path := filepath.Join(providerDir, e.Name())
 			data, err := vault.readAccountFile(path)
