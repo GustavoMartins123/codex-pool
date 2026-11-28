@@ -3,7 +3,7 @@ package httpwire
 import "io"
 
 // LimitedWriter forwards at most N bytes to W and silently discards the
-// rest, always reporting the full length so a TeeReader keeps reading.
+// rest without an error, so a TeeReader keeps reading past the limit.
 type LimitedWriter struct {
 	W io.Writer
 	N int64
