@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"codex-pool-proxy/internal/hostedmcp"
+	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -30,7 +31,7 @@ func TestStreamingMixedEndings(t *testing.T) {
 					t.Fatalf("endings %q/%q split %d: %s", a, b, split, out.String())
 				}
 				var seen []string
-				inspect := &sseInterceptWriter{w: io.Discard, callback: func(p []byte) { seen = append(seen, string(p)) }}
+				inspect := &sse.InterceptWriter{W: io.Discard, Callback: func(p []byte) { seen = append(seen, string(p)) }}
 				_, _ = io.WriteString(inspect, stream[:split])
 				_, _ = io.WriteString(inspect, stream[split:])
 				if len(seen) != 2 {
@@ -85,9 +86,9 @@ func TestStreamingDownstreamErrors(t *testing.T) {
 		name, input string
 		new         func(io.Writer) io.Writer
 	}{
-		{"inspection", response, func(w io.Writer) io.Writer { return &sseInterceptWriter{w: w} }},
+		{"inspection", response, func(w io.Writer) io.Writer { return &sse.InterceptWriter{W: w} }},
 		{"suppression", response, func(w io.Writer) io.Writer {
-			return &sseInterceptWriter{w: w, onEvent: func([]byte) (bool, bool) { return false, false }}
+			return &sse.InterceptWriter{W: w, OnEvent: func([]byte) (bool, bool) { return false, false }}
 		}},
 		{"hosted-filter", response, func(w io.Writer) io.Writer { return &hostedmcp.ResponseFilterWriter{W: w} }},
 		{"responses-chat", response, func(w io.Writer) io.Writer { return wire.NewResponsesToOpenAIChatStream(w, wire.StreamOptions{}) }},
@@ -147,7 +148,7 @@ func TestStreamingRawFraming(t *testing.T) {
 				for split := 0; split <= len(stream); split++ {
 					var out bytes.Buffer
 					var seen []string
-					w := &sseInterceptWriter{w: &out, onEvent: func(p []byte) (bool, bool) { seen = append(seen, string(p)); return false, false }}
+					w := &sse.InterceptWriter{W: &out, OnEvent: func(p []byte) (bool, bool) { seen = append(seen, string(p)); return false, false }}
 					_, err := io.WriteString(w, stream[:split])
 					if err != nil {
 						t.Fatal(err)
@@ -169,7 +170,7 @@ func TestStreamingBytewiseFraming(t *testing.T) {
 	stream := "data: first\r\n\r\ndata: second\r\rdata: third\n\n"
 	var out bytes.Buffer
 	var seen []string
-	w := &sseInterceptWriter{w: &out, onEvent: func(p []byte) (bool, bool) { seen = append(seen, string(p)); return false, false }}
+	w := &sse.InterceptWriter{W: &out, OnEvent: func(p []byte) (bool, bool) { seen = append(seen, string(p)); return false, false }}
 	for i := range stream {
 		if _, err := w.Write([]byte{stream[i]}); err != nil {
 			t.Fatal(err)
@@ -231,7 +232,7 @@ func TestStreamingLargeInspection(t *testing.T) {
 	text := strings.Repeat("x", 1200000)
 	stream := "data: " + text + "\n\n"
 	var seen []string
-	w := &sseInterceptWriter{w: io.Discard, callback: func(p []byte) { seen = append(seen, string(p)) }}
+	w := &sse.InterceptWriter{W: io.Discard, Callback: func(p []byte) { seen = append(seen, string(p)) }}
 	for pos := 0; pos < len(stream); pos += 32 * 1024 {
 		if _, err := io.WriteString(w, stream[pos:min(pos+32*1024, len(stream))]); err != nil {
 			t.Fatal(err)

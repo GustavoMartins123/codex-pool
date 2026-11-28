@@ -1,4 +1,4 @@
-package main
+package sse
 
 import (
 	"bytes"
@@ -8,13 +8,13 @@ import (
 	"time"
 )
 
-const heartbeatInterval = 15 * time.Second
+const HeartbeatInterval = 15 * time.Second
 
-// heartbeatWriter wraps an io.Writer (typically a flushWriter) and sends
-// SSE comment heartbeats if no data is written for heartbeatInterval.
+// HeartbeatWriter wraps an io.Writer (typically a FlushWriter) and sends
+// SSE comment heartbeats if no data is written for HeartbeatInterval.
 // This prevents intermediate proxies from timing out during slow upstream
 // streaming responses.
-type heartbeatWriter struct {
+type HeartbeatWriter struct {
 	w     io.Writer
 	flush func() error
 
@@ -26,8 +26,8 @@ type heartbeatWriter struct {
 	tailLen int
 }
 
-func newHeartbeatWriter(w io.Writer, flusher http.Flusher) *heartbeatWriter {
-	hw := &heartbeatWriter{w: w}
+func NewHeartbeatWriter(w io.Writer, flusher http.Flusher) *HeartbeatWriter {
+	hw := &HeartbeatWriter{w: w}
 	// A buffered writer owns flushing; bypassing it would race its timer.
 	if f, ok := w.(interface{ flush() error }); ok {
 		hw.flush = f.flush
@@ -35,19 +35,19 @@ func newHeartbeatWriter(w io.Writer, flusher http.Flusher) *heartbeatWriter {
 		hw.flush = func() error { return flushHTTP(flusher) }
 	}
 	hw.mu.Lock()
-	hw.timer = time.AfterFunc(heartbeatInterval, hw.sendHeartbeat)
+	hw.timer = time.AfterFunc(HeartbeatInterval, hw.sendHeartbeat)
 	hw.mu.Unlock()
 	return hw
 }
 
-func (hw *heartbeatWriter) resetTimerLocked() {
+func (hw *HeartbeatWriter) resetTimerLocked() {
 	if hw.stopped || hw.timer == nil {
 		return
 	}
-	hw.timer.Reset(heartbeatInterval)
+	hw.timer.Reset(HeartbeatInterval)
 }
 
-func (hw *heartbeatWriter) sendHeartbeat() {
+func (hw *HeartbeatWriter) sendHeartbeat() {
 	hw.mu.Lock()
 	defer hw.mu.Unlock()
 	if hw.stopped || hw.err != nil {
@@ -75,7 +75,7 @@ func (hw *heartbeatWriter) sendHeartbeat() {
 	}
 }
 
-func (hw *heartbeatWriter) Write(p []byte) (int, error) {
+func (hw *HeartbeatWriter) Write(p []byte) (int, error) {
 	hw.mu.Lock()
 	defer hw.mu.Unlock()
 	if hw.err != nil {
@@ -99,12 +99,12 @@ func (hw *heartbeatWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (hw *heartbeatWriter) atEventBoundary() bool {
+func (hw *HeartbeatWriter) atEventBoundary() bool {
 	tail := hw.tail[:hw.tailLen]
 	return len(tail) == 0 || bytes.HasSuffix(tail, []byte("\n\n")) || bytes.HasSuffix(tail, []byte("\r\n\r\n"))
 }
 
-func (hw *heartbeatWriter) trackEventTail(p []byte) {
+func (hw *HeartbeatWriter) trackEventTail(p []byte) {
 	if len(p) >= len(hw.tail) {
 		hw.tailLen = copy(hw.tail[:], p[len(p)-len(hw.tail):])
 		return
@@ -115,7 +115,7 @@ func (hw *heartbeatWriter) trackEventTail(p []byte) {
 }
 
 // Stop cancels heartbeats and waits for any active write. Safe to repeat.
-func (hw *heartbeatWriter) Stop() error {
+func (hw *HeartbeatWriter) Stop() error {
 	hw.mu.Lock()
 	defer hw.mu.Unlock()
 	hw.stopped = true

@@ -1,14 +1,14 @@
-package main
+package sse
 
 import (
-	"context"
-	"strings"
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,8 +30,8 @@ func TestFlushWriterLiveDelivery(t *testing.T) {
 			finish := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				fw := &flushWriter{w: w, f: w.(http.Flusher), flushInterval: tc.interval}
-				defer fw.stop()
+				fw := &FlushWriter{W: w, F: w.(http.Flusher), FlushInterval: tc.interval}
+				defer fw.Stop()
 				if _, err := fw.Write([]byte("data: first\n\n")); err != nil {
 					t.Error(err)
 					return
@@ -46,7 +46,7 @@ func TestFlushWriterLiveDelivery(t *testing.T) {
 					return
 				}
 				if tc.stop {
-					fw.stop()
+					fw.Stop()
 				}
 				// Keep the handler alive: EOF must not rescue an unflushed event.
 				<-finish
@@ -119,8 +119,8 @@ func (s *flushTestSink) FlushError() error {
 func TestFlushWriterImmediateError(t *testing.T) {
 	want := errors.New("client flush failed")
 	sink := &flushTestSink{flushErr: want}
-	fw := &flushWriter{w: sink, f: sink}
-	defer fw.stop()
+	fw := &FlushWriter{W: sink, F: sink}
+	defer fw.Stop()
 	if n, err := fw.Write([]byte("frame")); n != 5 || !errors.Is(err, want) {
 		t.Fatalf("Write = (%d, %v), want (5, %v)", n, err, want)
 	}
@@ -130,9 +130,9 @@ func TestHeartbeatFragmentBoundary(t *testing.T) {
 	for _, newline := range []string{"\n", "\r\n"} {
 		t.Run(newline, func(t *testing.T) {
 			sink := httptest.NewRecorder()
-			fw := &flushWriter{w: sink, f: sink}
-			hw := newHeartbeatWriter(fw, sink)
-			defer fw.stop()
+			fw := &FlushWriter{W: sink, F: sink}
+			hw := NewHeartbeatWriter(fw, sink)
+			defer fw.Stop()
 			defer hw.Stop()
 			parts := []string{"data: {\"type\":", "\"message_start\"}", newline, newline}
 			var want bytes.Buffer
@@ -157,7 +157,7 @@ func TestInterceptUsageOnWriteError(t *testing.T) {
 	want := errors.New("client disconnected")
 	sink := &flushTestSink{writeErr: want}
 	var usage []byte
-	writer := &sseInterceptWriter{w: sink, callback: func(data []byte) { usage = append([]byte(nil), data...) }}
+	writer := &InterceptWriter{W: sink, Callback: func(data []byte) { usage = append([]byte(nil), data...) }}
 	data := `{"type":"message_delta","usage":{"output_tokens":42}}`
 	if _, err := writer.Write([]byte("data: " + data + "\n\n")); !errors.Is(err, want) {
 		t.Fatalf("Write = %v, want %v", err, want)
@@ -170,8 +170,8 @@ func TestInterceptUsageOnWriteError(t *testing.T) {
 func TestFlushWriterDelayedError(t *testing.T) {
 	want := errors.New("timer flush failed")
 	sink := &flushTestSink{flushed: make(chan struct{}, 1)}
-	fw := &flushWriter{w: sink, f: sink, flushInterval: 10 * time.Millisecond}
-	defer fw.stop()
+	fw := &FlushWriter{W: sink, F: sink, FlushInterval: 10 * time.Millisecond}
+	defer fw.Stop()
 	if _, err := fw.Write([]byte("first")); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestFlushWriterDelayedError(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("deadline flush never ran")
 	}
-	if err := fw.stop(); !errors.Is(err, want) {
+	if err := fw.Stop(); !errors.Is(err, want) {
 		t.Fatalf("stop = %v, want %v", err, want)
 	}
 	if _, err := fw.Write([]byte("third")); !errors.Is(err, want) {
@@ -196,8 +196,8 @@ func TestFlushWriterDelayedError(t *testing.T) {
 func TestHeartbeatConcurrentStop(t *testing.T) {
 	// Deliberately unsynchronized: -race checks that the wrappers serialize it.
 	sink := &flushBenchSink{}
-	fw := &flushWriter{w: sink, f: sink, flushInterval: time.Microsecond}
-	hw := newHeartbeatWriter(fw, sink)
+	fw := &FlushWriter{W: sink, F: sink, FlushInterval: time.Microsecond}
+	hw := NewHeartbeatWriter(fw, sink)
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
@@ -223,7 +223,7 @@ func TestHeartbeatConcurrentStop(t *testing.T) {
 	if err := hw.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := fw.stop(); err != nil {
+	if err := fw.Stop(); err != nil {
 		t.Fatal(err)
 	}
 	wg.Wait()
@@ -235,7 +235,7 @@ func TestHeartbeatConcurrentStop(t *testing.T) {
 	if err := hw.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := fw.stop(); err != nil {
+	if err := fw.Stop(); err != nil {
 		t.Fatal(err)
 	}
 	if sink.flushes != flushes {
@@ -246,22 +246,22 @@ func TestHeartbeatConcurrentStop(t *testing.T) {
 func TestHeartbeatFlushError(t *testing.T) {
 	want := errors.New("heartbeat flush failed")
 	sink := &flushTestSink{flushErr: want}
-	fw := &flushWriter{w: sink, f: sink, flushInterval: time.Second}
-	hw := newHeartbeatWriter(fw, sink)
-	defer fw.stop()
+	fw := &FlushWriter{W: sink, F: sink, FlushInterval: time.Second}
+	hw := NewHeartbeatWriter(fw, sink)
+	defer fw.Stop()
 	defer hw.Stop()
 	hw.sendHeartbeat()
 	if _, err := hw.Write([]byte("token")); !errors.Is(err, want) {
 		t.Fatalf("Write = %v, want %v", err, want)
 	}
 	if err := hw.Stop(); !errors.Is(err, want) {
-		t.Fatalf("Stop = %v, want %v", err, want)
+		t.Fatalf("stop = %v, want %v", err, want)
 	}
 }
 
 func BenchmarkFlushWriterDefault(b *testing.B) {
 	sink := &flushBenchSink{}
-	fw := &flushWriter{w: sink, f: sink}
+	fw := &FlushWriter{W: sink, F: sink}
 	frame := []byte("data: token\n\n")
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -271,7 +271,7 @@ func BenchmarkFlushWriterDefault(b *testing.B) {
 		}
 	}
 	b.StopTimer()
-	fw.stop()
+	fw.Stop()
 	if sink.flushes != b.N {
 		b.Fatalf("flushes = %d, writes = %d", sink.flushes, b.N)
 	}
@@ -294,7 +294,7 @@ func TestIdleTimeoutReaderDetectsTimeoutAndDoubleCloseSafe(t *testing.T) {
 		_ = pw.CloseWithError(ctx.Err())
 	}()
 
-	reader := newIdleTimeoutReader(pr, 20*time.Millisecond, cancel)
+	reader := NewIdleTimeoutReader(pr, 20*time.Millisecond, cancel)
 	buf := make([]byte, 16)
 	_, err := reader.Read(buf)
 	if err == nil || !strings.Contains(err.Error(), "SSE stream idle") {

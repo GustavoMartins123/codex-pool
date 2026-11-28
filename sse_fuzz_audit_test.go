@@ -27,7 +27,7 @@ func frameAll(buf []byte) [][]byte {
 	}
 }
 
-// auditRelay mirrors sseInterceptWriter's Write loop for one writer feeding
+// auditRelay mirrors sse.InterceptWriter's Write loop for one writer feeding
 // pattern: it returns the bytes that would be forwarded to the client and
 // the extracted data payloads, mirroring eventBytes = buf[:advance].
 func auditRelay(chunks [][]byte) (forwarded []byte, datas [][]byte) {
@@ -150,7 +150,7 @@ func TestAuditSSESuppressionSplitCRLFDivergence(t *testing.T) {
 	}
 	relay := func(chunks [][]byte) string {
 		var out bytes.Buffer
-		sw := &sseInterceptWriter{w: &out, onEvent: dropMarker}
+		sw := &sse.InterceptWriter{W: &out, OnEvent: dropMarker}
 		for _, chunk := range chunks {
 			if _, err := sw.Write(chunk); err != nil {
 				t.Fatal(err)
@@ -190,7 +190,7 @@ func FuzzAuditSSESuppressionChunkIndependence(f *testing.F) {
 	f.Fuzz(func(t *testing.T, stream []byte) {
 		relay := func(chunks [][]byte) string {
 			var out bytes.Buffer
-			sw := &sseInterceptWriter{w: &out, onEvent: func(data []byte) (bool, bool) {
+			sw := &sse.InterceptWriter{W: &out, OnEvent: func(data []byte) (bool, bool) {
 				return bytes.Contains(data, []byte("x")), false
 			}}
 			for _, chunk := range chunks {

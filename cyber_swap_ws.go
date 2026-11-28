@@ -1164,7 +1164,7 @@ func (s *codexRelayState) legacyPin(conversationID string) {
 	s.h.pinConversationToCyberAccess(conversationID, AccountTypeCodex, s.opts.RequiredPlan, s.opts.ClientIP, s.activeAccount.ID, s.opts.ReqID)
 }
 
-// cyberPolicyHTTPSuppressor wires sseInterceptWriter.onEvent so the
+// cyberPolicyHTTPSuppressor wires sse.InterceptWriter.OnEvent so the
 // HTTP/SSE Codex code path can pin the conversation to a cyber_access
 // account on cyber_policy. The event itself is forwarded to the client
 // unchanged — we don't fabricate fake assistant text. The conversation

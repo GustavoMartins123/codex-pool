@@ -410,7 +410,7 @@ func writeQwenResponsesResponse(w http.ResponseWriter, response *http.Response, 
 	state := newQwenResponsesStream(w, prepared, onPayload)
 	var reader io.Reader = response.Body
 	if idleTimeout > 0 {
-		idle := newIdleTimeoutReader(response.Body, idleTimeout, cancel)
+		idle := sse.NewIdleTimeoutReader(response.Body, idleTimeout, cancel)
 		defer idle.Close()
 		reader = idle
 	}

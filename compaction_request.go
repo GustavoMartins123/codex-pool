@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/compaction"
+	"codex-pool-proxy/internal/sse"
 )
 
 const compactionTrigger = "compaction_trigger"
@@ -27,7 +28,7 @@ func compactHTTPResponse(resp *http.Response, cancel context.CancelFunc) error {
 		return errors.New("compaction upstream did not return an event stream")
 	}
 
-	reader := newIdleTimeoutReader(resp.Body, compactIdleTimeout, cancel)
+	reader := sse.NewIdleTimeoutReader(resp.Body, compactIdleTimeout, cancel)
 	body, err := compaction.ReadResponse(reader)
 	reader.Close()
 	if err != nil {

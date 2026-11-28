@@ -19,6 +19,7 @@ import (
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -298,11 +299,11 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	flusher, _ := w.(http.Flusher)
 
 	var writer io.Writer = w
-	var fw *flushWriter
+	var fw *sse.FlushWriter
 	if isSSE && flusher != nil {
-		fw = &flushWriter{w: w, f: flusher, flushInterval: h.cfg.flushInterval}
+		fw = &sse.FlushWriter{W: w, F: flusher, FlushInterval: h.cfg.flushInterval}
 		writer = fw
-		defer fw.stop()
+		defer fw.Stop()
 	}
 	if isSSE && passthroughTranslateDir == wire.TranslateCompletionsToResponses {
 		writer = wire.NewResponsesToOpenAICompletionsStream(writer, wire.StreamOptions{Debug: h.cfg.debug.Load(), RequestID: reqID})
@@ -314,9 +315,9 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 
 	// Wrap response body with idle timeout to kill zombie SSE connections.
-	var idleReader *idleTimeoutReader
+	var idleReader *sse.IdleTimeoutReader
 	if isSSE && h.cfg.streamIdleTimeout > 0 {
-		idleReader = newIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
+		idleReader = sse.NewIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
 		defer idleReader.Close()
 	}
 
@@ -326,7 +327,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 	_, copyErr := io.Copy(writer, source)
 	if fw != nil {
-		if err := fw.stop(); copyErr == nil {
+		if err := fw.Stop(); copyErr == nil {
 			copyErr = err
 		}
 	}

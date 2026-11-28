@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"codex-pool-proxy/internal/sse"
 )
 
 // TestCyberPolicySSESuppressorForwardsAndPins verifies the HTTP/SSE
@@ -29,9 +31,9 @@ func TestCyberPolicySSESuppressorForwardsAndPins(t *testing.T) {
 		accountID:      "plain",
 		pinned:         &pinned,
 	}
-	intercept := &sseInterceptWriter{
-		w:       &clientOut,
-		onEvent: suppressor.onEvent,
+	intercept := &sse.InterceptWriter{
+		W:       &clientOut,
+		OnEvent: suppressor.onEvent,
 	}
 
 	// Frame 1: a normal lifecycle event — passes through.
@@ -82,9 +84,9 @@ data: {"type":"response.completed","response":{"id":"resp_a","status":"completed
 func TestSseInterceptWriterLegacyPassthroughUnchanged(t *testing.T) {
 	var sink bytes.Buffer
 	var seen [][]byte
-	w := &sseInterceptWriter{
-		w: &sink,
-		callback: func(data []byte) {
+	w := &sse.InterceptWriter{
+		W: &sink,
+		Callback: func(data []byte) {
 			seen = append(seen, append([]byte(nil), data...))
 		},
 	}
