@@ -530,7 +530,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 			io.Reader
 			io.Closer
 		}{
-			Reader: io.TeeReader(resp.Body, &limitedWriter{w: buf, n: sampleLimit}),
+			Reader: io.TeeReader(resp.Body, &httpwire.LimitedWriter{W: buf, N: sampleLimit}),
 			Closer: resp.Body,
 		}
 	}

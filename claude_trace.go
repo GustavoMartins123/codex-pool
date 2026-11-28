@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -97,7 +98,7 @@ func (h *proxyHandler) attachClaudeTrace(
 
 	closer := resp.Body
 	resp.Body = &claudeTraceReadCloser{
-		reader: io.TeeReader(resp.Body, &limitedWriter{w: buf, n: limit}),
+		reader: io.TeeReader(resp.Body, &httpwire.LimitedWriter{W: buf, N: limit}),
 		closer: closer,
 		finalize: func() {
 			h.writeClaudeTrace(reqID, mode, userID, originID, acc, incoming, incomingBody, upstream, upstreamBody, resp, translateDir, buf.Bytes(), "")

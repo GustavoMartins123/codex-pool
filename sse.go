@@ -74,23 +74,6 @@ func (r *idleTimeoutReader) Close() error {
 	return r.rc.Close()
 }
 
-type limitedWriter struct {
-	w io.Writer
-	n int64
-}
-
-func (lw *limitedWriter) Write(p []byte) (int, error) {
-	if lw.n <= 0 {
-		return len(p), nil
-	}
-	if int64(len(p)) > lw.n {
-		p = p[:lw.n]
-	}
-	n, err := lw.w.Write(p)
-	lw.n -= int64(n)
-	return len(p), err
-}
-
 type flushWriter struct {
 	w             http.ResponseWriter
 	f             http.Flusher

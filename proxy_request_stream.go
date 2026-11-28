@@ -169,7 +169,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	}
 	if spooled == nil && h.cfg.logBodies && h.cfg.bodyLogLimit > 0 {
 		reqSample = &bytes.Buffer{}
-		body = io.TeeReader(body, &limitedWriter{w: reqSample, n: h.cfg.bodyLogLimit})
+		body = io.TeeReader(body, &httpwire.LimitedWriter{W: reqSample, N: h.cfg.bodyLogLimit})
 	}
 
 	outReq, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), body)
@@ -374,7 +374,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		io.Reader
 		io.Closer
 	}{
-		Reader: io.TeeReader(resp.Body, &limitedWriter{w: sampleBuf, n: sampleLimit}),
+		Reader: io.TeeReader(resp.Body, &httpwire.LimitedWriter{W: sampleBuf, N: sampleLimit}),
 		Closer: resp.Body,
 	}
 
@@ -599,7 +599,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 			sampleLimit = h.cfg.claudeTraceBodyLimit
 		}
 		reqSample = &bytes.Buffer{}
-		body = io.TeeReader(r.Body, &limitedWriter{w: reqSample, n: sampleLimit})
+		body = io.TeeReader(r.Body, &httpwire.LimitedWriter{W: reqSample, N: sampleLimit})
 	}
 
 	outReq, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), body)
