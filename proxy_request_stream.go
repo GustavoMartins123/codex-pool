@@ -24,6 +24,7 @@ import (
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -169,7 +170,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	}
 	if spooled == nil && h.cfg.logBodies && h.cfg.bodyLogLimit > 0 {
 		reqSample = &bytes.Buffer{}
-		body = io.TeeReader(body, &limitedWriter{w: reqSample, n: h.cfg.bodyLogLimit})
+		body = io.TeeReader(body, &httpwire.LimitedWriter{W: reqSample, N: h.cfg.bodyLogLimit})
 	}
 
 	outReq, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), body)
@@ -356,11 +357,11 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(resp.StatusCode)
 
 	var writer io.Writer = w
-	var fw *flushWriter
-	var hw2 *heartbeatWriter
+	var fw *sse.FlushWriter
+	var hw2 *sse.HeartbeatWriter
 	if isSSE && flusher != nil {
-		fw = &flushWriter{w: w, f: flusher, flushInterval: h.cfg.flushInterval}
-		hw2 = newHeartbeatWriter(fw, flusher)
+		fw = &sse.FlushWriter{W: w, F: flusher, FlushInterval: h.cfg.flushInterval}
+		hw2 = sse.NewHeartbeatWriter(fw, flusher)
 		writer = hw2
 	}
 
@@ -374,7 +375,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		io.Reader
 		io.Closer
 	}{
-		Reader: io.TeeReader(resp.Body, &limitedWriter{w: sampleBuf, n: sampleLimit}),
+		Reader: io.TeeReader(resp.Body, &httpwire.LimitedWriter{W: sampleBuf, N: sampleLimit}),
 		Closer: resp.Body,
 	}
 
@@ -396,9 +397,9 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	}
 
 	if isSSE {
-		interceptWriter := &sseInterceptWriter{
-			w: writer,
-			callback: func(data []byte) {
+		interceptWriter := &sse.InterceptWriter{
+			W: writer,
+			Callback: func(data []byte) {
 				if provider.WireFormat() == WireResponses && !acc.codex.CyberAccess && errclass.IsCyberPolicy(data) {
 					if h.pinConversationToCyberAccess(conversationID, accountType, requiredPlan, clientIP, acc.ID, reqID) {
 						cyberPinned = true
@@ -469,19 +470,19 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 				accountID:      acc.ID,
 				pinned:         &cyberPinned,
 			}
-			writer = &sseInterceptWriter{w: writer, onEvent: suppressor.onEvent}
+			writer = &sse.InterceptWriter{W: writer, OnEvent: suppressor.onEvent}
 		}
 		if provider.WireFormat() == WireResponses {
 			writer = &hostedmcp.ResponseFilterWriter{W: writer}
 		}
-		interceptWriter.w = writer
+		interceptWriter.W = writer
 		writer = interceptWriter
 	}
 
 	// Wrap response body with idle timeout to kill zombie SSE connections.
-	var idleReader *idleTimeoutReader
+	var idleReader *sse.IdleTimeoutReader
 	if isSSE && h.cfg.streamIdleTimeout > 0 {
-		idleReader = newIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
+		idleReader = sse.NewIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
 		resp.Body = idleReader
 	}
 
@@ -496,7 +497,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if fw != nil {
-		if err := fw.stop(); copyErr == nil {
+		if err := fw.Stop(); copyErr == nil {
 			copyErr = err
 		}
 	}
@@ -599,7 +600,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 			sampleLimit = h.cfg.claudeTraceBodyLimit
 		}
 		reqSample = &bytes.Buffer{}
-		body = io.TeeReader(r.Body, &limitedWriter{w: reqSample, n: sampleLimit})
+		body = io.TeeReader(r.Body, &httpwire.LimitedWriter{W: reqSample, N: sampleLimit})
 	}
 
 	outReq, err := http.NewRequestWithContext(ctx, r.Method, outURL.String(), body)
@@ -672,20 +673,20 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 	isSSE := provider.DetectsSSE(r.URL.Path, respContentType)
 
 	var writer io.Writer = w
-	var fw *flushWriter
+	var fw *sse.FlushWriter
 	if isSSE && flusher != nil {
-		fw = &flushWriter{w: w, f: flusher, flushInterval: h.cfg.flushInterval}
+		fw = &sse.FlushWriter{W: w, F: flusher, FlushInterval: h.cfg.flushInterval}
 		writer = fw
-		defer fw.stop()
+		defer fw.Stop()
 	}
 	if isSSE && providerType == AccountTypeCodex {
 		writer = &hostedmcp.ResponseFilterWriter{W: writer}
 	}
 
 	// Wrap response body with idle timeout to kill zombie SSE connections.
-	var idleReader *idleTimeoutReader
+	var idleReader *sse.IdleTimeoutReader
 	if isSSE && h.cfg.streamIdleTimeout > 0 {
-		idleReader = newIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
+		idleReader = sse.NewIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
 		defer idleReader.Close()
 	}
 
@@ -695,7 +696,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 	}
 	_, copyErr := io.Copy(writer, source)
 	if fw != nil {
-		if err := fw.stop(); copyErr == nil {
+		if err := fw.Stop(); copyErr == nil {
 			copyErr = err
 		}
 	}

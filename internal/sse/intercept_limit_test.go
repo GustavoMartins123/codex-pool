@@ -1,4 +1,4 @@
-package main
+package sse
 
 import (
 	"bytes"
@@ -8,12 +8,12 @@ import (
 
 func TestSSESuppressionWriterRejectsUnterminatedOversizedEvent(t *testing.T) {
 	var sink bytes.Buffer
-	w := &sseInterceptWriter{
-		w:       &sink,
-		onEvent: func([]byte) (bool, bool) { return false, false },
+	w := &InterceptWriter{
+		W:       &sink,
+		OnEvent: func([]byte) (bool, bool) { return false, false },
 	}
 
-	_, err := w.Write([]byte("data: " + strings.Repeat("x", sseInterceptMaxBufferedBytes)))
+	_, err := w.Write([]byte("data: " + strings.Repeat("x", InterceptMaxBufferedBytes)))
 	if err == nil {
 		t.Fatal("expected oversized unterminated SSE event to error")
 	}
@@ -24,11 +24,11 @@ func TestSSESuppressionWriterRejectsUnterminatedOversizedEvent(t *testing.T) {
 
 func TestSSESuppressionWriterAllowsLargeTerminatedEvent(t *testing.T) {
 	var sink bytes.Buffer
-	w := &sseInterceptWriter{
-		w:       &sink,
-		onEvent: func([]byte) (bool, bool) { return false, false },
+	w := &InterceptWriter{
+		W:       &sink,
+		OnEvent: func([]byte) (bool, bool) { return false, false },
 	}
-	frame := []byte("data: " + strings.Repeat("x", sseInterceptMaxBufferedBytes-32) + "\n\n")
+	frame := []byte("data: " + strings.Repeat("x", InterceptMaxBufferedBytes-32) + "\n\n")
 	if _, err := w.Write(frame); err != nil {
 		t.Fatalf("write: %v", err)
 	}

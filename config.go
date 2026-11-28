@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/sse"
 	"github.com/BurntSushi/toml"
 )
 
@@ -378,7 +380,7 @@ func getConfigBool(envKey string, configValue bool, defaultValue bool) bool {
 }
 
 type config struct {
-	vault                  credentialVault
+	vault                  credstore.Vault
 	ipAccess               clientip.Settings
 	passport               passportConfig
 	configPath             string
@@ -696,7 +698,7 @@ func buildConfig() *config {
 			log.Fatalf("invalid WEBSOCKET_IDLE_TIMEOUT_SECONDS: malformed or out-of-range integer")
 		}
 	}
-	cfg.websocketHeartbeatInterval = heartbeatInterval
+	cfg.websocketHeartbeatInterval = sse.HeartbeatInterval
 	if v := getenv("WEBSOCKET_HEARTBEAT_SECONDS", ""); v != "" {
 		if n, err := parseInt64(v); err == nil && n >= 0 {
 			cfg.websocketHeartbeatInterval = time.Duration(n) * time.Second

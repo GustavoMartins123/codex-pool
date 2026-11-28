@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -81,4 +82,41 @@ func TestProxyStreamWriteFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+type flushTestSink struct {
+	mu       sync.Mutex
+	writes   int
+	flushes  int
+	writeErr error
+	flushErr error
+	flushed  chan struct{}
+}
+
+func (*flushTestSink) Header() http.Header { return make(http.Header) }
+func (*flushTestSink) WriteHeader(int)     {}
+
+func (s *flushTestSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes++
+	if s.writeErr != nil {
+		return 0, s.writeErr
+	}
+	return len(p), nil
+}
+
+func (s *flushTestSink) Flush() { _ = s.FlushError() }
+
+func (s *flushTestSink) FlushError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushes++
+	if s.flushed != nil {
+		select {
+		case s.flushed <- struct{}{}:
+		default:
+		}
+	}
+	return s.flushErr
 }

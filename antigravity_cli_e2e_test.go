@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/credstore"
 )
 
 // TestAntigravityCLISmokeChain simulates the Antigravity CLI (agy) in Gemini
@@ -283,7 +285,7 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(accountDir, accountID+".json"), data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		vault := credentialVault{store: inspectingReloadStore{beforeDecode: func() {
+		vault := credstore.Vault{Store: inspectingReloadStore{beforeDecode: func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, cli, "-p", "Reply only with pool-ok. Do not use tools.", "--model", "gemini-4-neon-xhigh", "--output-format", "json")

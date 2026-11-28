@@ -437,7 +437,7 @@ func TestCredentialVaultAndLogRedactionCompose(t *testing.T) {
 
 	dir := t.TempDir()
 	path := dir + "/account.json"
-	if err := vault.writeAccountFile(path, []byte(`{"api_key":"`+marker+`"}`)); err != nil {
+	if err := vault.WriteAccountFile(path, []byte(`{"api_key":"`+marker+`"}`)); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -447,7 +447,7 @@ func TestCredentialVaultAndLogRedactionCompose(t *testing.T) {
 	if !credstore.IsEncrypted(raw) {
 		t.Fatal("file must be encrypted at rest")
 	}
-	decoded, err := vault.readAccountFile(path)
+	decoded, err := vault.ReadAccountFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}

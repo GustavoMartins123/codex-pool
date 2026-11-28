@@ -18,6 +18,7 @@ import (
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -460,11 +461,11 @@ func (h *proxyHandler) writeProxyHTTPBody(
 	w.WriteHeader(resp.StatusCode)
 
 	var writer io.Writer = w
-	var fw *flushWriter
-	var hw *heartbeatWriter
+	var fw *sse.FlushWriter
+	var hw *sse.HeartbeatWriter
 	if opts.isSSE && flusher != nil {
-		fw = &flushWriter{w: w, f: flusher, flushInterval: h.cfg.flushInterval}
-		hw = newHeartbeatWriter(fw, flusher)
+		fw = &sse.FlushWriter{W: w, F: flusher, FlushInterval: h.cfg.flushInterval}
+		hw = sse.NewHeartbeatWriter(fw, flusher)
 		writer = hw
 	}
 
@@ -557,18 +558,18 @@ func (h *proxyHandler) writeProxyHTTPBody(
 				h: h, reqID: opts.requestID, conversationID: opts.conversationID,
 				requiredPlan: opts.requiredPlan, clientIP: opts.originIP, accountID: acc.ID, pinned: &opts.cyberPinned,
 			}
-			writer = &sseInterceptWriter{w: writer, onEvent: suppressor.onEvent}
+			writer = &sse.InterceptWriter{W: writer, OnEvent: suppressor.onEvent}
 		}
 		if opts.provider.WireFormat() == WireResponses {
 			writer = &hostedmcp.ResponseFilterWriter{W: writer}
 		}
 		// Inspect received bytes even if translation or filtering stops on a write error.
-		writer = &sseInterceptWriter{w: writer, callback: usageCallback}
+		writer = &sse.InterceptWriter{W: writer, Callback: usageCallback}
 	}
 
-	var idleReader *idleTimeoutReader
+	var idleReader *sse.IdleTimeoutReader
 	if opts.isSSE && h.cfg.streamIdleTimeout > 0 {
-		idleReader = newIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
+		idleReader = sse.NewIdleTimeoutReader(resp.Body, h.cfg.streamIdleTimeout, cancel)
 		resp.Body = idleReader
 	}
 
@@ -584,7 +585,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 		}
 	}
 	if fw != nil {
-		if err := fw.stop(); copyErr == nil {
+		if err := fw.Stop(); copyErr == nil {
 			copyErr = err
 		}
 	}

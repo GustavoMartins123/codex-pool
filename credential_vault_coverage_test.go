@@ -27,7 +27,7 @@ func TestInvariantNoCredentialFileBypassesTheVault(t *testing.T) {
 	}
 	// The file must start out encrypted too, otherwise the test would pass
 	// trivially for the wrong reason.
-	if err := vault.writeAccountFile(codexFile, plain); err != nil {
+	if err := vault.WriteAccountFile(codexFile, plain); err != nil {
 		t.Fatal(err)
 	}
 
@@ -65,16 +65,16 @@ func TestCredentialWritersGoThroughTheVault(t *testing.T) {
 	vault := keyedTestVault(t, hexKey(t, 1, 'q'), nil)
 	dir := t.TempDir()
 
-	// atomicWriteJSON (used by saveAccount, claude and antigravity refreshes).
+	// AtomicWriteJSON (used by saveAccount, claude and antigravity refreshes).
 	jsonPath := filepath.Join(dir, "atomic.json")
-	if err := vault.atomicWriteJSON(jsonPath, map[string]any{"api_key": "atomic-secret"}); err != nil {
+	if err := vault.AtomicWriteJSON(jsonPath, map[string]any{"api_key": "atomic-secret"}); err != nil {
 		t.Fatal(err)
 	}
 	assertEncryptedCredentialFile(t, vault, jsonPath, "atomic-secret")
 
-	// writeAccountFile (used by the admin add/relogin handlers).
+	// WriteAccountFile (used by the admin add/relogin handlers).
 	rawPath := filepath.Join(dir, "raw.json")
-	if err := vault.writeAccountFile(rawPath, []byte(`{"api_key":"raw-secret"}`)); err != nil {
+	if err := vault.WriteAccountFile(rawPath, []byte(`{"api_key":"raw-secret"}`)); err != nil {
 		t.Fatal(err)
 	}
 	assertEncryptedCredentialFile(t, vault, rawPath, "raw-secret")
@@ -84,13 +84,13 @@ func TestCredentialWritersGoThroughTheVault(t *testing.T) {
 	if err := os.WriteFile(plainPath, []byte(`{"api_key":"migrate-secret"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := vault.migrateCredentialFiles(dir); err != nil {
+	if _, _, err := vault.MigrateFiles(dir); err != nil {
 		t.Fatal(err)
 	}
 	assertEncryptedCredentialFile(t, vault, plainPath, "migrate-secret")
 }
 
-func assertEncryptedCredentialFile(t *testing.T, vault credentialVault, path string, forbidden ...string) {
+func assertEncryptedCredentialFile(t *testing.T, vault credstore.Vault, path string, forbidden ...string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -104,9 +104,9 @@ func assertEncryptedCredentialFile(t *testing.T, vault credentialVault, path str
 			t.Fatalf("%s leaked %q to disk", path, secret)
 		}
 	}
-	decoded, err := vault.readAccountFile(path)
+	decoded, err := vault.ReadAccountFile(path)
 	if err != nil {
-		t.Fatalf("vault.readAccountFile(%s): %v", path, err)
+		t.Fatalf("vault.ReadAccountFile(%s): %v", path, err)
 	}
 	if !json.Valid(decoded) {
 		t.Fatalf("%s did not decode back to JSON: %s", path, decoded)

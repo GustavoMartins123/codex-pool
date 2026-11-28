@@ -40,7 +40,7 @@ func TestReloadPublishesCompleteAntigravityInventory(t *testing.T) {
 		}
 	}
 	reads := 0
-	vault := credentialVault{store: inspectingReloadStore{beforeDecode: func() {
+	vault := credstore.Vault{Store: inspectingReloadStore{beforeDecode: func() {
 		reads++
 		resolved := antigravityTieredModel(rt, monitor+"-preview", nil)
 		if resolved != monitor || !shouldRouteAntigravityModel(rt, resolved) {

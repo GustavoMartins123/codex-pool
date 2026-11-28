@@ -390,7 +390,7 @@ func saveClaudeAccount(a *Account) error {
 	}
 
 	// Read existing file to preserve any extra fields
-	raw, err := a.vault.readAccountFile(file)
+	raw, err := a.vault.ReadAccountFile(file)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -470,7 +470,7 @@ func saveClaudeAccount(a *Account) error {
 		root["account_uuid"] = accountUUID
 	}
 
-	return a.vault.atomicWriteJSON(file, root)
+	return a.vault.AtomicWriteJSON(file, root)
 }
 
 // RefreshClaudeAccountTokens refreshes tokens for a Claude account and updates it.

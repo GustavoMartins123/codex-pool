@@ -16,6 +16,8 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/atomicfile"
 )
 
 func newAuditConfigWatcher(t *testing.T, poolDir, configPath string) (*poolWatcher, *proxyHandler) {
@@ -48,7 +50,7 @@ func TestAuditWatcherSurvivesRepeatedAtomicConfigReplace(t *testing.T) {
 		if want {
 			content = "debug = true\n"
 		}
-		if err := (atomicWriter{}).writeFileAtomic(cfgPath, []byte(content)); err != nil {
+		if err := (atomicfile.Writer{}).WriteFile(cfgPath, []byte(content)); err != nil {
 			t.Fatalf("replace %d: %v", i, err)
 		}
 		if !auditWaitFor(t, 3*time.Second, func() bool { return h.cfg.debug.Load() == want }) {
@@ -96,7 +98,7 @@ func TestWatcherReloadsDefaultRelativeConfigPath(t *testing.T) {
 	}
 	_, h := newAuditConfigWatcher(t, "", cfgPath)
 
-	if err := (atomicWriter{}).writeFileAtomic(cfgPath, []byte("debug = true\n")); err != nil {
+	if err := (atomicfile.Writer{}).WriteFile(cfgPath, []byte("debug = true\n")); err != nil {
 		t.Fatal(err)
 	}
 	if !auditWaitFor(t, 3*time.Second, func() bool { return h.cfg.debug.Load() }) {
@@ -115,7 +117,7 @@ func TestAuditWatcherReloadsCRLFConfigFile(t *testing.T) {
 	}
 	_, h := newAuditConfigWatcher(t, "", cfgPath)
 
-	if err := (atomicWriter{}).writeFileAtomic(cfgPath, []byte("debug = true\r\n")); err != nil {
+	if err := (atomicfile.Writer{}).WriteFile(cfgPath, []byte("debug = true\r\n")); err != nil {
 		t.Fatal(err)
 	}
 	if !auditWaitFor(t, 3*time.Second, func() bool { return h.cfg.debug.Load() }) {

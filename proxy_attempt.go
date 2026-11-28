@@ -205,7 +205,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 
 		// Always request uncompressed responses. SSE is a line-oriented text
 		// protocol — gzip/br compression breaks incremental frame parsing in
-		// sseInterceptWriter and causes ZlibError in clients (e.g. Bun's
+		// sse.InterceptWriter and causes ZlibError in clients (e.g. Bun's
 		// fetch) when compressed chunks split across TCP segments. Deleting
 		// the header entirely would let Go's transport auto-add gzip, so we
 		// must explicitly set identity.
@@ -530,7 +530,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 			io.Reader
 			io.Closer
 		}{
-			Reader: io.TeeReader(resp.Body, &limitedWriter{w: buf, n: sampleLimit}),
+			Reader: io.TeeReader(resp.Body, &httpwire.LimitedWriter{W: buf, N: sampleLimit}),
 			Closer: resp.Body,
 		}
 	}

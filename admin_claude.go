@@ -175,7 +175,7 @@ func (h *proxyHandler) handleClaudePlanProbe(w http.ResponseWriter, r *http.Requ
 			entry.TokenClaimsErr = claimErr
 		}
 
-		raw, err := h.cfg.vault.readAccountFile(filePath)
+		raw, err := h.cfg.vault.ReadAccountFile(filePath)
 		if err != nil {
 			entry.LiveError = "failed reading account file: " + err.Error()
 			result = append(result, entry)
@@ -535,7 +535,7 @@ func replaceClaudeAccountCredentials(target *Account, tokens *ClaudeTokenRespons
 	}
 	target.mu.Lock()
 	defer target.mu.Unlock()
-	raw, err := target.vault.readAccountFile(target.File)
+	raw, err := target.vault.ReadAccountFile(target.File)
 	if err != nil {
 		return err
 	}
@@ -574,7 +574,7 @@ func replaceClaudeAccountCredentials(target *Account, tokens *ClaudeTokenRespons
 	delete(root, "needs_login")
 	delete(root, "auth_error")
 	delete(root, placeholderAccountMarker)
-	if err := target.vault.atomicWriteJSON(target.File, root); err != nil {
+	if err := target.vault.AtomicWriteJSON(target.File, root); err != nil {
 		return err
 	}
 	target.AccessToken = tokens.AccessToken

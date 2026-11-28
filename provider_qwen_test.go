@@ -84,7 +84,7 @@ func TestQwenProxyRoutesClientProtocolsAndUsage(t *testing.T) {
 
 func TestQwenDiscoveryFailureClearsCatalogAndRecovers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "qwen.json")
-	if err := plainTestVault().writeAccountFile(path, []byte(`{"api_key":"sk-sp-discovery-test-key"}`)); err != nil {
+	if err := plainTestVault().WriteAccountFile(path, []byte(`{"api_key":"sk-sp-discovery-test-key"}`)); err != nil {
 		t.Fatal(err)
 	}
 	account := &Account{ID: "qwen", Type: AccountTypeQwen, vault: plainTestVault(), File: path, AccessToken: "sk-sp-discovery-test-key", Models: map[string]DiscoveredModel{"qwen-old": {ID: "qwen-old"}}}

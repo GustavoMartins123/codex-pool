@@ -1,4 +1,4 @@
-package main
+package sse
 
 // Fuzz targets for the SSE framing/parsing pipeline. SSE per the WHATWG spec
 // accepts CR, LF, and CRLF line terminators, and a streaming proxy must
@@ -9,13 +9,11 @@ import (
 	"bytes"
 	"strings"
 	"testing"
-
-	"codex-pool-proxy/internal/sse"
 )
 
 // frameAll feeds buf through a single framer and returns the events.
 func frameAll(buf []byte) [][]byte {
-	var f sse.Framer
+	var f Framer
 	var events [][]byte
 	for {
 		event, advance, ok := f.Next(buf)
@@ -27,11 +25,11 @@ func frameAll(buf []byte) [][]byte {
 	}
 }
 
-// auditRelay mirrors sseInterceptWriter's Write loop for one writer feeding
+// auditRelay mirrors InterceptWriter's Write loop for one writer feeding
 // pattern: it returns the bytes that would be forwarded to the client and
 // the extracted data payloads, mirroring eventBytes = buf[:advance].
 func auditRelay(chunks [][]byte) (forwarded []byte, datas [][]byte) {
-	var f sse.Framer
+	var f Framer
 	pending := []byte(nil)
 	for _, chunk := range chunks {
 		pending = append(pending, chunk...)
@@ -41,7 +39,7 @@ func auditRelay(chunks [][]byte) (forwarded []byte, datas [][]byte) {
 				break
 			}
 			forwarded = append(forwarded, pending[:advance]...)
-			if d := sse.ExtractEventData(event); d != nil {
+			if d := ExtractEventData(event); d != nil {
 				datas = append(datas, append([]byte(nil), d...))
 			}
 			pending = append([]byte(nil), pending[advance:]...)
@@ -115,7 +113,7 @@ func FuzzAuditSSEDataExtractionLineEndingIndependence(f *testing.F) {
 			if len(events) == 0 {
 				continue
 			}
-			_, data := sse.ParseEvent(events[0])
+			_, data := ParseEvent(events[0])
 			if !set {
 				want = data
 				set = true
@@ -150,7 +148,7 @@ func TestAuditSSESuppressionSplitCRLFDivergence(t *testing.T) {
 	}
 	relay := func(chunks [][]byte) string {
 		var out bytes.Buffer
-		sw := &sseInterceptWriter{w: &out, onEvent: dropMarker}
+		sw := &InterceptWriter{W: &out, OnEvent: dropMarker}
 		for _, chunk := range chunks {
 			if _, err := sw.Write(chunk); err != nil {
 				t.Fatal(err)
@@ -190,7 +188,7 @@ func FuzzAuditSSESuppressionChunkIndependence(f *testing.F) {
 	f.Fuzz(func(t *testing.T, stream []byte) {
 		relay := func(chunks [][]byte) string {
 			var out bytes.Buffer
-			sw := &sseInterceptWriter{w: &out, onEvent: func(data []byte) (bool, bool) {
+			sw := &InterceptWriter{W: &out, OnEvent: func(data []byte) (bool, bool) {
 				return bytes.Contains(data, []byte("x")), false
 			}}
 			for _, chunk := range chunks {
@@ -221,7 +219,7 @@ func FuzzAuditParseSSEEventRobustness(f *testing.F) {
 	f.Add([]byte{0x00, 0x01, 0xff, 'd', 'a', 't', 'a', ':', ' ', 0xfe})
 	f.Add([]byte("event: e\r\ndata: {\"a\":1}\r\nid: 7\r\n"))
 	f.Fuzz(func(t *testing.T, event []byte) {
-		eventType, data := sse.ParseEvent(event)
+		eventType, data := ParseEvent(event)
 		for _, extracted := range append(strings.Split(string(data), "\n"), eventType) {
 			if extracted == "" {
 				continue
@@ -230,6 +228,6 @@ func FuzzAuditParseSSEEventRobustness(f *testing.F) {
 				t.Fatalf("extracted %q is not a substring of the event %q", extracted, event)
 			}
 		}
-		sse.ExtractEventData(event)
+		ExtractEventData(event)
 	})
 }

@@ -411,7 +411,7 @@ func (h *proxyHandler) replaceCodexAccountCredentials(accountID string, tokens *
 		return fmt.Errorf("signed-in user does not match pool account %s", accountID)
 	}
 
-	raw, err := target.vault.readAccountFile(authFile)
+	raw, err := target.vault.ReadAccountFile(authFile)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", authFile, err)
 	}
@@ -437,7 +437,7 @@ func (h *proxyHandler) replaceCodexAccountCredentials(accountID string, tokens *
 	if err != nil {
 		return fmt.Errorf("marshal json: %w", err)
 	}
-	if err := target.vault.writeAccountFile(authFile, data); err != nil {
+	if err := target.vault.WriteAccountFile(authFile, data); err != nil {
 		return err
 	}
 

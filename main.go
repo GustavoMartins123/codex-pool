@@ -24,6 +24,7 @@ import (
 	"codex-pool-proxy/internal/pacing"
 	"codex-pool-proxy/internal/pricing"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -260,9 +261,9 @@ func (h *proxyHandler) wrapBufferedSSEWithCyberDetector(under io.Writer, account
 	if accountType != AccountTypeCodex || acc == nil || acc.codex.CyberAccess {
 		return under
 	}
-	return &sseInterceptWriter{
-		w: under,
-		onEvent: func(eventData []byte) (bool, bool) {
+	return &sse.InterceptWriter{
+		W: under,
+		OnEvent: func(eventData []byte) (bool, bool) {
 			if !errclass.IsCyberPolicy(eventData) {
 				return false, false
 			}

@@ -175,7 +175,7 @@ func TestZAIOAuthPersistsLinkedCodingPlanAccount(t *testing.T) {
 	if result == nil || result.accountID == "" || result.email != "user@example.com" {
 		t.Fatalf("unexpected login result: %+v", result)
 	}
-	data, err := h.cfg.vault.readAccountFile(filepath.Join(h.cfg.poolDir, "zai", result.accountID+".json"))
+	data, err := h.cfg.vault.ReadAccountFile(filepath.Join(h.cfg.poolDir, "zai", result.accountID+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}

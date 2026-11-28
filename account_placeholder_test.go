@@ -37,7 +37,7 @@ func writeTestAccountFile(t *testing.T, h *proxyHandler, rel string, doc map[str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.cfg.vault.writeAccountFile(path, data); err != nil {
+	if err := h.cfg.vault.WriteAccountFile(path, data); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -156,7 +156,7 @@ func TestCodexReloginClaimsPlaceholderAccount(t *testing.T) {
 		t.Fatalf("sign-in into the placeholder: %v", err)
 	}
 
-	raw, err := h.cfg.vault.readAccountFile(path)
+	raw, err := h.cfg.vault.ReadAccountFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestClaudeReloginClaimsPlaceholderAccount(t *testing.T) {
 		t.Fatalf("sign-in into the placeholder: %v", err)
 	}
 
-	raw, err := h.cfg.vault.readAccountFile(path)
+	raw, err := h.cfg.vault.ReadAccountFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,12 +1,10 @@
-package main
+package credstore
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"codex-pool-proxy/internal/credstore"
 )
 
 // P1-05: the vault is mandatory — no key, no startup, regardless of pool state.
@@ -20,7 +18,7 @@ func TestInitCredentialVaultRequiresKey(t *testing.T) {
 		if pool == "" {
 			t.Fatal("unreachable")
 		}
-		_, err := newCredentialVault(pool)
+		_, err := OpenVault(pool)
 		if err == nil || !strings.Contains(err.Error(), "POOL_CREDENTIAL_KEY is required") {
 			t.Fatalf("startup without key must be refused, got: %v", err)
 		}
@@ -42,26 +40,26 @@ func TestInitCredentialVaultMigratesPlaintextPool(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vault, err := newCredentialVault(poolDir)
+	vault, err := OpenVault(poolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !vault.store.Enabled() {
+	if !vault.Store.Enabled() {
 		t.Fatal("vault not active after init")
 	}
 	raw, err := os.ReadFile(filepath.Join(codexDir, "one.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !credstore.IsEncrypted(raw) {
+	if !IsEncrypted(raw) {
 		t.Fatal("plaintext survived startup migration")
 	}
-	decoded, err := vault.store.Decode(raw)
+	decoded, err := vault.Store.Decode(raw)
 	if err != nil || string(decoded) != string(plaintext) {
 		t.Fatalf("migrated file does not decode to the original payload: %v", err)
 	}
 
-	stats, err := vault.verifyCredentialFiles(poolDir)
+	stats, err := vault.VerifyFiles(poolDir)
 	if err != nil || stats.Checked != 1 || stats.Current != 1 || len(stats.Failures) != 0 {
 		t.Fatalf("verify after migration: %+v err=%v", stats, err)
 	}
@@ -80,7 +78,7 @@ func TestCredentialVaultRejectsExamplePlaceholder(t *testing.T) {
 		t.Setenv("POOL_CREDENTIAL_KEY", raw)
 		t.Setenv("POOL_CREDENTIAL_KEY_VERSION", "")
 		os.Unsetenv("POOL_CREDENTIAL_KEY_VERSION")
-		if _, err := newCredentialVault(t.TempDir()); err == nil {
+		if _, err := OpenVault(t.TempDir()); err == nil {
 			t.Fatalf("placeholder %q must be rejected", raw)
 		}
 	}
@@ -93,7 +91,7 @@ func TestVerifyCredentialFilesFlagsUndecodable(t *testing.T) {
 		t.Fatal(err)
 	}
 	vault := keyedTestVault(t, hexKey(t, 1, 'c'), nil)
-	atRest, err := vault.store.Encode([]byte(`{"api_key":"good"}`))
+	atRest, err := vault.Store.Encode([]byte(`{"api_key":"good"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +102,7 @@ func TestVerifyCredentialFilesFlagsUndecodable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stats, err := vault.verifyCredentialFiles(poolDir)
+	stats, err := vault.VerifyFiles(poolDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +113,7 @@ func TestVerifyCredentialFilesFlagsUndecodable(t *testing.T) {
 
 func TestVerifyCredentialFilesFailsOnMissingPoolDir(t *testing.T) {
 	vault := keyedTestVault(t, hexKey(t, 1, 'c'), nil)
-	_, err := vault.verifyCredentialFiles(filepath.Join(t.TempDir(), "does-not-exist"))
+	_, err := vault.VerifyFiles(filepath.Join(t.TempDir(), "does-not-exist"))
 	if err == nil {
 		t.Fatal("walk errors must fail the check instead of returning a clean pass")
 	}

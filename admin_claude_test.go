@@ -193,7 +193,7 @@ func TestClaudeReloginReplacesCredentialsInPlace(t *testing.T) {
 	if !account.Disabled || account.Penalty != 3 || account.Totals.TotalInputTokens != 123 {
 		t.Fatal("relogin lost administrative or runtime state")
 	}
-	raw, err := account.vault.readAccountFile(account.File)
+	raw, err := account.vault.ReadAccountFile(account.File)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestClaudeReloginExchangeRejectsInvalidSessionsAndCredentials(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			h, account, actor := claudeReloginFixture(t)
 			login := startClaudeReloginTest(t, h, account, actor)
-			before, err := account.vault.readAccountFile(account.File)
+			before, err := account.vault.ReadAccountFile(account.File)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -315,7 +315,7 @@ func TestClaudeReloginExchangeRejectsInvalidSessionsAndCredentials(t *testing.T)
 			if w.Code != want || exchanges != wantExchanges {
 				t.Fatalf("status=%d, want %d; exchanges=%d, want %d; body=%s", w.Code, want, exchanges, wantExchanges, w.Body.String())
 			}
-			after, err := account.vault.readAccountFile(account.File)
+			after, err := account.vault.ReadAccountFile(account.File)
 			if err != nil || string(before) != string(after) || account.AccessToken != "sk-ant-oat-old" || !account.NeedsLogin {
 				t.Fatal("rejected relogin modified existing credentials")
 			}

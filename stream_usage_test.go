@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/sse"
 )
 
 func TestStreamUsageCommitBoundary(t *testing.T) {
@@ -33,7 +35,7 @@ func TestStreamUsageCommitBoundary(t *testing.T) {
 				h.recordUsage(account, usage)
 			}}
 			provider := &CodexProvider{}
-			writer.w = &sseInterceptWriter{w: sink, callback: func(data []byte) {
+			writer.w = &sse.InterceptWriter{W: sink, Callback: func(data []byte) {
 				var event map[string]any
 				if err := json.Unmarshal(data, &event); err != nil {
 					t.Fatal(err)
@@ -79,7 +81,7 @@ func TestStreamUsageChunkBound(t *testing.T) {
 	sink := httptest.NewRecorder()
 	committed := 0
 	writer := &streamUsageWriter{record: func(RequestUsage) { committed++ }}
-	writer.w = &sseInterceptWriter{w: sink, callback: func([]byte) {
+	writer.w = &sse.InterceptWriter{W: sink, Callback: func([]byte) {
 		if len(writer.pending) >= streamUsageChunkBytes/len("data: {}\n\n")+1 {
 			t.Fatal("usage retained beyond one copy chunk")
 		}
