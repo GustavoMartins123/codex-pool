@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 func passportClientAsPoolUser(h *proxyHandler, client *ClientCredential) *PoolUser {
@@ -17,7 +19,7 @@ func passportClientAsPoolUser(h *proxyHandler, client *ClientCredential) *PoolUs
 	if client.DownloadToken == "" {
 		return nil
 	}
-	principalID, clientID, ok := h.passport.authorizeCredential(client.PrincipalID + "-c-" + client.ID)
+	principalID, clientID, ok := h.passport.authorizeCredential(poolid.Join(client.PrincipalID, client.ID))
 	if !ok {
 		return nil
 	}
@@ -29,7 +31,7 @@ func passportClientAsPoolUser(h *proxyHandler, client *ClientCredential) *PoolUs
 	if client.ValidAfter.After(issuedAt) {
 		issuedAt = client.ValidAfter
 	}
-	return &PoolUser{ID: principalID + "-c-" + clientID, Token: client.DownloadToken, Email: pr.Email, PlanType: pr.PlanType, CreatedAt: client.CreatedAt, credentialIssuedAt: issuedAt}
+	return &PoolUser{ID: poolid.Join(principalID, clientID), Token: client.DownloadToken, Email: pr.Email, PlanType: pr.PlanType, CreatedAt: client.CreatedAt, credentialIssuedAt: issuedAt}
 }
 
 // Config download endpoints (no auth - token IS the auth)

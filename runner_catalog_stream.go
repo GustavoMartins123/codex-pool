@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 )
 
@@ -43,7 +44,7 @@ func (h *proxyHandler) appRunnerCatalog(r *http.Request, b *sessionBroker) (runn
 	if h.pool == nil || h.cfg == nil || h.pool.accountAuthority != h.passport {
 		return snapshot, sessionError(503, "account authority unavailable")
 	}
-	visible, err := h.memberQuotaSnapshot(principal.ID+"-c-"+client.ID, time.Now().UTC())
+	visible, err := h.memberQuotaSnapshot(poolid.Join(principal.ID, client.ID), time.Now().UTC())
 	if err != nil {
 		return snapshot, err
 	}

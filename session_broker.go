@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 	"github.com/google/uuid"
 	"go.etcd.io/bbolt"
@@ -606,7 +607,7 @@ func (b *sessionBroker) sweep() error {
 		if s.State == "closed" {
 			continue
 		}
-		identity := s.PrincipalID + "-c-" + s.ClientID
+		identity := poolid.Join(s.PrincipalID, s.ClientID)
 		principal, app, ownerOK := b.store.credentialState(identity)
 		if ownerOK {
 			_, _, ownerOK = b.store.authorizeIssuedCredential(identity, app.CreatedAt)

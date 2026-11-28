@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 	"go.etcd.io/bbolt"
 )
@@ -181,7 +182,7 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 			respondJSONError(w, 403, "resuming conversations requires the mobile app")
 			return
 		}
-		if err := h.authorizeSessionModel(principal.ID+"-c-"+client.ID, &runnerproto.CreateSession{Agent: s.Agent, Model: s.Model, ReasoningEffort: s.ReasoningEffort, Workspace: s.Workspace, PermissionMode: s.PermissionMode}); err != nil {
+		if err := h.authorizeSessionModel(poolid.Join(principal.ID, client.ID), &runnerproto.CreateSession{Agent: s.Agent, Model: s.Model, ReasoningEffort: s.ReasoningEffort, Workspace: s.Workspace, PermissionMode: s.PermissionMode}); err != nil {
 			sessionHTTPError(w, err)
 			return
 		}
