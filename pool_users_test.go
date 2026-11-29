@@ -72,10 +72,7 @@ func TestIsPoolUserToken(t *testing.T) {
 	token, _ := signJWT(secret, claims)
 	authHeader := "Bearer " + token
 
-	isPool, userID, err := isPoolUserToken(secret, authHeader)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	userID, _, isPool := parsePoolUserToken(secret, authHeader)
 	if !isPool {
 		t.Error("expected isPool=true")
 	}
@@ -95,7 +92,7 @@ func TestIsPoolUserTokenWrongIssuer(t *testing.T) {
 	token, _ := signJWT(secret, claims)
 	authHeader := "Bearer " + token
 
-	isPool, _, _ := isPoolUserToken(secret, authHeader)
+	_, _, isPool := parsePoolUserToken(secret, authHeader)
 	if isPool {
 		t.Error("expected isPool=false for wrong issuer")
 	}
@@ -191,7 +188,7 @@ func TestGenerateGeminiAuth(t *testing.T) {
 	}
 
 	// Verify access token is a pool-generated Google-like token accepted by Gemini CLI.
-	if ok, uid := isGeminiOAuthPoolToken(secret, auth.AccessToken); !ok {
+	if uid, _, ok := parseGeminiOAuthPoolToken(secret, auth.AccessToken); !ok {
 		t.Fatalf("access token validation failed: not a pool token")
 	} else if uid != user.ID {
 		t.Fatalf("access token validation failed: expected user %q, got %q", user.ID, uid)

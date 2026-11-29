@@ -202,12 +202,6 @@ func parsePoolUserToken(secret, authHeader string) (string, time.Time, bool) {
 	return strings.TrimPrefix(sub, "pool|"), issuedAt, true
 }
 
-// isPoolUserToken preserves the legacy parser contract for existing callers.
-func isPoolUserToken(secret, authHeader string) (bool, string, error) {
-	identity, _, ok := parsePoolUserToken(secret, authHeader)
-	return ok, identity, nil
-}
-
 // PoolUserGeminiAuth matches the Gemini oauth_creds.json format for pool users.
 // (Includes id_token which the base GeminiAuthJSON doesn't have)
 type PoolUserGeminiAuth struct {
@@ -426,11 +420,6 @@ func parseGeminiOAuthPoolToken(secret, token string) (string, time.Time, bool) {
 	return "", time.Time{}, false
 }
 
-func isGeminiOAuthPoolToken(secret, token string) (bool, string) {
-	identity, _, ok := parseGeminiOAuthPoolToken(secret, token)
-	return ok, identity
-}
-
 func parsePoolGeminiAPIKey(secret, apiKey string) (string, time.Time, bool) {
 	if secret == "" || !strings.HasPrefix(apiKey, "AIzaSy-pool-") {
 		return "", time.Time{}, false
@@ -448,12 +437,6 @@ func parsePoolGeminiAPIKey(secret, apiKey string) (string, time.Time, bool) {
 		return "", time.Time{}, false
 	}
 	return parts[0], time.Unix(issuedUnix, 0).UTC(), true
-}
-
-// isPoolGeminiAPIKey preserves the legacy parser contract for existing callers.
-func isPoolGeminiAPIKey(secret, apiKey string) (bool, string, error) {
-	identity, _, ok := parsePoolGeminiAPIKey(secret, apiKey)
-	return ok, identity, nil
 }
 
 // PoolUserClaudeAuth matches the Claude Code credentials format for pool users.
