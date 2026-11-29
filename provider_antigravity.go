@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/logredact"
+	"codex-pool-proxy/internal/tokenrefresh"
 )
 
 const antigravityOAuthTokenURL = "https://oauth2.googleapis.com/token"
@@ -170,7 +171,7 @@ func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, tr
 	if secret := antigravityOAuthClientSecret(); secret != "" {
 		form.Set("client_secret", secret)
 	}
-	req, err := newTokenRefreshRequest(ctx, antigravityOAuthTokenURL, "application/x-www-form-urlencoded", "Go-http-client/2.0", strings.NewReader(form.Encode()))
+	req, err := tokenrefresh.NewRequest(ctx, antigravityOAuthTokenURL, "application/x-www-form-urlencoded", "Go-http-client/2.0", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}

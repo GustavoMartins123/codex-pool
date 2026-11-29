@@ -1,4 +1,6 @@
-package main
+// Package tokenrefresh holds the HTTP pieces shared by the OAuth refresh-token
+// exchanges of the Codex, Gemini, Grok and Antigravity providers.
+package tokenrefresh
 
 import (
 	"bytes"
@@ -10,9 +12,9 @@ import (
 	"codex-pool-proxy/internal/logredact"
 )
 
-// newTokenRefreshRequest builds the POST that exchanges a refresh token at an
+// NewRequest builds the POST that exchanges a refresh token at an
 // OAuth token endpoint.
-func newTokenRefreshRequest(ctx context.Context, endpoint, contentType, userAgent string, body io.Reader) (*http.Request, error) {
+func NewRequest(ctx context.Context, endpoint, contentType, userAgent string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
 		return nil, err
@@ -23,10 +25,10 @@ func newTokenRefreshRequest(ctx context.Context, endpoint, contentType, userAgen
 	return req, nil
 }
 
-// tokenRefreshFailure reports a token endpoint status with up to 8 KiB of the
+// Failure reports a token endpoint status with up to 8 KiB of the
 // response body. The body carries the codes isPermanentRefreshTokenError
 // looks for.
-func tokenRefreshFailure(resp *http.Response, label string) error {
+func Failure(resp *http.Response, label string) error {
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
 	if len(bytes.TrimSpace(msg)) > 0 {
 		return fmt.Errorf("%s: %s: %s", label, resp.Status, logredact.SafeText(msg))

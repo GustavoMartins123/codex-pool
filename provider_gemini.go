@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/tokenrefresh"
 )
 
 // GeminiProvider handles Google Gemini accounts.
@@ -112,7 +114,7 @@ func (p *GeminiProvider) RefreshToken(ctx context.Context, acc *Account, transpo
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshTok)
 
-	req, err := newTokenRefreshRequest(ctx, geminiOAuthTokenURL, "application/x-www-form-urlencoded", "codex-pool-proxy", strings.NewReader(form.Encode()))
+	req, err := tokenrefresh.NewRequest(ctx, geminiOAuthTokenURL, "application/x-www-form-urlencoded", "codex-pool-proxy", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
@@ -124,10 +126,10 @@ func (p *GeminiProvider) RefreshToken(ctx context.Context, acc *Account, transpo
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return tokenRefreshFailure(resp, "gemini refresh unauthorized")
+		return tokenrefresh.Failure(resp, "gemini refresh unauthorized")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return tokenRefreshFailure(resp, "gemini refresh failed")
+		return tokenrefresh.Failure(resp, "gemini refresh failed")
 	}
 
 	var payload struct {
