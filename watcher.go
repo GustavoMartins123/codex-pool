@@ -26,6 +26,9 @@ type poolWatcher struct {
 	mu           sync.Mutex
 	debouncePool *time.Timer
 	debounceCfg  *time.Timer
+	// pendingPool collects the pool paths changed since the last debounced
+	// reload, with every operation seen for each path.
+	pendingPool map[string]fsnotify.Op
 }
 
 const watcherDebounce = 500 * time.Millisecond
@@ -168,10 +171,41 @@ func (pw *poolWatcher) handleEvent(event fsnotify.Event) {
 		pw.unwatchDir(event.Name)
 	}
 
+	if pw.pendingPool == nil {
+		pw.pendingPool = make(map[string]fsnotify.Op)
+	}
+	pw.pendingPool[event.Name] |= event.Op
 	if pw.debouncePool != nil {
 		pw.debouncePool.Stop()
 	}
-	pw.debouncePool = time.AfterFunc(watcherDebounce, pw.reloadPool)
+	pw.debouncePool = time.AfterFunc(watcherDebounce, pw.flushPool)
+}
+
+// flushPool reloads the pool unless every pending change is the process's
+// own account save. The check runs after the debounce, when an atomic
+// replace has finished: Windows reports its destination as removed and its
+// directory as written before the new file is in place.
+func (pw *poolWatcher) flushPool() {
+	pw.mu.Lock()
+	pending := pw.pendingPool
+	pw.pendingPool = nil
+	pw.mu.Unlock()
+	for path, op := range pending {
+		if !pw.ownPoolChange(path, op) {
+			pw.reloadPool()
+			return
+		}
+	}
+}
+
+// ownPoolChange reports whether a changed path needs no reload: it holds
+// exactly the bytes an account save persisted, or it is a directory whose
+// only event is the write Windows reports when its contents change.
+func (pw *poolWatcher) ownPoolChange(path string, op fsnotify.Op) bool {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return op == fsnotify.Write
+	}
+	return pw.handler != nil && pw.handler.cfg != nil && pw.handler.cfg.persistedFiles.matches(path)
 }
 
 func (pw *poolWatcher) reloadPool() {

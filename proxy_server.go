@@ -134,6 +134,8 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("credential vault: %w", err)
 	}
+	cfg.persistedFiles = newPersistedFiles()
+	vault.OnPersist = cfg.persistedFiles.note
 	cfg.vault = vault
 	if problems := fsperm.Verify(cfg.poolDir); len(problems) > 0 {
 		return false, fmt.Errorf("credential vault: %d path(s) holding upstream credentials are group/world accessible, refusing to start:\n  %s\nFix with: chmod 0600 <file> (or chown to the pool user), then restart.",

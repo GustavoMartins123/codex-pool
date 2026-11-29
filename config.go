@@ -382,6 +382,7 @@ func getConfigBool(envKey string, configValue bool, defaultValue bool) bool {
 
 type config struct {
 	vault                  credstore.Vault
+	persistedFiles         *persistedFiles
 	ipAccess               clientip.Settings
 	passport               passportConfig
 	configPath             string
