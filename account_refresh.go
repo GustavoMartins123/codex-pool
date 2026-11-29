@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -90,13 +91,33 @@ func (c *accountRefreshCoordinator) waitForSlot(ctx context.Context) error {
 	}
 }
 
-func (h *proxyHandler) refreshAccount(ctx context.Context, a *Account) error {
+// accountRefresher refreshes account credentials. Concurrent refreshes of one
+// account share a single call, and refreshes across the pool start at most
+// once per refreshMinInterval.
+type accountRefresher struct {
+	coordinator *accountRefreshCoordinator
+	registry    *ProviderRegistry
+	transport   http.RoundTripper   // the refresh transport, which may use a proxy
+	files       *antigravityRuntime // where refreshed accounts are saved
+}
+
+// refresher returns the handler's account refresher. Every refresher it
+// returns shares the handler's refresh coordinator.
+func (h *proxyHandler) refresher() *accountRefresher {
+	r := &accountRefresher{coordinator: &h.refreshCoordinator, registry: h.registry, transport: h.refreshTransport}
+	if h.pool != nil {
+		r.files = h.pool.antigravity
+	}
+	return r
+}
+
+func (r *accountRefresher) refresh(ctx context.Context, a *Account) error {
 	if a == nil {
 		return errors.New("nil account")
 	}
 	key := fmt.Sprintf("%s:%s", a.Type, a.ID)
-	return h.refreshCoordinator.run(ctx, key, func(ctx context.Context) error {
-		err := h.refreshAccountOnce(ctx, a)
+	return r.coordinator.run(ctx, key, func(ctx context.Context) error {
+		err := r.refreshOnce(ctx, a)
 		switch {
 		case err == nil:
 			a.mu.Lock()
@@ -134,7 +155,8 @@ func isPermanentRefreshTokenError(err error) bool {
 	return false
 }
 
-func (h *proxyHandler) needsRefresh(a *Account) bool {
+// accountNeedsRefresh reports whether a's access token is due for a refresh.
+func accountNeedsRefresh(a *Account) bool {
 	if a == nil {
 		return false
 	}
@@ -185,7 +207,10 @@ const codexRefreshHeadroom = 6 * time.Hour
 // 15 minutes balances between preventing hammering and allowing recovery from expired tokens
 const refreshPerAccountInterval = 15 * time.Minute
 
-func (h *proxyHandler) refreshAccountAfterAuthFailure(ctx context.Context, a *Account) error {
+// refreshAfterAuthFailure refreshes an account the upstream rejected. It
+// clears the per-account refresh interval, except for Codex accounts whose
+// access token is still far from expiry, which are not refreshed at all.
+func (r *accountRefresher) refreshAfterAuthFailure(ctx context.Context, a *Account) error {
 	if a == nil {
 		return errors.New("nil account")
 	}
@@ -196,16 +221,16 @@ func (h *proxyHandler) refreshAccountAfterAuthFailure(ctx context.Context, a *Ac
 		if codexAccessFarFromExpiry(a, time.Now()) {
 			return fmt.Errorf("codex access token still live, skipping refresh")
 		}
-		return h.refreshAccount(ctx, a)
+		return r.refresh(ctx, a)
 	}
 	a.mu.Lock()
 	a.LastRefresh = time.Time{}
 	a.RefreshBlocked = false
 	a.mu.Unlock()
-	return h.refreshAccount(ctx, a)
+	return r.refresh(ctx, a)
 }
 
-func (h *proxyHandler) refreshAccountOnce(ctx context.Context, a *Account) error {
+func (r *accountRefresher) refreshOnce(ctx context.Context, a *Account) error {
 	// Per-account rate limiting (persisted to disk via LastRefresh)
 	a.mu.Lock()
 	sinceLastRefresh := time.Since(a.LastRefresh)
@@ -216,16 +241,16 @@ func (h *proxyHandler) refreshAccountOnce(ctx context.Context, a *Account) error
 	accType := a.Type
 	a.mu.Unlock()
 
-	if err := h.refreshCoordinator.waitForSlot(ctx); err != nil {
+	if err := r.coordinator.waitForSlot(ctx); err != nil {
 		return err
 	}
 
 	// Use the provider's RefreshToken method
-	provider := h.registry.ForType(accType)
+	provider := r.registry.ForType(accType)
 	if provider == nil {
 		return fmt.Errorf("no provider for account type %s", accType)
 	}
-	err := provider.RefreshToken(ctx, a, h.refreshTransport)
+	err := provider.RefreshToken(ctx, a, r.transport)
 
 	if err == nil {
 		a.mu.Lock()
@@ -235,7 +260,7 @@ func (h *proxyHandler) refreshAccountOnce(ctx context.Context, a *Account) error
 			a.AuthError = ""
 		}
 		a.mu.Unlock()
-		if saveErr := saveAccount(h.pool.antigravity, a); saveErr != nil {
+		if saveErr := saveAccount(r.files, a); saveErr != nil {
 			log.Printf("warning: failed to save account %s after refresh: %v", a.ID, saveErr)
 		}
 	}

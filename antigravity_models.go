@@ -1119,8 +1119,8 @@ func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
 				continue
 			}
 			checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			if h.needsRefresh(account) {
-				if err := h.refreshAccount(checkCtx, account); err != nil {
+			if accountNeedsRefresh(account) {
+				if err := h.refresher().refresh(checkCtx, account); err != nil {
 					log.Printf("antigravity refresh %s failed: %v", account.ID, err)
 				}
 			}

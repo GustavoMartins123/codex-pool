@@ -1262,8 +1262,8 @@ func (h *proxyHandler) dialSwappedUpstream(
 	if err := h.checkAccountUse(opts.UserID, acc); err != nil {
 		return nil, nil, nil, err
 	}
-	if !h.cfg.disableRefresh && h.needsRefresh(acc) {
-		if err := h.refreshAccount(ctx, acc); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
+		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if h.cfg.debug.Load() {
 				log.Printf("[%s] swap account %s refresh failed: %v", opts.ReqID, acc.ID, err)
 			}

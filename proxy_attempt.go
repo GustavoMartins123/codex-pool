@@ -88,8 +88,8 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		bodyBytes = rewrite(bodyBytes, requestedModel)
 	}
 
-	if !h.cfg.disableRefresh && h.needsRefresh(acc) {
-		if err := h.refreshAccount(ctx, acc); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
+		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if errclass.IsRateLimit(err) {
 				h.applyRateLimit(acc, nil)
 			}
@@ -433,7 +433,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		hasRefresh := acc.RefreshToken != ""
 		acc.mu.Unlock()
 		if hasRefresh {
-			if err := h.refreshAccountAfterAuthFailure(ctx, acc); err == nil {
+			if err := h.refresher().refreshAfterAuthFailure(ctx, acc); err == nil {
 				outReq, err = buildReq()
 				if err != nil {
 					if provider.Type() == AccountTypeClaude && h.cfg.claudeTraceEnabled() {

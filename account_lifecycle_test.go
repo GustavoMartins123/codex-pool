@@ -301,7 +301,7 @@ func TestForceRefreshAccountJoinsInFlightRefresh(t *testing.T) {
 
 	// A scheduled/on-demand refresh is already in flight when the operator
 	// presses "Refresh credentials".
-	go func() { _ = h.refreshAccount(context.Background(), acc) }()
+	go func() { _ = h.refresher().refresh(context.Background(), acc) }()
 	<-refreshStarted
 
 	rec := httptest.NewRecorder()

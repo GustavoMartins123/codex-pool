@@ -394,7 +394,7 @@ func (h *proxyHandler) forceRefreshAccount(w http.ResponseWriter, accountID stri
 	// Clear rate limit first
 	target.mu.Lock()
 	target.RateLimitUntil = time.Time{}
-	target.LastRefresh = time.Time{} // Clear last refresh to bypass needsRefresh check
+	target.LastRefresh = time.Time{} // Clear last refresh to bypass the per-account refresh interval
 	hasRefreshToken := target.RefreshToken != ""
 	target.mu.Unlock()
 
@@ -406,7 +406,7 @@ func (h *proxyHandler) forceRefreshAccount(w http.ResponseWriter, accountID stri
 	// Force refresh through the single-flight path: a concurrent poller or
 	// on-demand refresh for the same account must never send the same refresh
 	// token twice — OpenAI answers refresh-token reuse by ending the session.
-	err := h.refreshAccount(context.Background(), target)
+	err := h.refresher().refresh(context.Background(), target)
 	if err != nil {
 		log.Printf("force refresh %s failed: %v", accountID, err)
 		if isPermanentRefreshTokenError(err) {

@@ -40,32 +40,31 @@ func TestAntigravityRequestFallsBackToProductionAfterDailyRateLimit(t *testing.T
 }
 
 func TestAntigravityRefreshesBeforeTokenExpiry(t *testing.T) {
-	handler := &proxyHandler{}
 	antigravity := &Account{Type: AccountTypeAntigravity, RefreshToken: "refresh", ExpiresAt: time.Now().Add(49 * time.Minute)}
-	if !handler.needsRefresh(antigravity) {
+	if !accountNeedsRefresh(antigravity) {
 		t.Fatal("Antigravity token inside the 50-minute refresh window should refresh")
 	}
 
 	codexDying := &Account{Type: AccountTypeCodex, RefreshToken: "refresh", ExpiresAt: time.Now().Add(49 * time.Minute)}
-	if !handler.needsRefresh(codexDying) {
+	if !accountNeedsRefresh(codexDying) {
 		t.Fatal("Codex access token inside the 6-hour headroom should refresh")
 	}
 
 	codexLive := &Account{Type: AccountTypeCodex, RefreshToken: "refresh", ExpiresAt: time.Now().Add(9 * 24 * time.Hour)}
-	if handler.needsRefresh(codexLive) {
+	if accountNeedsRefresh(codexLive) {
 		t.Fatal("Codex access token with days of life left should not refresh")
 	}
 }
 
 func TestRefreshAfterAuthFailureSkipsLiveCodex(t *testing.T) {
-	handler := &proxyHandler{}
+	refresher := (&proxyHandler{}).refresher()
 	acc := &Account{
 		Type:         AccountTypeCodex,
 		RefreshToken: "refresh",
 		ExpiresAt:    time.Now().Add(9 * 24 * time.Hour),
 		LastRefresh:  time.Now().Add(-24 * time.Hour),
 	}
-	err := handler.refreshAccountAfterAuthFailure(context.Background(), acc)
+	err := refresher.refreshAfterAuthFailure(context.Background(), acc)
 	if err == nil || !strings.Contains(err.Error(), "still live") {
 		t.Fatalf("err = %v", err)
 	}

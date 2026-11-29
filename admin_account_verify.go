@@ -96,7 +96,7 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 		if !hasRefreshToken {
 			return fail("error", "access token expired and no refresh token is stored; relogin required")
 		}
-		if err := h.refreshAccount(ctx, acc); err != nil {
+		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if isPermanentRefreshTokenError(err) {
 				persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")
 				return fail("revoked", err.Error())
@@ -247,7 +247,7 @@ func (h *proxyHandler) verifyGeminiToken(ctx context.Context, acc *Account, now 
 	if live {
 		return nil
 	}
-	err := h.refreshAccount(ctx, acc)
+	err := h.refresher().refresh(ctx, acc)
 	if err != nil && isPermanentRefreshTokenError(err) {
 		persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")
 	}

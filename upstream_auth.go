@@ -27,7 +27,7 @@ func (h *proxyHandler) retryPoolAuth(ctx context.Context, acc *Account) bool {
 	if !hasRefresh {
 		return false
 	}
-	if err := h.refreshAccountAfterAuthFailure(ctx, acc); err != nil {
+	if err := h.refresher().refreshAfterAuthFailure(ctx, acc); err != nil {
 		log.Printf("upstream authentication recovery failed: account=%s", acc.ID)
 		return false
 	}

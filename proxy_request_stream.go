@@ -105,8 +105,8 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 
 	// Refresh before building headers to ensure we use the latest token.
 	refreshFailed := false
-	if !h.cfg.disableRefresh && h.needsRefresh(acc) {
-		if err := h.refreshAccount(ctx, acc); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
+		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if errclass.IsRateLimit(err) {
 				h.applyRateLimit(acc, nil)
 			} else {

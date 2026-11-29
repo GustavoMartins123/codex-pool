@@ -63,7 +63,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 
 	for i, a := range accs {
 		// Stagger requests to avoid rate limiting
-		// Usage polling should not sleep minutes between accounts; refreshAccount already rate limits OAuth.
+		// Usage polling should not sleep minutes between accounts; the refresher already rate limits OAuth.
 		// An account waiting for its sign-in is skipped below, so it does not stagger either.
 		if i > 0 && !isPlaceholderAccount(a) {
 			time.Sleep(500 * time.Millisecond)
@@ -99,8 +99,8 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		// while RateLimitUntil is set, otherwise weekly credit resets never
 		// clear the 99% hard-exclude until process restart.
 		if accType == AccountTypeGrok {
-			if !h.cfg.disableRefresh && h.needsRefresh(a) {
-				if err := h.refreshAccount(context.Background(), a); err != nil {
+			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
+				if err := h.refresher().refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
 						h.applyRateLimit(a, nil)
 					}
@@ -160,8 +160,8 @@ func (h *proxyHandler) pollUpstreamUsage() {
 
 		// Gemini accounts don't have WHAM usage endpoint, but still need refresh
 		if accType == AccountTypeGemini || accType == AccountTypeAntigravity {
-			if !h.cfg.disableRefresh && h.needsRefresh(a) {
-				if err := h.refreshAccount(context.Background(), a); err != nil {
+			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
+				if err := h.refresher().refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
 						h.applyRateLimit(a, nil)
 						continue
@@ -235,8 +235,8 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		// Claude accounts have their own usage endpoint
 		if accType == AccountTypeClaude {
 			// Proactive refresh for OAuth tokens
-			if !h.cfg.disableRefresh && h.needsRefresh(a) {
-				if err := h.refreshAccount(context.Background(), a); err != nil {
+			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
+				if err := h.refresher().refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
 						h.applyRateLimit(a, nil)
 						continue
@@ -341,8 +341,8 @@ func (h *proxyHandler) fetchGrokBillingPart(a *Account, weekly bool) ([]byte, er
 func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 	// Refresh only when the access token is expired. Codex ID tokens die in
 	// about an hour; the access token is still valid for days.
-	if !h.cfg.disableRefresh && h.needsRefresh(a) {
-		if err := h.refreshAccount(context.Background(), a); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
+		if err := h.refresher().refresh(context.Background(), a); err != nil {
 			errStr := err.Error()
 			if h.cfg.debug.Load() {
 				log.Printf("proactive refresh for %s failed: %v", a.ID, errStr)
@@ -417,13 +417,13 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 			return fmt.Errorf("usage unauthorized: %s", resp.Status)
 		}
 
-		// Got 401/403 - force a refresh attempt to recover (bypass needsRefresh check)
+		// Got 401/403 - force a refresh attempt to recover (bypass accountNeedsRefresh)
 		a.mu.Lock()
 		hasRefreshToken := a.RefreshToken != ""
 		a.mu.Unlock()
 
 		if !h.cfg.disableRefresh && hasRefreshToken {
-			if err := h.refreshAccount(context.Background(), a); err == nil {
+			if err := h.refresher().refresh(context.Background(), a); err == nil {
 				// Refresh succeeded - retry the usage fetch
 				resp.Body.Close()
 				resp, err = doReq()
@@ -817,7 +817,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 		}
 		if !h.cfg.disableRefresh && hasRefreshToken {
 			refreshAttempted = true
-			if err := h.refreshAccount(context.Background(), a); err == nil {
+			if err := h.refresher().refresh(context.Background(), a); err == nil {
 				refreshSucceeded = true
 				resp.Body.Close()
 				// Update token after refresh

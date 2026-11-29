@@ -280,7 +280,7 @@ func TestRefreshAccountIsolatedFromClientDisconnect(t *testing.T) {
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	err1Ch := make(chan error, 1)
 	go func() {
-		err1Ch <- h.refreshAccount(ctx1, acc)
+		err1Ch <- h.refresher().refresh(ctx1, acc)
 	}()
 
 	// Wait until refresh is in flight.
@@ -290,7 +290,7 @@ func TestRefreshAccountIsolatedFromClientDisconnect(t *testing.T) {
 	ctx2 := context.Background()
 	err2Ch := make(chan error, 1)
 	go func() {
-		err2Ch <- h.refreshAccount(ctx2, acc)
+		err2Ch <- h.refresher().refresh(ctx2, acc)
 	}()
 
 	// Cancel Caller 1. Caller 1 must exit immediately with context.Canceled.

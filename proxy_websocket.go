@@ -121,8 +121,8 @@ func (h *proxyHandler) proxyRequestWebSocket(
 	}()
 
 	refreshFailed := false
-	if !h.cfg.disableRefresh && h.needsRefresh(acc) {
-		if err := h.refreshAccount(r.Context(), acc); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
+		if err := h.refresher().refresh(r.Context(), acc); err != nil {
 			if errclass.IsRateLimit(err) {
 				h.applyRateLimit(acc, nil)
 			} else {

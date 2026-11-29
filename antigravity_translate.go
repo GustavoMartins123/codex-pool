@@ -415,8 +415,8 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		h.routeTraces.Record(trace)
 		setPoolRouteHeaders(w.Header(), "antigravity", canonical, selection.Policy, primaryReason, attempt+1, reqID)
 		exclude[account.ID] = true
-		if h.needsRefresh(account) {
-			_ = h.refreshAccount(r.Context(), account)
+		if accountNeedsRefresh(account) {
+			_ = h.refresher().refresh(r.Context(), account)
 		}
 		account.mu.Lock()
 		projectID := account.google.ProjectID
@@ -525,7 +525,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		if resp.StatusCode == http.StatusUnauthorized {
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
-			if err := h.refreshAccountAfterAuthFailure(r.Context(), account); err != nil {
+			if err := h.refresher().refreshAfterAuthFailure(r.Context(), account); err != nil {
 				// This credential cannot serve the request; another account may.
 				lastFailureStatus, lastFailureBody = http.StatusUnauthorized, errBody
 				lastError = fmt.Errorf("Antigravity account %s rejected its credentials: %v", account.ID, err)
