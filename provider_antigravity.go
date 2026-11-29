@@ -149,7 +149,7 @@ func antigravityClientVersion(rt *antigravityRuntime) string {
 	if version != "" {
 		return version
 	}
-	return rt.versions.current(time.Now())
+	return rt.versions.Current(time.Now())
 }
 
 func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, transport http.RoundTripper) error {

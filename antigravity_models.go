@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"codex-pool-proxy/internal/antigravityversion"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/routing"
 )
@@ -95,14 +96,14 @@ type antigravityModelRegistry struct {
 // antigravityRuntime is the per-server Antigravity state shared by pool, provider and handler.
 type antigravityRuntime struct {
 	models    *antigravityModelRegistry
-	versions  *antigravityVersionState
+	versions  *antigravityversion.State
 	saveLocks sync.Map
 }
 
 func newAntigravityRuntime() *antigravityRuntime {
 	return &antigravityRuntime{
 		models:   &antigravityModelRegistry{accounts: make(map[string]AntigravityAccountSnapshot)},
-		versions: newAntigravityVersionState(antigravityFallbackClientVersion, antigravityVersionCacheTTL),
+		versions: antigravityversion.NewState(antigravityversion.FallbackClientVersion, antigravityversion.CacheTTL),
 	}
 }
 
