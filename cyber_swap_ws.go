@@ -1108,7 +1108,7 @@ func (h *proxyHandler) markQuotaExhausted(a *Account) {
 	if a == nil || h == nil {
 		return
 	}
-	h.applyRateLimit(a, nil)
+	a.applyRateLimit(nil, h.cfg.debug.Load())
 	a.mu.Lock()
 	primary := a.Usage.PrimaryUsedPercent
 	if primary == 0 {

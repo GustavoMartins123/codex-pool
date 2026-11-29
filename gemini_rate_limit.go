@@ -11,15 +11,15 @@ import (
 
 func (h *proxyHandler) applyRateLimitResponse(a *Account, headers http.Header, body []byte) time.Duration {
 	if a == nil || a.Type != AccountTypeGemini {
-		return h.applyRateLimit(a, headers)
+		return a.applyRateLimit(headers, h.cfg.debug.Load())
 	}
 	resetAt, ok := ratelimit.GeminiReset(body, time.Now())
 	if !ok {
-		return h.applyRateLimit(a, headers)
+		return a.applyRateLimit(headers, h.cfg.debug.Load())
 	}
 	wait := time.Until(resetAt)
 	if wait <= 0 {
-		return h.applyRateLimit(a, headers)
+		return a.applyRateLimit(headers, h.cfg.debug.Load())
 	}
 	seconds := int64(math.Ceil(wait.Seconds()))
 	if seconds < 1 {
@@ -30,5 +30,5 @@ func (h *proxyHandler) applyRateLimitResponse(a *Account, headers http.Header, b
 		cloned = headers.Clone()
 	}
 	cloned.Set("Retry-After", strconv.FormatInt(seconds, 10))
-	return h.applyRateLimit(a, cloned)
+	return a.applyRateLimit(cloned, h.cfg.debug.Load())
 }

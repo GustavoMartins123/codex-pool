@@ -108,7 +108,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
 		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if errclass.IsRateLimit(err) {
-				h.applyRateLimit(acc, nil)
+				acc.applyRateLimit(nil, h.cfg.debug.Load())
 			} else {
 				refreshFailed = true
 			}
@@ -291,7 +291,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		h.applyRateLimit(acc, resp.Header)
+		acc.applyRateLimit(resp.Header, h.cfg.debug.Load())
 		acc.mu.Lock()
 		acc.Penalty += 0.2
 		acc.mu.Unlock()

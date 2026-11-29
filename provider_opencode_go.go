@@ -438,7 +438,7 @@ func (h *proxyHandler) fetchOpencodeGoUsage(now time.Time, a *Account) error {
 		return fmt.Errorf("opencode-go usage unauthorized: %s", resp.Status)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		h.applyRateLimit(a, resp.Header)
+		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
 		return fmt.Errorf("opencode-go usage rate limited: %s", resp.Status)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

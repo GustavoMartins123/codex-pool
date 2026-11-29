@@ -91,7 +91,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
 		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if errclass.IsRateLimit(err) {
-				h.applyRateLimit(acc, nil)
+				acc.applyRateLimit(nil, h.cfg.debug.Load())
 			}
 			if h.cfg.debug.Load() {
 				log.Printf("[%s] refresh %s failed: %v (continuing with existing token)", reqID, acc.ID, err)
@@ -475,7 +475,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 			} else {
 				errStr := err.Error()
 				if errclass.IsRateLimit(err) {
-					h.applyRateLimit(acc, nil)
+					acc.applyRateLimit(nil, h.cfg.debug.Load())
 				} else if isPermanentRefreshTokenError(err) {
 					if retireAfterRefreshFail(acc, err, time.Now()) {
 						persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")

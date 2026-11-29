@@ -102,7 +102,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
 				if err := h.refresher().refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
-						h.applyRateLimit(a, nil)
+						a.applyRateLimit(nil, h.cfg.debug.Load())
 					}
 					if h.cfg.debug.Load() {
 						log.Printf("grok refresh %s failed: %v", a.ID, err)
@@ -163,7 +163,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
 				if err := h.refresher().refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
-						h.applyRateLimit(a, nil)
+						a.applyRateLimit(nil, h.cfg.debug.Load())
 						continue
 					}
 					if isPermanentRefreshTokenError(err) {
@@ -238,7 +238,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
 				if err := h.refresher().refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
-						h.applyRateLimit(a, nil)
+						a.applyRateLimit(nil, h.cfg.debug.Load())
 						continue
 					}
 					if isPermanentRefreshTokenError(err) {
@@ -329,7 +329,7 @@ func (h *proxyHandler) fetchGrokBillingPart(a *Account, weekly bool) ([]byte, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		h.applyRateLimit(a, resp.Header)
+		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
 		return nil, fmt.Errorf("billing rate limited: %s", resp.Status)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -348,7 +348,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 				log.Printf("proactive refresh for %s failed: %v", a.ID, errStr)
 			}
 			if errclass.IsRateLimit(err) {
-				h.applyRateLimit(a, nil)
+				a.applyRateLimit(nil, h.cfg.debug.Load())
 				return nil
 			}
 			if isPermanentRefreshTokenError(err) {
@@ -406,7 +406,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		h.applyRateLimit(a, resp.Header)
+		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
 		return nil
 	}
 
@@ -432,7 +432,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 				}
 				defer resp.Body.Close()
 				if resp.StatusCode == http.StatusTooManyRequests {
-					h.applyRateLimit(a, resp.Header)
+					a.applyRateLimit(resp.Header, h.cfg.debug.Load())
 					return nil
 				}
 				// If still 401/403 after successful refresh, add penalty but don't mark dead
@@ -447,7 +447,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 			} else {
 				// Refresh failed - check if it's a permanent failure
 				if errclass.IsRateLimit(err) {
-					h.applyRateLimit(a, nil)
+					a.applyRateLimit(nil, h.cfg.debug.Load())
 					return nil
 				}
 				if isPermanentRefreshTokenError(err) {
@@ -791,7 +791,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		h.applyRateLimit(a, resp.Header)
+		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
 		return nil
 	}
 
@@ -831,7 +831,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 				}
 				defer resp.Body.Close()
 			} else if errclass.IsRateLimit(err) {
-				h.applyRateLimit(a, nil)
+				a.applyRateLimit(nil, h.cfg.debug.Load())
 				return nil
 			}
 		}
