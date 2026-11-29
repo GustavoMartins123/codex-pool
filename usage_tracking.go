@@ -59,9 +59,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 
 	now := time.Now()
 	defer h.pool.observeAccountStates(time.Now())
-	h.pool.mu.RLock()
-	accs := append([]*Account{}, h.pool.accounts...)
-	h.pool.mu.RUnlock()
+	accs := h.pool.allAccounts()
 
 	for i, a := range accs {
 		// Stagger requests to avoid rate limiting

@@ -523,15 +523,9 @@ func (h *proxyHandler) markShadowAccountExclusions(exclude map[string]bool, acco
 	if h.trafficShadow == nil {
 		return
 	}
-	h.pool.mu.RLock()
-	ids := make([]string, 0, len(h.pool.accounts))
-	for _, a := range h.pool.accounts {
-		ids = append(ids, a.ID)
-	}
-	h.pool.mu.RUnlock()
-	for _, id := range ids {
-		if !containsString(accounts, id) {
-			exclude[id] = true
+	for _, a := range h.pool.allAccounts() {
+		if !containsString(accounts, a.ID) {
+			exclude[a.ID] = true
 		}
 	}
 }

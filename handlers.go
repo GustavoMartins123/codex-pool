@@ -90,9 +90,9 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		Totals                  any         `json:"totals"`
 	}
 	now := time.Now()
-	h.pool.mu.RLock()
-	out := make([]row, 0, len(h.pool.accounts))
-	for _, a := range h.pool.accounts {
+	accounts := h.pool.allAccounts()
+	out := make([]row, 0, len(accounts))
+	for _, a := range accounts {
 		if h.passport.authorizeAccount(providerContributionActor(r), a, "read") != nil {
 			continue
 		}
@@ -168,7 +168,6 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 			Totals:                  totals,
 		})
 	}
-	h.pool.mu.RUnlock()
 
 	// Mark highest-scoring usable account per type as primary
 	highestScore := make(map[AccountType]float64)
@@ -211,15 +210,13 @@ func (h *proxyHandler) reloadAccounts() error {
 	// Restore persisted usage totals so hot-reloads don't lose data
 	if h.store != nil {
 		if persisted, err := h.store.loadAllAccountUsage(); err == nil && len(persisted) > 0 {
-			h.pool.mu.RLock()
-			for _, a := range h.pool.accounts {
+			for _, a := range h.pool.allAccounts() {
 				if usage, ok := persisted[a.ID]; ok {
 					a.mu.Lock()
 					a.Totals = usage
 					a.mu.Unlock()
 				}
 			}
-			h.pool.mu.RUnlock()
 		}
 	}
 	return nil
@@ -303,15 +300,7 @@ func copyAccountFileState(existing, loaded *Account) {
 // setAccountDisabled changes whether an account may receive traffic and
 // persists the state in its provider file.
 func (h *proxyHandler) setAccountDisabled(w http.ResponseWriter, accountID string, disabled bool) {
-	h.pool.mu.RLock()
-	var target *Account
-	for _, account := range h.pool.accounts {
-		if account.ID == accountID {
-			target = account
-			break
-		}
-	}
-	h.pool.mu.RUnlock()
+	target := h.pool.account(accountID)
 	if target == nil {
 		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
@@ -339,38 +328,30 @@ func (h *proxyHandler) setAccountDisabled(w http.ResponseWriter, accountID strin
 
 // resurrectAccount marks a dead account as alive and resets its penalty.
 func (h *proxyHandler) resurrectAccount(w http.ResponseWriter, accountID string) {
-	h.pool.mu.Lock()
-	defer h.pool.mu.Unlock()
-
-	for _, a := range h.pool.accounts {
-		if a.ID == accountID {
-			a.mu.Lock()
-			wasDead := a.Dead
-			wasRateLimited := !a.RateLimitUntil.IsZero() && a.RateLimitUntil.After(time.Now())
-			a.Dead = false
-			a.Penalty = 0
-			a.RateLimitUntil = time.Time{}
-			a.NeedsLogin = false
-			a.AuthError = ""
-			a.mu.Unlock()
-			log.Printf("resurrected account %s (was_dead=%v, was_rate_limited=%v)", accountID, wasDead, wasRateLimited)
-			w.WriteHeader(http.StatusOK)
-			httpwire.RespondJSON(w, map[string]any{"status": "ok", "account": accountID, "was_dead": wasDead})
-			return
-		}
+	a := h.pool.account(accountID)
+	if a == nil {
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
+		return
 	}
-
-	httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
+	a.mu.Lock()
+	wasDead := a.Dead
+	wasRateLimited := !a.RateLimitUntil.IsZero() && a.RateLimitUntil.After(time.Now())
+	a.Dead = false
+	a.Penalty = 0
+	a.RateLimitUntil = time.Time{}
+	a.NeedsLogin = false
+	a.AuthError = ""
+	a.mu.Unlock()
+	log.Printf("resurrected account %s (was_dead=%v, was_rate_limited=%v)", accountID, wasDead, wasRateLimited)
+	w.WriteHeader(http.StatusOK)
+	httpwire.RespondJSON(w, map[string]any{"status": "ok", "account": accountID, "was_dead": wasDead})
 }
 
 // clearAllRateLimits clears rate limits on all accounts.
 func (h *proxyHandler) clearAllRateLimits(w http.ResponseWriter, r *http.Request) {
-	h.pool.mu.Lock()
-	defer h.pool.mu.Unlock()
-
 	now := time.Now()
 	cleared := 0
-	for _, a := range h.pool.accounts {
+	for _, a := range h.pool.allAccounts() {
 		a.mu.Lock()
 		if !a.RateLimitUntil.IsZero() && a.RateLimitUntil.After(now) {
 			a.RateLimitUntil = time.Time{}
@@ -413,16 +394,7 @@ func (h *proxyHandler) purgeAnonymousUsers(w http.ResponseWriter, r *http.Reques
 
 // forceRefreshAccount forces a token refresh for a specific account, bypassing rate limits.
 func (h *proxyHandler) forceRefreshAccount(w http.ResponseWriter, accountID string) {
-	h.pool.mu.RLock()
-	var target *Account
-	for _, a := range h.pool.accounts {
-		if a.ID == accountID {
-			target = a
-			break
-		}
-	}
-	h.pool.mu.RUnlock()
-
+	target := h.pool.account(accountID)
 	if target == nil {
 		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
@@ -479,8 +451,7 @@ func (h *proxyHandler) serveTokenCapacity(w http.ResponseWriter) {
 	}
 
 	var accounts []accountTokens
-	h.pool.mu.RLock()
-	for _, a := range h.pool.accounts {
+	for _, a := range h.pool.allAccounts() {
 		a.mu.Lock()
 		if a.Totals.RequestCount > 0 {
 			accounts = append(accounts, accountTokens{
@@ -499,7 +470,6 @@ func (h *proxyHandler) serveTokenCapacity(w http.ResponseWriter) {
 		}
 		a.mu.Unlock()
 	}
-	h.pool.mu.RUnlock()
 
 	// Get persisted capacity data from store
 	var planCapacity map[string]TokenCapacity
