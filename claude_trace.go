@@ -15,6 +15,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -216,7 +217,7 @@ func traceBodyString(body []byte, limit int64) (string, int, bool) {
 		body = body[:limit]
 		truncated = true
 	}
-	return safeText(body), len(body), truncated
+	return logredact.SafeText(body), len(body), truncated
 }
 
 func traceHeaderSnapshot(src http.Header, includeSecrets bool) map[string][]string {

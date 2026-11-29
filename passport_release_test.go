@@ -11,6 +11,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/secrethash"
 )
 
 // A release can replay a paired backup without opening or changing the live DB.
@@ -55,7 +56,7 @@ func TestReleaseCredentialReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal("stored client credential cannot be decrypted")
 		}
-		digest := hashToken(token)
+		digest := secrethash.Sum(token)
 		wantDigest := hex.EncodeToString(digest[:])
 		if subtle.ConstantTimeCompare([]byte(client.DownloadDigest), []byte(wantDigest)) != 1 {
 			t.Fatal("stored client credential no longer matches its digest")

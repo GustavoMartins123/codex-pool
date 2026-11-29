@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/runnerproto"
+	"codex-pool-proxy/internal/secrethash"
 	"go.etcd.io/bbolt"
 )
 
@@ -291,7 +292,7 @@ func TestConsoleSessionEventsCookieReauth(t *testing.T) {
 		mutate func(token string)
 	}{
 		{"expired session", func(token string) {
-			digest := hashToken(token)
+			digest := secrethash.Sum(token)
 			if err := h.passport.db.Update(func(tx *bbolt.Tx) error {
 				return tx.Bucket([]byte(bucketPassportSessions)).Delete(digest[:])
 			}); err != nil {
@@ -299,7 +300,7 @@ func TestConsoleSessionEventsCookieReauth(t *testing.T) {
 			}
 		}},
 		{"principal switched", func(token string) {
-			digest := hashToken(token)
+			digest := secrethash.Sum(token)
 			if err := h.passport.db.Update(func(tx *bbolt.Tx) error {
 				return putJSON(tx.Bucket([]byte(bucketPassportSessions)), string(digest[:]), passportSession{PrincipalID: other.ID, ExpiresAt: time.Now().Add(time.Hour)})
 			}); err != nil {

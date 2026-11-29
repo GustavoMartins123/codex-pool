@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/secrethash"
 )
 
 func hexEncode(b []byte) string { return hex.EncodeToString(b) }
@@ -86,7 +88,7 @@ func TestConfigDownloadNonceRejectsExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nonceDigest := hashToken(nonce)
+	nonceDigest := secrethash.Sum(nonce)
 	digest := hexEncode(nonceDigest[:])
 	stale := configDownloadNonce{ClientID: client.ID, PrincipalID: client.PrincipalID, ExpiresAt: time.Now().UTC().Add(-time.Minute)}
 	value, _ := json.Marshal(stale)

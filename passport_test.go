@@ -16,6 +16,7 @@ import (
 
 	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/secrethash"
 )
 
 func testUsageStore(t *testing.T) *usageStore {
@@ -369,7 +370,7 @@ func TestRecoveryDeletesAllPrincipalLinksOutsideIteration(t *testing.T) {
 		if err := passport.db.Update(func(tx *bbolt.Tx) error {
 			bucket := tx.Bucket([]byte(bucketMemberRecoveryLinks))
 			for _, token := range tokens {
-				digest := hashToken(token)
+				digest := secrethash.Sum(token)
 				link := memberRecoveryLink{ID: token, PrincipalID: member.ID, Purpose: "recover", TokenDigest: hex.EncodeToString(digest[:]), ExpiresAt: time.Now().Add(time.Hour)}
 				if err := putJSON(bucket, link.ID, &link); err != nil {
 					return err
@@ -409,7 +410,7 @@ func TestRecoveryDeletesAllPrincipalLinksOutsideIteration(t *testing.T) {
 	}
 	count(1)
 	for _, token := range old {
-		if _, found := passport.memberLinkByDigest(hashToken(token)); found {
+		if _, found := passport.memberLinkByDigest(secrethash.Sum(token)); found {
 			t.Fatalf("old link %q survived", token)
 		}
 	}

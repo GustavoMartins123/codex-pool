@@ -17,6 +17,7 @@ import (
 	"codex-pool-proxy/internal/account"
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/tokenrefresh"
 )
 
 // CodexProvider handles OpenAI Codex accounts.
@@ -168,7 +169,7 @@ func (p *CodexProvider) RefreshToken(ctx context.Context, acc *Account, transpor
 		return err
 	}
 	refreshURL := p.refreshBase.ResolveReference(&url.URL{Path: "/oauth/token"})
-	req, err := newTokenRefreshRequest(ctx, refreshURL.String(), "application/json", "codex-pool-proxy", bytes.NewReader(bodyJSON))
+	req, err := tokenrefresh.NewRequest(ctx, refreshURL.String(), "application/json", "codex-pool-proxy", bytes.NewReader(bodyJSON))
 	if err != nil {
 		return err
 	}
@@ -180,10 +181,10 @@ func (p *CodexProvider) RefreshToken(ctx context.Context, acc *Account, transpor
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return tokenRefreshFailure(resp, "refresh unauthorized")
+		return tokenrefresh.Failure(resp, "refresh unauthorized")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return tokenRefreshFailure(resp, "refresh failed")
+		return tokenrefresh.Failure(resp, "refresh failed")
 	}
 
 	var payload struct {

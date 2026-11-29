@@ -12,6 +12,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/secrethash"
 )
 
 const appTokenIssuer = "codex-pool"
@@ -92,7 +93,7 @@ func (p *PassportStore) createAppToken(verified *Principal, secret string) (*app
 		if !expires.After(now) {
 			return errors.New("account is expiring")
 		}
-		digest := hashToken(download)
+		digest := secrethash.Sum(download)
 		client = ClientCredential{ID: id, PrincipalID: principal.ID, Label: "codex-pool app", Purpose: appClientPurpose,
 			Status: "active", ExpiresAt: &expires, DownloadDigest: hex.EncodeToString(digest[:]),
 			DownloadCiphertext: sealed, CreatedAt: now}

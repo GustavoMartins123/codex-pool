@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/logredact"
 )
 
 // accountVerifyResult is the on-demand access check answer. Every probe is a
@@ -45,7 +47,7 @@ func safeAntigravityAppealURL(raw string) string {
 }
 
 func accountVerifyDetail(text string) string {
-	text = safeText([]byte(text))
+	text = logredact.SafeText([]byte(text))
 	if len(text) > 512 {
 		text = text[:512]
 	}

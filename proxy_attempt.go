@@ -19,6 +19,7 @@ import (
 	"codex-pool-proxy/internal/dateline"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/wire"
 	"github.com/google/uuid"
 )
@@ -426,7 +427,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		// Log the error response body for debugging
 		if h.cfg.debug.Load() {
 			decompressed := httpwire.BodyForInspection(nil, errBody)
-			log.Printf("[%s] got %d from upstream, body: %s", reqID, resp.StatusCode, safeText(decompressed))
+			log.Printf("[%s] got %d from upstream, body: %s", reqID, resp.StatusCode, logredact.SafeText(decompressed))
 		}
 		acc.mu.Lock()
 		hasRefresh := acc.RefreshToken != ""
@@ -465,7 +466,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 					retryErrBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 					_ = resp.Body.Close()
 					decompressed := httpwire.BodyForInspection(nil, retryErrBody)
-					log.Printf("[%s] after refresh retry got %d, body: %s", reqID, resp.StatusCode, safeText(decompressed))
+					log.Printf("[%s] after refresh retry got %d, body: %s", reqID, resp.StatusCode, logredact.SafeText(decompressed))
 					// Recreate body for downstream processing
 					resp.Body = io.NopCloser(bytes.NewReader(retryErrBody))
 				}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/runnerproto"
+	"codex-pool-proxy/internal/secrethash"
 	"go.etcd.io/bbolt"
 )
 
@@ -33,7 +34,7 @@ type connectedRunner struct {
 }
 
 func tokenDigest(token string) string {
-	digest := hashToken(token)
+	digest := secrethash.Sum(token)
 	return hex.EncodeToString(digest[:])
 }
 

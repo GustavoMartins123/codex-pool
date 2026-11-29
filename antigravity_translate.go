@@ -23,6 +23,7 @@ import (
 
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/jsonvalue"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/wire"
@@ -597,7 +598,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 				continue
 			}
 			lastRateLimitBody = append(lastRateLimitBody[:0], errBody...)
-			lastError = fmt.Errorf("Antigravity %s returned %d (%s): %s", canonical, resp.StatusCode, providerErr.Class, safeText(errBody))
+			lastError = fmt.Errorf("Antigravity %s returned %d (%s): %s", canonical, resp.StatusCode, providerErr.Class, logredact.SafeText(errBody))
 			continue
 		}
 		if resp.StatusCode == http.StatusForbidden {
@@ -606,7 +607,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			h.antigravityClearNativeReplayOnError(replayScope, resp.StatusCode, errBody)
 			logAntigravityUpstreamError(reqID, r.URL.Path, prepared.Format, canonical, resp.StatusCode, errBody, errclass.ClassifyAntigravity(resp.StatusCode, errBody))
 			recordAntigravityForbidden(h.pool.antigravity, account, errBody)
-			lastError = fmt.Errorf("Antigravity account %s was rejected: %s", account.ID, safeText(errBody))
+			lastError = fmt.Errorf("Antigravity account %s was rejected: %s", account.ID, logredact.SafeText(errBody))
 			continue
 		}
 		if resp.StatusCode >= 500 {
@@ -800,7 +801,7 @@ func antigravityErrorSummary(body []byte) string {
 		if len(text) > 256 {
 			text = text[:256]
 		}
-		return safeText([]byte(text))
+		return logredact.SafeText([]byte(text))
 	}
 	errObj := jsonvalue.Map(obj["error"])
 	if errObj == nil {
@@ -819,7 +820,7 @@ func antigravityErrorSummary(body []byte) string {
 	if len(summary) > 512 {
 		summary = summary[:512]
 	}
-	return safeText([]byte(summary))
+	return logredact.SafeText([]byte(summary))
 }
 
 func logAntigravityUpstreamError(reqID, path string, format wire.RequestFormat, model string, status int, body []byte, providerErr errclass.ProviderError) {
