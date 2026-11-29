@@ -160,7 +160,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 		if err != nil {
 			if upstreamResp != nil {
 				if upstreamTokenRevoked(upstreamResp) {
-					h.disableAccountPermanently(opts.InitialAccount, opts.ReqID, "upstream token revoked")
+					h.pool.disableAccountPermanently(opts.InitialAccount, opts.ReqID, "upstream token revoked")
 				}
 				// Withhold the upstream 401: a websocket upgrade rejected for
 				// account reasons must not read as a pool credential failure.

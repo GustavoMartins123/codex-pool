@@ -799,7 +799,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		inspected := httpwire.BodyForInspection(nil, errBody)
 		if errclass.IsClaudeOrganizationDisabled(inspected) {
-			h.disableAccountPermanently(a, "", logredact.SafeText(inspected))
+			h.pool.disableAccountPermanently(a, "", logredact.SafeText(inspected))
 			return fmt.Errorf("claude organization disabled")
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
@@ -1075,10 +1075,10 @@ func setCodexUsageSlotHeaders(hdr http.Header, slot string, window *codexUsageWi
 // This shows the client the overall pool capacity rather than a single account's usage.
 // Supports Codex (X-Codex-*), Claude (anthropic-ratelimit-unified-*), and
 // Kimi/OpenAI-style (x-ratelimit-*) headers.
-func (h *proxyHandler) replaceUsageHeaders(hdr http.Header) {
+func (p *poolState) replaceUsageHeaders(hdr http.Header) {
 	// Use time-weighted usage for more accurate pool utilization reporting.
 	// This discounts accounts that are about to reset (their high usage doesn't matter).
-	snap := h.pool.timeWeightedUsage()
+	snap := p.timeWeightedUsage()
 	if snap.RetrievedAt.IsZero() {
 		return // No usage data available
 	}
@@ -1087,7 +1087,7 @@ func (h *proxyHandler) replaceUsageHeaders(hdr http.Header) {
 	// semantic five-hour/weekly windows. Re-encode the available windows in duration
 	// order so a weekly-only limit is emitted as upstream primary, matching OpenAI.
 	if hasCodexUsageHeaders(hdr) {
-		codexSnap := h.pool.timeWeightedUsageByType(AccountTypeCodex)
+		codexSnap := p.timeWeightedUsageByType(AccountTypeCodex)
 		if !codexSnap.RetrievedAt.IsZero() {
 			slots := codexUsageSlotsFromSnapshot(codexSnap)
 			if slots.Primary != nil {
@@ -1113,7 +1113,7 @@ func (h *proxyHandler) replaceUsageHeaders(hdr http.Header) {
 		hdr.Get("anthropic-ratelimit-unified-status") != "" ||
 		hdr.Get("anthropic-ratelimit-unified-5h-status") != "" ||
 		hdr.Get("anthropic-ratelimit-unified-7d-status") != "" {
-		claudeSnap := h.pool.timeWeightedUsageByType(AccountTypeClaude)
+		claudeSnap := p.timeWeightedUsageByType(AccountTypeClaude)
 		if claudeSnap.RetrievedAt.IsZero() {
 			claudeSnap = snap // Fall back to overall time-weighted average
 		}
@@ -1175,9 +1175,9 @@ func (h *proxyHandler) replaceUsageHeaders(hdr http.Header) {
 		}
 	}
 	if hasKimiRateLimit {
-		kimiSnap := h.pool.timeWeightedUsageByType(AccountTypeKimi)
+		kimiSnap := p.timeWeightedUsageByType(AccountTypeKimi)
 		if kimiSnap.RetrievedAt.IsZero() {
-			kimiSnap = h.pool.timeWeightedUsage()
+			kimiSnap = p.timeWeightedUsage()
 		}
 
 		reqUsed := ratelimit.ClampPercent(kimiSnap.PrimaryUsedPercent)

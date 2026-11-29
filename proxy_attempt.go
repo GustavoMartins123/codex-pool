@@ -418,7 +418,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 	// If we got a 401/403, try to refresh and retry on the *same* account once.
 	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && !h.cfg.disableRefresh {
 		if provider.WireFormat() == WireResponses && upstreamTokenRevoked(resp) {
-			h.disableAccountPermanently(acc, reqID, "upstream token revoked")
+			h.pool.disableAccountPermanently(acc, reqID, "upstream token revoked")
 			refreshFailed = true
 		}
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))

@@ -294,7 +294,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	httpwire.CopyHeader(w.Header(), resp.Header)
 	httpwire.RemoveHopByHopHeaders(w.Header())
 	h.logRateLimitResponseHeaders(reqID, providerType, resp.Header)
-	h.replaceUsageHeaders(w.Header())
+	h.pool.replaceUsageHeaders(w.Header())
 	if isSSE && passthroughTranslateDir != wire.TranslateNone {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Del("Content-Length")

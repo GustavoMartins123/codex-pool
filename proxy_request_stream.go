@@ -272,7 +272,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	// rejection of its own pool token.
 	if resp.StatusCode == http.StatusUnauthorized {
 		if provider.WireFormat() == WireResponses && upstreamTokenRevoked(resp) {
-			h.disableAccountPermanently(acc, reqID, "upstream token revoked")
+			h.pool.disableAccountPermanently(acc, reqID, "upstream token revoked")
 		}
 		markedDead, _ := applyProxyAuthFailure(acc, refreshFailed, h.registry)
 		if markedDead {
@@ -347,7 +347,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	// Write response to client.
 	httpwire.CopyHeader(w.Header(), resp.Header)
 	httpwire.RemoveHopByHopHeaders(w.Header())
-	h.replaceUsageHeaders(w.Header())
+	h.pool.replaceUsageHeaders(w.Header())
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		// Single-account path commits here; every exit below writes to the
 		// client, so the blob (if any) is confirmedly downstream-held.
@@ -671,7 +671,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 	httpwire.CopyHeader(w.Header(), resp.Header)
 	httpwire.RemoveHopByHopHeaders(w.Header())
 	h.logRateLimitResponseHeaders(reqID, providerType, resp.Header)
-	h.replaceUsageHeaders(w.Header())
+	h.pool.replaceUsageHeaders(w.Header())
 	if isSSE {
 		labelEventStream(w.Header())
 	}
