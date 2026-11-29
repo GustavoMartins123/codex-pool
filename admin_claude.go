@@ -384,7 +384,7 @@ func (h *proxyHandler) startClaudeOAuth(w http.ResponseWriter, r *http.Request, 
 	session.ReloginAccountID = reloginAccountID
 
 	// Store session
-	h.claudeOAuth.put(session.PKCE.Verifier, session)
+	h.logins.claude.put(session.PKCE.Verifier, session)
 
 	// Clean up old sessions
 	go h.cleanupOldSessions()
@@ -434,7 +434,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Look up session
-	session, ok := h.claudeOAuth.claim(verifier, providerContributionActor(r))
+	session, ok := h.logins.claude.claim(verifier, providerContributionActor(r))
 
 	if !ok || time.Since(session.CreatedAt) > oauthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired session")
@@ -501,7 +501,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	session.AccountID = accountID
 
 	// Remove session
-	h.claudeOAuth.remove(verifier)
+	h.logins.claude.remove(verifier)
 
 	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
@@ -604,5 +604,5 @@ func (h *proxyHandler) handleClaudeRefresh(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *proxyHandler) cleanupOldSessions() {
-	h.claudeOAuth.sweep(time.Now())
+	h.logins.claude.sweep(time.Now())
 }

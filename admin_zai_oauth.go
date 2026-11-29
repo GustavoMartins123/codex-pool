@@ -213,7 +213,7 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 		return
 	}
 	actor := providerContributionActor(r)
-	if !h.zaiLogin.start(sessionID, actor, &zaiLoginSession{
+	if !h.logins.zai.start(sessionID, actor, &zaiLoginSession{
 		actor: actor, pollToken: pollToken, flowID: data.FlowID,
 		expiresAt: time.Unix(data.ExpiresAt, 0), status: "pending",
 	}) {
@@ -231,7 +231,7 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id is required")
 		return
 	}
-	session, step, status, flowID, pollToken := h.zaiLogin.beginPoll(input.SessionID, providerContributionActor(r))
+	session, step, status, flowID, pollToken := h.logins.zai.beginPoll(input.SessionID, providerContributionActor(r))
 	switch step {
 	case zaiPollNotFound:
 		httpwire.RespondJSONError(w, http.StatusNotFound, "OAuth session not found")
@@ -245,7 +245,7 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 	}
 
 	result, err := h.pollZAILogin(r, flowID, pollToken)
-	httpwire.RespondJSON(w, h.zaiLogin.finishPoll(session, result, err))
+	httpwire.RespondJSON(w, h.logins.zai.finishPoll(session, result, err))
 }
 
 func zaiLoginStatus(session *zaiLoginSession) map[string]any {

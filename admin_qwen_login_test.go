@@ -85,7 +85,7 @@ func startQwenBrowserTest(t *testing.T, h *proxyHandler, session, csrf, accountI
 	if err != nil || authorize.Scheme+"://"+authorize.Host != qwenCloudSignInOrigin || authorize.Path != "/oauth2/v1/auth" || authorize.Query().Get("redirect_uri") != qwenOAuthRedirectURI || authorize.Query().Has("notice") || authorize.Query().Get("client_id") != qwenCloudOAuthClient || authorize.Query().Get("code_challenge_method") != "S256" {
 		t.Fatal("login did not use the remote-compatible Alibaba Cloud OAuth flow")
 	}
-	verifier := h.qwenLogin.byID[result.SessionID].verifier
+	verifier := h.logins.qwen.byID[result.SessionID].verifier
 	challenge := sha256.Sum256([]byte(verifier))
 	if authorize.Query().Get("code_challenge") != base64.RawURLEncoding.EncodeToString(challenge[:]) {
 		t.Fatal("OAuth challenge does not match the server-owned verifier")
@@ -146,7 +146,7 @@ func TestQwenBrowserLoginPersistsPrivateAccountAndAutomaticCredits(t *testing.T)
 	if view.Code != 200 || strings.Contains(view.Body.String(), "cloud_oauth") || strings.Contains(view.Body.String(), "synthetic-oauth") {
 		t.Fatal("credit management leaked OAuth credentials")
 	}
-	if h.qwenLogin.byID[id].oauth != nil || h.qwenLogin.byID[id].verifier != "" || completeQwenBrowserTest(h, session, csrf, id).Code != 409 {
+	if h.logins.qwen.byID[id].oauth != nil || h.logins.qwen.byID[id].verifier != "" || completeQwenBrowserTest(h, session, csrf, id).Code != 409 {
 		t.Fatal("completed authorization retained temporary credentials or accepted replay")
 	}
 }
@@ -160,15 +160,15 @@ func TestQwenBrowserOAuthCallbackChecksStateAddressExpiryAndReplay(t *testing.T)
 		strings.Replace(callback, "127.0.0.1:12345", "attacker.example", 1), strings.Replace(callback, "http:", "https:", 1),
 		strings.Replace(callback, "/cli/callback", "/another-path", 1), strings.Replace(callback, "test-authorization-code", "", 1),
 	} {
-		if rr := authorizeQwenBrowserTest(h, session, csrf, id, invalid); rr.Code != 400 || h.qwenLogin.byID[id].status != "pending" {
+		if rr := authorizeQwenBrowserTest(h, session, csrf, id, invalid); rr.Code != 400 || h.logins.qwen.byID[id].status != "pending" {
 			t.Fatalf("invalid callback consumed authorization: %d", rr.Code)
 		}
 	}
 	if authorizeQwenBrowserTest(h, session, csrf, id, callback).Code != 200 || authorizeQwenBrowserTest(h, session, csrf, id, callback).Code != 409 {
 		t.Fatal("authorization did not enforce one-time use")
 	}
-	h.qwenLogin.byID[id].expiresAt = time.Now().Add(-time.Second)
-	if completeQwenBrowserTest(h, session, csrf, id).Code != 410 || h.qwenLogin.byID[id].oauth != nil {
+	h.logins.qwen.byID[id].expiresAt = time.Now().Add(-time.Second)
+	if completeQwenBrowserTest(h, session, csrf, id).Code != 410 || h.logins.qwen.byID[id].oauth != nil {
 		t.Fatal("expired authorization retained its credentials")
 	}
 }
@@ -221,7 +221,7 @@ func TestQwenBrowserLoginFailsClosedWhenCloudRejectsSession(t *testing.T) {
 	id, callback := startQwenBrowserTest(t, h, session, csrf, "")
 	authorizeQwenBrowserTest(h, session, csrf, id, callback)
 	rr := completeQwenBrowserTest(h, session, csrf, id)
-	if !strings.Contains(rr.Body.String(), `"status":"error"`) || strings.Contains(rr.Body.String(), "synthetic-private") || calls != 1 || len(h.pool.allAccounts()) != 0 || h.qwenLogin.byID[id].oauth != nil {
+	if !strings.Contains(rr.Body.String(), `"status":"error"`) || strings.Contains(rr.Body.String(), "synthetic-private") || calls != 1 || len(h.pool.allAccounts()) != 0 || h.logins.qwen.byID[id].oauth != nil {
 		t.Fatal("rejected Cloud authorization was reused, leaked or produced an account")
 	}
 }

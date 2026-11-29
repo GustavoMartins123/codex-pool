@@ -58,16 +58,16 @@ func TestClaudeExchangeIdentifiesAccount(t *testing.T) {
 				return &http.Response{StatusCode: tc.profileStatus, Status: http.StatusText(tc.profileStatus), Body: io.NopCloser(strings.NewReader(tc.profileBody))}, nil
 			})}
 			attachContributionFixture(t, h, "alice")
-			h.claudeOAuth.Lock()
-			if h.claudeOAuth.sessions == nil {
-				h.claudeOAuth.sessions = make(map[string]*ClaudeOAuthSession)
+			h.logins.claude.Lock()
+			if h.logins.claude.sessions == nil {
+				h.logins.claude.sessions = make(map[string]*ClaudeOAuthSession)
 			}
-			h.claudeOAuth.sessions["synthetic-verifier"] = &ClaudeOAuthSession{ActorID: "alice", State: "session-state", CreatedAt: time.Now()}
-			h.claudeOAuth.Unlock()
+			h.logins.claude.sessions["synthetic-verifier"] = &ClaudeOAuthSession{ActorID: "alice", State: "session-state", CreatedAt: time.Now()}
+			h.logins.claude.Unlock()
 			t.Cleanup(func() {
-				h.claudeOAuth.Lock()
-				delete(h.claudeOAuth.sessions, "synthetic-verifier")
-				h.claudeOAuth.Unlock()
+				h.logins.claude.Lock()
+				delete(h.logins.claude.sessions, "synthetic-verifier")
+				h.logins.claude.Unlock()
 			})
 			r := httptest.NewRequest(http.MethodPost, "/api/pool/accounts/claude/exchange", strings.NewReader(`{"code":"synthetic-code#session-state","verifier":"synthetic-verifier"}`))
 			r.Header.Set("Content-Type", "application/json")
@@ -135,9 +135,9 @@ func startClaudeReloginTest(t *testing.T, h *proxyHandler, account *Account, act
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		h.claudeOAuth.Lock()
-		delete(h.claudeOAuth.sessions, result["verifier"])
-		h.claudeOAuth.Unlock()
+		h.logins.claude.Lock()
+		delete(h.logins.claude.sessions, result["verifier"])
+		h.logins.claude.Unlock()
 	})
 	return result
 }
@@ -153,9 +153,9 @@ func TestClaudeReloginReplacesCredentialsInPlace(t *testing.T) {
 	if login["account_id"] != account.ID || authorizeURL.Query().Get("state") != login["state"] || authorizeURL.Query().Get("code_challenge") == "" {
 		t.Fatal("relogin did not return a bound PKCE session")
 	}
-	h.claudeOAuth.RLock()
-	session := h.claudeOAuth.sessions[login["verifier"]]
-	h.claudeOAuth.RUnlock()
+	h.logins.claude.RLock()
+	session := h.logins.claude.sessions[login["verifier"]]
+	h.logins.claude.RUnlock()
 	if session.ActorID != "alice" || session.ReloginAccountID != account.ID {
 		t.Fatalf("session binding: %+v", session)
 	}
@@ -286,9 +286,9 @@ func TestClaudeReloginExchangeRejectsInvalidSessionsAndCredentials(t *testing.T)
 			case "missing access token":
 				token.AccessToken, wantExchanges = "", 1
 			case "expired session":
-				h.claudeOAuth.Lock()
-				h.claudeOAuth.sessions[login["verifier"]].CreatedAt = time.Now().Add(-11 * time.Minute)
-				h.claudeOAuth.Unlock()
+				h.logins.claude.Lock()
+				h.logins.claude.sessions[login["verifier"]].CreatedAt = time.Now().Add(-11 * time.Minute)
+				h.logins.claude.Unlock()
 			case "another actor":
 				actor = addAuthorityPrincipal(t, h.passport, "bob", PrincipalOperator)
 				want = http.StatusForbidden

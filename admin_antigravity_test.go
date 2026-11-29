@@ -82,12 +82,12 @@ func TestAntigravityAddBuildsRealGoogleAuthorizationURL(t *testing.T) {
 	if query.Get("access_type") != "offline" || query.Get("prompt") != "consent" || query.Get("code_challenge_method") != "S256" {
 		t.Fatalf("missing OAuth parameters: %v", query)
 	}
-	h.antigravityOAuth.mu.Lock()
-	if session := h.antigravityOAuth.byID[result.SessionID]; session != nil {
-		delete(h.antigravityOAuth.byState, session.State)
+	h.logins.antigravity.mu.Lock()
+	if session := h.logins.antigravity.byID[result.SessionID]; session != nil {
+		delete(h.logins.antigravity.byState, session.State)
 	}
-	delete(h.antigravityOAuth.byID, result.SessionID)
-	h.antigravityOAuth.mu.Unlock()
+	delete(h.logins.antigravity.byID, result.SessionID)
+	h.logins.antigravity.mu.Unlock()
 }
 
 func TestAntigravityReloginBindsOAuthSessionToAccount(t *testing.T) {
@@ -120,16 +120,16 @@ func TestAntigravityReloginBindsOAuthSessionToAccount(t *testing.T) {
 	if !result.LoginHint {
 		t.Fatal("expected login_hint to be reported")
 	}
-	handler.antigravityOAuth.mu.Lock()
-	session := handler.antigravityOAuth.byID[result.SessionID]
-	handler.antigravityOAuth.mu.Unlock()
+	handler.logins.antigravity.mu.Lock()
+	session := handler.logins.antigravity.byID[result.SessionID]
+	handler.logins.antigravity.mu.Unlock()
 	if session == nil || session.ReloginAccountID != account.ID || session.ActorID != "" {
 		t.Fatalf("OAuth session was not bound to account: %+v", session)
 	}
-	handler.antigravityOAuth.mu.Lock()
-	delete(handler.antigravityOAuth.byID, session.ID)
-	delete(handler.antigravityOAuth.byState, session.State)
-	handler.antigravityOAuth.mu.Unlock()
+	handler.logins.antigravity.mu.Lock()
+	delete(handler.logins.antigravity.byID, session.ID)
+	delete(handler.logins.antigravity.byState, session.State)
+	handler.logins.antigravity.mu.Unlock()
 }
 
 func TestReplaceAntigravityAccountCredentialsClearsVerification(t *testing.T) {
@@ -203,8 +203,8 @@ func TestAntigravityManualExchangeRequiresMatchingState(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &proxyHandler{}
-	h.antigravityOAuth.byID = map[string]*antigravityOAuthSession{session.ID: session}
-	h.antigravityOAuth.byState = map[string]*antigravityOAuthSession{session.State: session}
+	h.logins.antigravity.byID = map[string]*antigravityOAuthSession{session.ID: session}
+	h.logins.antigravity.byState = map[string]*antigravityOAuthSession{session.State: session}
 	body, _ := json.Marshal(map[string]string{"session_id": session.ID, "code": "code", "state": "wrong"})
 	recorder := httptest.NewRecorder()
 	h.handleAntigravityExchange(recorder, httptest.NewRequest(http.MethodPost, "/api/pool/accounts/antigravity/exchange", strings.NewReader(string(body))))

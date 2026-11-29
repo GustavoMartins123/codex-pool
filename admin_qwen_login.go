@@ -37,6 +37,131 @@ type qwenLoginSessions struct {
 	byID map[string]*qwenLoginSession
 }
 
+// qwenLoginError refuses a login step with the status the client receives.
+type qwenLoginError struct {
+	status  int
+	message string
+}
+
+func (e *qwenLoginError) Error() string { return e.message }
+
+func respondQwenLoginError(w http.ResponseWriter, err error) {
+	var refusal *qwenLoginError
+	if errors.As(err, &refusal) {
+		httpwire.RespondJSONError(w, refusal.status, refusal.message)
+		return
+	}
+	httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
+}
+
+// start registers a login for session.actor and drops that actor's earlier
+// logins along with expired ones. A login the actor is still finalizing
+// blocks the new one.
+func (s *qwenLoginSessions) start(id string, session *qwenLoginSession, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byID == nil {
+		s.byID = make(map[string]*qwenLoginSession)
+	}
+	for previousID, previous := range s.byID {
+		if previous.status == "exchanging" {
+			if previous.actor == session.actor {
+				return &qwenLoginError{http.StatusConflict, "Qwen login is still being finalized"}
+			}
+			continue
+		}
+		if previous.actor == session.actor || !now.Before(previous.expiresAt) {
+			previous.clearCredentials()
+			delete(s.byID, previousID)
+		}
+	}
+	if len(s.byID) >= 128 {
+		return &qwenLoginError{http.StatusTooManyRequests, "too many pending Qwen logins"}
+	}
+	s.byID[id] = session
+	return nil
+}
+
+// lockedLookup returns actor's login when it is in the wanted status. An
+// expired login is marked failed and loses its credentials. The caller holds
+// s.mu.
+func (s *qwenLoginSessions) lockedLookup(id, actor, want, conflict string, now time.Time) (*qwenLoginSession, error) {
+	session := s.byID[id]
+	if session == nil || session.actor != actor {
+		return nil, &qwenLoginError{http.StatusForbidden, "Qwen login session is unavailable for this principal"}
+	}
+	if session.status != want {
+		return nil, &qwenLoginError{http.StatusConflict, conflict}
+	}
+	if !now.Before(session.expiresAt) {
+		session.status, session.err = "error", "Qwen login expired; sign in again"
+		session.clearCredentials()
+		return nil, &qwenLoginError{http.StatusGone, session.err}
+	}
+	return session, nil
+}
+
+// beginAuthorize checks the Alibaba Cloud callback against actor's pending
+// login and moves it to the token exchange. The verifier is handed out once.
+func (s *qwenLoginSessions) beginAuthorize(id, actor, callbackURL string, now time.Time) (session *qwenLoginSession, code, verifier string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, err = s.lockedLookup(id, actor, "pending", "Qwen authorization has already been consumed", now)
+	if err != nil {
+		return nil, "", "", err
+	}
+	code, err = parseQwenOAuthCallback(callbackURL, session.state)
+	if err != nil {
+		return nil, "", "", &qwenLoginError{http.StatusBadRequest, err.Error()}
+	}
+	session.status = "exchanging"
+	verifier, session.verifier = session.verifier, ""
+	return session, code, verifier, nil
+}
+
+// authorized records the token exchange. It returns the view to answer with,
+// or nil when the login links an existing account and can finish now.
+func (s *qwenLoginSessions) authorized(session *qwenLoginSession, tokens qwenOAuthTokens, err error) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		session.status, session.err = "error", err.Error()
+		session.clearCredentials()
+		return qwenLoginView(session)
+	}
+	session.oauth = &QwenCloudOAuth{tokens: tokens}
+	if session.accountID == "" {
+		session.status = "awaiting_key"
+		return qwenLoginView(session)
+	}
+	return nil
+}
+
+// beginComplete moves actor's authorized login to the final exchange.
+func (s *qwenLoginSessions) beginComplete(id, actor string, now time.Time) (*qwenLoginSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, err := s.lockedLookup(id, actor, "awaiting_key", "finish Alibaba Cloud authorization before adding the Token Plan key", now)
+	if err != nil {
+		return nil, err
+	}
+	session.status = "exchanging"
+	return session, nil
+}
+
+// finish records the outcome of a login and drops its credentials.
+func (s *qwenLoginSessions) finish(session *qwenLoginSession, accountID string, err error) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session.clearCredentials()
+	if err != nil {
+		session.status, session.err = "error", err.Error()
+	} else {
+		session.status, session.accountID = "complete", accountID
+	}
+	return qwenLoginView(session)
+}
+
 func qwenLoginRandom(size int) (string, error) {
 	value := make([]byte, size)
 	if _, err := rand.Read(value); err != nil {
@@ -94,31 +219,12 @@ func (h *proxyHandler) handleQwenLoginInit(w http.ResponseWriter, r *http.Reques
 		httpwire.RespondJSONError(w, http.StatusInternalServerError, "could not create Qwen authorization verifier")
 		return
 	}
-	sessions := &h.qwenLogin
-	sessions.mu.Lock()
-	defer sessions.mu.Unlock()
-	if sessions.byID == nil {
-		sessions.byID = make(map[string]*qwenLoginSession)
-	}
 	now := time.Now()
-	for previousID, session := range sessions.byID {
-		if session.status == "exchanging" {
-			if session.actor == actor {
-				httpwire.RespondJSONError(w, http.StatusConflict, "Qwen login is still being finalized")
-				return
-			}
-			continue
-		}
-		if session.actor == actor || !now.Before(session.expiresAt) {
-			session.clearCredentials()
-			delete(sessions.byID, previousID)
-		}
-	}
-	if len(sessions.byID) >= 128 {
-		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many pending Qwen logins")
+	session := &qwenLoginSession{actor: actor, state: state, verifier: verifier, accountID: input.AccountID, status: "pending", expiresAt: now.Add(qwenLoginTTL)}
+	if err := h.logins.qwen.start(id, session, now); err != nil {
+		respondQwenLoginError(w, err)
 		return
 	}
-	sessions.byID[id] = &qwenLoginSession{actor: actor, state: state, verifier: verifier, accountID: input.AccountID, status: "pending", expiresAt: now.Add(qwenLoginTTL)}
 	challenge := sha256.Sum256([]byte(verifier))
 	authorize := qwenCloudSignInOrigin + "/oauth2/v1/auth?" + url.Values{
 		"response_type": {"code"}, "client_id": {qwenCloudOAuthClient}, "redirect_uri": {qwenOAuthRedirectURI},
@@ -156,59 +262,20 @@ func (h *proxyHandler) handleQwenLoginAuthorize(w http.ResponseWriter, r *http.R
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id and callback_url are required")
 		return
 	}
-	sessions := &h.qwenLogin
-	sessions.mu.Lock()
-	session := sessions.byID[input.SessionID]
-	if session == nil || session.actor != providerContributionActor(r) {
-		sessions.mu.Unlock()
-		httpwire.RespondJSONError(w, http.StatusForbidden, "Qwen login session is unavailable for this principal")
-		return
-	}
-	if session.status != "pending" {
-		sessions.mu.Unlock()
-		httpwire.RespondJSONError(w, http.StatusConflict, "Qwen authorization has already been consumed")
-		return
-	}
-	if !time.Now().Before(session.expiresAt) {
-		session.status, session.err = "error", "Qwen login expired; sign in again"
-		session.clearCredentials()
-		sessions.mu.Unlock()
-		httpwire.RespondJSONError(w, http.StatusGone, session.err)
-		return
-	}
-	code, err := parseQwenOAuthCallback(input.CallbackURL, session.state)
+	session, code, verifier, err := h.logins.qwen.beginAuthorize(input.SessionID, providerContributionActor(r), input.CallbackURL, time.Now())
 	if err != nil {
-		sessions.mu.Unlock()
-		httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
+		respondQwenLoginError(w, err)
 		return
 	}
-	session.status = "exchanging"
-	verifier := session.verifier
-	session.verifier = ""
-	sessions.mu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	tokens, err := h.fetchQwenOAuthTokens(ctx, url.Values{
 		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {qwenOAuthRedirectURI}, "code_verifier": {verifier},
 	}, time.Now())
-	sessions.mu.Lock()
-	if err != nil {
-		session.status, session.err = "error", err.Error()
-		session.clearCredentials()
-		view := qwenLoginView(session)
-		sessions.mu.Unlock()
+	if view := h.logins.qwen.authorized(session, tokens, err); view != nil {
 		httpwire.RespondJSON(w, view)
 		return
 	}
-	session.oauth = &QwenCloudOAuth{tokens: tokens}
-	if session.accountID == "" {
-		session.status = "awaiting_key"
-		view := qwenLoginView(session)
-		sessions.mu.Unlock()
-		httpwire.RespondJSON(w, view)
-		return
-	}
-	sessions.mu.Unlock()
 	h.finishQwenLogin(w, r, session, "")
 }
 
@@ -226,28 +293,11 @@ func (h *proxyHandler) handleQwenLoginComplete(w http.ResponseWriter, r *http.Re
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id and the existing Token Plan api_key are required")
 		return
 	}
-	sessions := &h.qwenLogin
-	sessions.mu.Lock()
-	session := sessions.byID[input.SessionID]
-	if session == nil || session.actor != providerContributionActor(r) {
-		sessions.mu.Unlock()
-		httpwire.RespondJSONError(w, http.StatusForbidden, "Qwen login session is unavailable for this principal")
+	session, err := h.logins.qwen.beginComplete(input.SessionID, providerContributionActor(r), time.Now())
+	if err != nil {
+		respondQwenLoginError(w, err)
 		return
 	}
-	if session.status != "awaiting_key" {
-		sessions.mu.Unlock()
-		httpwire.RespondJSONError(w, http.StatusConflict, "finish Alibaba Cloud authorization before adding the Token Plan key")
-		return
-	}
-	if !time.Now().Before(session.expiresAt) {
-		session.status, session.err = "error", "Qwen login expired; sign in again"
-		session.clearCredentials()
-		sessions.mu.Unlock()
-		httpwire.RespondJSONError(w, http.StatusGone, session.err)
-		return
-	}
-	session.status = "exchanging"
-	sessions.mu.Unlock()
 	h.finishQwenLogin(w, r, session, strings.TrimSpace(input.APIKey))
 }
 
@@ -277,15 +327,7 @@ func (h *proxyHandler) finishQwenLogin(w http.ResponseWriter, r *http.Request, s
 	} else if err == nil {
 		err = h.linkQwenCloudSession(providerContributionActor(r), accountID, plan, credits)
 	}
-	h.qwenLogin.mu.Lock()
-	defer h.qwenLogin.mu.Unlock()
-	session.clearCredentials()
-	if err != nil {
-		session.status, session.err = "error", err.Error()
-	} else {
-		session.status, session.accountID = "complete", accountID
-	}
-	httpwire.RespondJSON(w, qwenLoginView(session))
+	httpwire.RespondJSON(w, h.logins.qwen.finish(session, accountID, err))
 }
 
 func (h *proxyHandler) linkQwenCloudSession(actor, id string, plan *QwenTokenPlanConfig, credits *QwenCreditSnapshot) error {
