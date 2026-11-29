@@ -165,7 +165,7 @@ func TestDuckCostMigrationPreservesHistoryAndCutover(t *testing.T) {
 	// Membership in the new history follows its durable delivery order.
 	recordTestCost(t, store, old, 0.75)
 	drainTestCosts(t, duck)
-	assertCost := func(reader costAnalyticsRepository) {
+	assertCost := func(reader *DuckAnalytics) {
 		t.Helper()
 		costs, err := reader.getCostByAccount(30)
 		if err != nil || costs["account"] != 4.75 || costs["duck-only"] != 0.5 {

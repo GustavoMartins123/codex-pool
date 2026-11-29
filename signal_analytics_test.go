@@ -12,7 +12,7 @@ import (
 func TestSignalAnalyticsEmptyStoresReturnArrays(t *testing.T) {
 	usage := testUsageStore(t)
 	analytics := testDuckCosts(t, usage)
-	h := &proxyHandler{pool: newPoolState(nil, false), store: usage, analyticsStore: analytics}
+	h := &proxyHandler{pool: newPoolState(nil, false), store: usage, duckAnalytics: analytics}
 	recorder := httptest.NewRecorder()
 	h.handleSignalAnalytics(recorder, httptest.NewRequest("GET", "/api/pool/signal", nil))
 	if recorder.Code != http.StatusOK {
@@ -63,7 +63,7 @@ func TestSignalEconomicsPreservesMembershipBillingAndLiveCosts(t *testing.T) {
 	current := &Account{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}
 	live := &Account{ID: "live", Type: AccountTypeClaude, PlanType: "pro"}
 	unmeasured := &Account{ID: "unmeasured", Type: AccountTypeCodex, PlanType: "plus"}
-	h := &proxyHandler{pool: newPoolState([]*Account{current, live, unmeasured}, false), analyticsStore: store}
+	h := &proxyHandler{pool: newPoolState([]*Account{current, live, unmeasured}, false), duckAnalytics: store}
 	points, err := h.buildSignalEconomics(now)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestSignalEconomicsUsesOneUTCDayAndExactLiveMeasurementTime(t *testing.T) {
 	if !snapshot.firstSeen["a'\""].Equal(first) || len(snapshot.dailyCosts) != 1 || snapshot.dailyCosts[0].Date != "2026-08-02" || snapshot.dailyCosts[0].CostUSD != 2 {
 		t.Fatalf("UTC snapshot=%+v", snapshot)
 	}
-	h := &proxyHandler{pool: newPoolState([]*Account{{ID: "a'\"", Type: AccountTypeCodex, PlanType: "pro"}}, false), analyticsStore: store}
+	h := &proxyHandler{pool: newPoolState([]*Account{{ID: "a'\"", Type: AccountTypeCodex, PlanType: "pro"}}, false), duckAnalytics: store}
 	points, err := h.buildSignalEconomics(now)
 	if err != nil || len(points) != 1 || points[0].Date != "2026-08-02" || points[0].CumulativeAPIValue != 2 {
 		t.Fatalf("UTC timeline=%+v, err=%v", points, err)
@@ -131,7 +131,7 @@ func TestSignalEconomicsRejectsQueryErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := &proxyHandler{pool: newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false), analyticsStore: store}
+			h := &proxyHandler{pool: newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false), duckAnalytics: store}
 			points, err := h.buildSignalEconomics(time.Now())
 			if err == nil || points != nil {
 				t.Fatalf("partial economics accepted: points=%+v, err=%v", points, err)
@@ -197,9 +197,9 @@ func TestSignalAnalyticsLinksWeeklyOriginDrainAndCurrentAccountEconomics(t *test
 	drainTestCosts(t, analytics)
 
 	h := &proxyHandler{
-		pool:           newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false),
-		store:          usage,
-		analyticsStore: analytics,
+		pool:          newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false),
+		store:         usage,
+		duckAnalytics: analytics,
 	}
 	recorder := httptest.NewRecorder()
 	h.handleSignalAnalytics(recorder, httptest.NewRequest("GET", "/api/pool/signal?weeks=2", nil))

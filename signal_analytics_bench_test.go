@@ -34,9 +34,9 @@ func BenchmarkSignalAnalytics(b *testing.B) {
 				name string
 				run  func() error
 			}{
-				{"economics_query", func() error { _, err := h.analyticsStore.getSignalEconomics(accountIDs, now); return err }},
-				{"account_totals", func() error { _, err := h.analyticsStore.getAllTimeAccountCostStats(); return err }},
-				{"model_daily", func() error { _, err := h.analyticsStore.getModelDailyUsage(42); return err }},
+				{"economics_query", func() error { _, err := h.duckAnalytics.getSignalEconomics(accountIDs, now); return err }},
+				{"account_totals", func() error { _, err := h.duckAnalytics.getAllTimeAccountCostStats(); return err }},
+				{"model_daily", func() error { _, err := h.duckAnalytics.getModelDailyUsage(42); return err }},
 				{"origin_weekly", func() error { _, err := h.store.getOriginWeeklyUsage(6); return err }},
 				{"hourly", func() error { _, err := h.store.getGlobalHourlyUsage(24 * 14); return err }},
 				{"economics", func() error { _, err := h.buildSignalEconomics(now); return err }},
@@ -139,5 +139,5 @@ func newSignalBenchmark(b *testing.B, accountCount int) (*proxyHandler, time.Tim
 	if err := analytics.drain(accountCount*6 + 24*14); err != nil {
 		b.Fatal(err)
 	}
-	return &proxyHandler{pool: newPoolState(accounts, false), store: usage, analyticsStore: analytics}, now
+	return &proxyHandler{pool: newPoolState(accounts, false), store: usage, duckAnalytics: analytics}, now
 }

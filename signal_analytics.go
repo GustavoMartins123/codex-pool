@@ -75,14 +75,14 @@ func (h *proxyHandler) handleSignalAnalytics(w http.ResponseWriter, r *http.Requ
 		response.QuotaGeneratedAt = quota.updatedAt
 	}
 
-	if h.analyticsStore != nil {
+	if h.duckAnalytics != nil {
 		economics, err := h.buildSignalEconomics(response.GeneratedAt)
 		if err != nil {
 			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build subscription economics")
 			return
 		}
 		response.Economics = append(response.Economics, economics...)
-		modelDaily, err := h.analyticsStore.getModelDailyUsage(42)
+		modelDaily, err := h.duckAnalytics.getModelDailyUsage(42)
 		if err != nil {
 			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build model demand mix")
 			return
@@ -109,7 +109,7 @@ func (h *proxyHandler) buildSignalEconomics(now time.Time) ([]SignalEconomicsPoi
 		accountIDs = append(accountIDs, account.ID)
 		account.mu.Unlock()
 	}
-	snapshot, err := h.analyticsStore.getSignalEconomics(accountIDs, now)
+	snapshot, err := h.duckAnalytics.getSignalEconomics(accountIDs, now)
 	if err != nil {
 		return nil, err
 	}

@@ -412,7 +412,6 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		passport:             passport,
 		registry:             registry,
 		store:                store,
-		analyticsStore:       duckAnalytics,
 		duckAnalytics:        duckAnalytics,
 		pricing:              prices,
 		aliases:              modelalias.New(cfg.modelAliases),
