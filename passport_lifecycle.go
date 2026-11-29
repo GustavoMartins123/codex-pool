@@ -12,6 +12,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"codex-pool-proxy/internal/effortcap"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/secrethash"
 )
 
@@ -506,7 +507,7 @@ func (p *PassportStore) rotateGuestLink(actor *Principal, principalID string) (s
 func (h *proxyHandler) requireOperator(w http.ResponseWriter, r *http.Request) (*Principal, *passportSession, bool) {
 	pr, session := h.passport.authenticate(r)
 	if pr == nil || pr.Kind != PrincipalOperator {
-		respondJSONError(w, http.StatusForbidden, "operator access required")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "operator access required")
 		return nil, nil, false
 	}
 	return pr, session, true
@@ -516,11 +517,11 @@ func (h *proxyHandler) handlePassportClientItem(w http.ResponseWriter, r *http.R
 	noStore(w)
 	principal, session := h.passport.authenticate(r)
 	if principal == nil {
-		respondJSONError(w, http.StatusUnauthorized, "unauthorized")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/me/clients/"), "/")
@@ -533,11 +534,11 @@ func (h *proxyHandler) handlePassportClientItem(w http.ResponseWriter, r *http.R
 	case r.Method == http.MethodPost && action == "rotate":
 		client, err := h.passport.rotateClient(principal.ID, principal.ID, clientID)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		_ = h.passport.revokeClientConfigNonces(client.ID)
-		respondJSON(w, map[string]any{"id": client.ID, "label": client.Label, "expires_at": client.ExpiresAt})
+		httpwire.RespondJSON(w, map[string]any{"id": client.ID, "label": client.Label, "expires_at": client.ExpiresAt})
 	case r.Method == http.MethodPost && action == "setup-link":
 		h.passport.mu.RLock()
 		stored := h.passport.clients[clientID]
@@ -548,21 +549,21 @@ func (h *proxyHandler) handlePassportClientItem(w http.ResponseWriter, r *http.R
 		}
 		h.passport.mu.RUnlock()
 		if client == nil || client.PrincipalID != principal.ID || client.Status != "active" {
-			respondJSONError(w, http.StatusNotFound, "client credential not found")
+			httpwire.RespondJSONError(w, http.StatusNotFound, "client credential not found")
 			return
 		}
 		urls, expires, err := h.mintSetupURLs(r, client)
 		if err != nil {
-			respondJSONError(w, 500, "setup link unavailable")
+			httpwire.RespondJSONError(w, 500, "setup link unavailable")
 			return
 		}
-		respondJSON(w, map[string]any{"id": client.ID, "setup_urls": urls, "nonce_expires_at": expires})
+		httpwire.RespondJSON(w, map[string]any{"id": client.ID, "setup_urls": urls, "nonce_expires_at": expires})
 	case r.Method == http.MethodDelete && action == "":
 		if err := h.passport.revokeClient(principal.ID, principal.ID, clientID); err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		respondJSON(w, map[string]any{"success": true})
+		httpwire.RespondJSON(w, map[string]any{"success": true})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -575,7 +576,7 @@ func (h *proxyHandler) handlePassItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/passes/"), "/")
@@ -592,35 +593,35 @@ func (h *proxyHandler) handlePassItem(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt   *time.Time `json:"expires_at"`
 		}
 		if json.NewDecoder(r.Body).Decode(&input) != nil {
-			respondJSONError(w, http.StatusBadRequest, "invalid json")
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json")
 			return
 		}
 		principal, err := h.passport.updateGuestPass(actor, principalID, input.Note, input.DisplayName, input.ExpiresAt)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		respondJSON(w, publicPrincipal(principal))
+		httpwire.RespondJSON(w, publicPrincipal(principal))
 	case r.Method == http.MethodDelete && action == "":
 		if _, err := h.passport.setGuestPassStatus(actor, principalID, false); err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		respondJSON(w, map[string]any{"success": true})
+		httpwire.RespondJSON(w, map[string]any{"success": true})
 	case r.Method == http.MethodPost && action == "restore":
 		principal, err := h.passport.setGuestPassStatus(actor, principalID, true)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		respondJSON(w, publicPrincipal(principal))
+		httpwire.RespondJSON(w, publicPrincipal(principal))
 	case r.Method == http.MethodPost && action == "rotate":
 		token, err := h.passport.rotateGuestLink(actor, principalID)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		respondJSON(w, map[string]any{"link": "/join#" + token})
+		httpwire.RespondJSON(w, map[string]any{"link": "/join#" + token})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -637,7 +638,7 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	principalID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/principals/"), "/")
@@ -651,13 +652,13 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 		MaxReasoningEffort *string          `json:"max_reasoning_effort"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&input) != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid json")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 	// Structural mutations are one per request: applying status and kind in
 	// sequence would allow states the individual transitions prohibit.
 	if input.Status != nil && input.Kind != nil {
-		respondJSONError(w, http.StatusBadRequest, "change status and kind in separate requests")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "change status and kind in separate requests")
 		return
 	}
 	// Accept a username or email in place of the principal ID.
@@ -668,14 +669,14 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 	}
 	principal := h.passport.principal(principalID)
 	if principal == nil {
-		respondJSONError(w, http.StatusNotFound, "principal not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "principal not found")
 		return
 	}
 	if input.Status != nil {
 		var err error
 		principal, err = h.passport.setPrincipalStatus(actor.ID, principalID, *input.Status)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
@@ -683,7 +684,7 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 		var err error
 		principal, err = h.passport.setPrincipalKind(actor.ID, principalID, *input.Kind)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
@@ -691,7 +692,7 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 		var err error
 		principal, err = h.passport.setPrincipalReasoningEffort(actor.ID, principalID, *input.MaxReasoningEffort)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if h.effortCap != nil {
@@ -701,5 +702,5 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	respondJSON(w, publicPrincipal(principal))
+	httpwire.RespondJSON(w, publicPrincipal(principal))
 }

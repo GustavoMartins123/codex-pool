@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
 )
 
@@ -111,7 +112,7 @@ func (h *proxyHandler) handleCodexList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"accounts": result,
 		"count":    len(result),
 	})
@@ -184,11 +185,11 @@ func (h *proxyHandler) handleCodexAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	oauthURL, verifier, state := h.startCodexOAuthSession(providerContributionActor(r), "")
 	if oauthURL == "" {
-		respondJSONError(w, http.StatusInternalServerError, "failed to generate OAuth session")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to generate OAuth session")
 		return
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"oauth_url": oauthURL,
 		"verifier":  verifier,
 		"state":     state,
@@ -203,12 +204,12 @@ func (h *proxyHandler) handleCodexRelogin(w http.ResponseWriter, r *http.Request
 		AccountID string `json:"account_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
 	accountID := strings.TrimSpace(req.AccountID)
 	if accountID == "" {
-		respondJSONError(w, http.StatusBadRequest, "account_id is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "account_id is required")
 		return
 	}
 
@@ -227,28 +228,28 @@ func (h *proxyHandler) handleCodexRelogin(w http.ResponseWriter, r *http.Request
 			}
 		}
 		log.Printf("codex relogin: account %q not found; codex accounts: %v", accountID, codexIDs)
-		respondJSONError(w, http.StatusNotFound, "codex account not found: "+accountID)
+		httpwire.RespondJSONError(w, http.StatusNotFound, "codex account not found: "+accountID)
 		return
 	}
 	if h.pool.accountAuthority != nil {
 		if err := h.pool.accountAuthority.authorizeAccount(providerContributionActor(r), target, "manage"); err != nil {
-			respondJSONError(w, 403, "account management denied")
+			httpwire.RespondJSONError(w, 403, "account management denied")
 			return
 		}
 	}
 	if target.Type != AccountTypeCodex {
-		respondJSONError(w, http.StatusBadRequest, "account "+accountID+" is a "+string(target.Type)+" account, not codex")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "account "+accountID+" is a "+string(target.Type)+" account, not codex")
 		return
 	}
 
 	oauthURL, verifier, state := h.startCodexOAuthSession(providerContributionActor(r), accountID)
 	if oauthURL == "" {
-		respondJSONError(w, http.StatusInternalServerError, "failed to generate OAuth session")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to generate OAuth session")
 		return
 	}
 
 	log.Printf("codex relogin started for account %s (file %s)", accountID, target.File)
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"oauth_url":  oauthURL,
 		"verifier":   verifier,
 		"state":      state,
@@ -265,7 +266,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 
 	if r.Header.Get("Content-Type") == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			respondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
 	} else {
@@ -277,7 +278,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	verifier := strings.TrimSpace(req.Verifier)
 
 	if code == "" || verifier == "" {
-		respondJSONError(w, http.StatusBadRequest, "code and verifier are required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "code and verifier are required")
 		return
 	}
 
@@ -290,11 +291,11 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	h.codexOAuth.Unlock()
 
 	if !ok || time.Since(session.CreatedAt) > 10*time.Minute {
-		respondJSONError(w, http.StatusBadRequest, "invalid or expired session")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired session")
 		return
 	}
 	if session.ActorID != providerContributionActor(r) {
-		respondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
 		return
 	}
 
@@ -302,14 +303,14 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	tokens, err := codexExchangeCode(code, verifier)
 	if err != nil {
 		log.Printf("Codex token exchange failed: %v", err)
-		respondJSONError(w, http.StatusInternalServerError, "token exchange failed: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "token exchange failed: "+err.Error())
 		return
 	}
 
 	// Relogin flow: replace the bound account's credentials in place.
 	if session.ReloginAccountID != "" {
 		if err := h.replaceCodexAccountCredentials(session.ReloginAccountID, tokens); err != nil {
-			respondJSONError(w, http.StatusForbidden, "relogin failed: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusForbidden, "relogin failed: "+err.Error())
 			return
 		}
 		h.codexOAuth.Lock()
@@ -317,7 +318,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 		h.codexOAuth.Unlock()
 		h.reloadAccounts()
 		h.auditProviderContribution(r, "codex-relogin", session.ReloginAccountID)
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"success":    true,
 			"account_id": session.ReloginAccountID,
 			"replaced":   true,
@@ -336,7 +337,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	delete(h.codexOAuth.sessions, verifier)
 	h.codexOAuth.Unlock()
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
 		"account_id": accountID,
 	})

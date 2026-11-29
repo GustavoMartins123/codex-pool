@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func (h *proxyHandler) serveGrokAdmin(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +42,7 @@ func (h *proxyHandler) handleGrokImport(w http.ResponseWriter, r *http.Request) 
 
 	if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			respondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
 	} else {
@@ -56,7 +58,7 @@ func (h *proxyHandler) handleGrokImport(w http.ResponseWriter, r *http.Request) 
 		access := strings.TrimSpace(req.AccessToken)
 		refresh := strings.TrimSpace(req.RefreshToken)
 		if access == "" && refresh == "" {
-			respondJSONError(w, http.StatusBadRequest, "auth_json or access_token/refresh_token is required")
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "auth_json or access_token/refresh_token is required")
 			return
 		}
 		body := map[string]any{
@@ -75,20 +77,20 @@ func (h *proxyHandler) handleGrokImport(w http.ResponseWriter, r *http.Request) 
 		var err error
 		data, err = json.MarshalIndent(body, "", "  ")
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "failed to marshal account json: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to marshal account json: "+err.Error())
 			return
 		}
 	}
 
 	var root map[string]any
 	if err := json.Unmarshal(data, &root); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid Grok auth JSON: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid Grok auth JSON: "+err.Error())
 		return
 	}
 	root["added_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "failed to marshal account json: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to marshal account json: "+err.Error())
 		return
 	}
 
@@ -98,21 +100,21 @@ func (h *proxyHandler) handleGrokImport(w http.ResponseWriter, r *http.Request) 
 	provider := NewGrokProvider(h.cfg.grokBase)
 	acc, err := provider.LoadAccount(filepath.Base(filePath), filePath, data)
 	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid Grok account: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid Grok account: "+err.Error())
 		return
 	}
 	if acc == nil || strings.TrimSpace(acc.AccessToken) == "" && strings.TrimSpace(acc.RefreshToken) == "" {
-		respondJSONError(w, http.StatusBadRequest, "Grok auth JSON did not contain tokens")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "Grok auth JSON did not contain tokens")
 		return
 	}
 
 	if acc.grok.TokenEndpoint != grokDefaultTokenURL {
-		respondJSONError(w, 400, "unsupported Grok token endpoint")
+		httpwire.RespondJSONError(w, 400, "unsupported Grok token endpoint")
 		return
 	}
 	identity := strings.TrimSpace(acc.RefreshToken)
 	if identity == "" {
-		respondJSONError(w, 400, "Grok refresh token is required")
+		httpwire.RespondJSONError(w, 400, "Grok refresh token is required")
 		return
 	}
 	accountID, err = h.saveContribution(r, AccountTypeGrok, identity, root)
@@ -121,7 +123,7 @@ func (h *proxyHandler) handleGrokImport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
 		"account_id": accountID,
 	})

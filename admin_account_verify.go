@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
 )
 
@@ -262,26 +263,26 @@ func (h *proxyHandler) handleAccountVerify(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
 	}
 	if !accountVerifySupported(target.Type) {
-		respondJSONError(w, http.StatusBadRequest, fmt.Sprintf("access verification is not available for %s accounts", target.Type))
+		httpwire.RespondJSONError(w, http.StatusBadRequest, fmt.Sprintf("access verification is not available for %s accounts", target.Type))
 		return
 	}
 	if h.registry.ForType(target.Type) == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s provider is not configured", target.Type))
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s provider is not configured", target.Type))
 		return
 	}
 	if isPlaceholderAccount(target) {
-		respondJSONError(w, http.StatusBadRequest, "account has no credentials: sign in before verifying it")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "account has no credentials: sign in before verifying it")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	result := h.verifyAccountAccess(ctx, target)
 	h.recordAdminAudit(r, "account.verify", result.AccountID, result.Status)
-	respondJSON(w, result)
+	httpwire.RespondJSON(w, result)
 }
 
 func (h *proxyHandler) handleAccountVerifyBatch(w http.ResponseWriter, r *http.Request) {
@@ -300,5 +301,5 @@ func (h *proxyHandler) handleAccountVerifyBatch(w http.ResponseWriter, r *http.R
 		h.recordAdminAudit(r, "account.verify", result.AccountID, result.Status)
 		results = append(results, result)
 	}
-	respondJSON(w, map[string]any{"accounts": results})
+	httpwire.RespondJSON(w, map[string]any{"accounts": results})
 }

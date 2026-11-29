@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func (h *proxyHandler) serveAIStudioAdmin(w http.ResponseWriter, r *http.Request) {
@@ -33,17 +35,17 @@ func (h *proxyHandler) handleAIStudioAdd(w http.ResponseWriter, r *http.Request)
 		APIKey string `json:"api_key"`
 	}
 	if err := decodeGovernanceJSON(w, r, &input); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid AI Studio account request")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid AI Studio account request")
 		return
 	}
 	key := strings.TrimSpace(input.APIKey)
 	if key == "" {
-		respondJSONError(w, http.StatusBadRequest, "api_key is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "api_key is required")
 		return
 	}
 	provider := h.registry.ForType(AccountTypeAIStudio)
 	if provider == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "AI Studio provider is unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "AI Studio provider is unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -53,9 +55,9 @@ func (h *proxyHandler) handleAIStudioAdd(w http.ResponseWriter, r *http.Request)
 		var upstream *providerModelHTTPError
 		// The Gemini API answers an unknown key with 400 API_KEY_INVALID.
 		if errors.As(err, &upstream) && (upstream.StatusCode == http.StatusBadRequest || upstream.StatusCode == http.StatusUnauthorized || upstream.StatusCode == http.StatusForbidden) {
-			respondJSONError(w, http.StatusBadRequest, "invalid AI Studio API key or Gemini API access denied")
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid AI Studio API key or Gemini API access denied")
 		} else {
-			respondJSONError(w, http.StatusBadGateway, "AI Studio model discovery failed; the key was not added")
+			httpwire.RespondJSONError(w, http.StatusBadGateway, "AI Studio model discovery failed; the key was not added")
 		}
 		return
 	}
@@ -67,5 +69,5 @@ func (h *proxyHandler) handleAIStudioAdd(w http.ResponseWriter, r *http.Request)
 		respondPolicyError(w, err)
 		return
 	}
-	respondJSON(w, map[string]any{"success": true, "account_id": id})
+	httpwire.RespondJSON(w, map[string]any{"success": true, "account_id": id})
 }

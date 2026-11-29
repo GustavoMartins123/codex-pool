@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/runnerproto"
 	"github.com/coder/websocket"
 	"go.etcd.io/bbolt"
@@ -19,7 +20,7 @@ func (h *proxyHandler) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -33,7 +34,7 @@ func (h *proxyHandler) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.webSocketRegistry().isDraining() {
-		respondJSONError(w, 503, "server draining")
+		httpwire.RespondJSONError(w, 503, "server draining")
 		return
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})

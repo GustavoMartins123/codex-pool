@@ -215,15 +215,15 @@ func (t *experimentTracker) Metrics() ([]ExperimentMetrics, error) {
 
 func (h *proxyHandler) serveExperimentMetrics(w http.ResponseWriter) {
 	if h == nil || h.experiments == nil {
-		respondJSON(w, map[string]any{"metrics": []ExperimentMetrics{}})
+		httpwire.RespondJSON(w, map[string]any{"metrics": []ExperimentMetrics{}})
 		return
 	}
 	metrics, err := h.experiments.Metrics()
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "experiment metrics unavailable")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "experiment metrics unavailable")
 		return
 	}
-	respondJSON(w, map[string]any{"metrics": metrics})
+	httpwire.RespondJSON(w, map[string]any{"metrics": metrics})
 }
 
 type shadowResponseWriter struct {

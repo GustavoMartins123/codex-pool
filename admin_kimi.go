@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 // serveKimiAdmin routes Kimi admin requests (auth already checked by router)
@@ -44,7 +46,7 @@ func (h *proxyHandler) handleKimiAdd(w http.ResponseWriter, r *http.Request) {
 
 	if r.Header.Get("Content-Type") == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			respondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
 	} else {
@@ -53,7 +55,7 @@ func (h *proxyHandler) handleKimiAdd(w http.ResponseWriter, r *http.Request) {
 
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
-		respondJSONError(w, http.StatusBadRequest, "api_key is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "api_key is required")
 		return
 	}
 
@@ -66,18 +68,18 @@ func (h *proxyHandler) handleKimiAdd(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := h.transport.RoundTrip(validReq)
 	if err != nil {
-		respondJSONError(w, http.StatusBadGateway, "failed to validate key: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadGateway, "failed to validate key: "+err.Error())
 		return
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		respondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)")
 		return
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respondJSONError(w, http.StatusBadGateway, fmt.Sprintf("key validation returned status %d", resp.StatusCode))
+		httpwire.RespondJSONError(w, http.StatusBadGateway, fmt.Sprintf("key validation returned status %d", resp.StatusCode))
 		return
 	}
 
@@ -113,7 +115,7 @@ func (h *proxyHandler) handleAPIKeyList(w http.ResponseWriter, r *http.Request, 
 		result = append(result, info)
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"accounts": result,
 		"count":    len(result),
 	})
@@ -132,7 +134,7 @@ func (h *proxyHandler) handleAPIKeyRemove(w http.ResponseWriter, r *http.Request
 	}
 
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
 	}
 
@@ -144,13 +146,13 @@ func (h *proxyHandler) handleAPIKeyRemove(w http.ResponseWriter, r *http.Request
 
 	if err := saveAccount(h.pool.antigravity, target); err != nil {
 		log.Printf("warning: failed to save dead %s account %s: %v", acctType, accountID, err)
-		respondJSONError(w, http.StatusInternalServerError, "failed to persist: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to persist: "+err.Error())
 		return
 	}
 
 	log.Printf("removed %s account %s (marked dead)", acctType, accountID)
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
 		"account_id": accountID,
 	})
@@ -164,7 +166,7 @@ func (h *proxyHandler) saveAPIKeyAccountFile(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
 		"account_id": accountID,
 	})

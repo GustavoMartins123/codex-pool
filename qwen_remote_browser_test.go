@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func TestQwenRemoteBrowserLogin(t *testing.T) {
@@ -27,9 +29,9 @@ func TestQwenRemoteBrowserLogin(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/me/clients", "/api/me/passkeys":
-			respondJSON(w, []any{})
+			httpwire.RespondJSON(w, []any{})
 		case "/api/me/usage":
-			respondJSON(w, map[string]any{"hourly": []any{}})
+			httpwire.RespondJSON(w, map[string]any{"hourly": []any{}})
 		default:
 			h.ServeHTTP(w, r)
 		}

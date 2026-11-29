@@ -12,12 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/poolid"
 )
 
 func (h *proxyHandler) serveHealth(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"status": "ok",
 		"uptime": formatDuration(time.Since(h.startTime)),
 	})
@@ -25,7 +26,7 @@ func (h *proxyHandler) serveHealth(w http.ResponseWriter) {
 
 func (h *proxyHandler) serveLivez(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"status": "ok",
 	})
 }
@@ -34,13 +35,13 @@ func (h *proxyHandler) serveReadyz(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	if h.pool == nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"status": "not_ready",
 			"error":  "pool not initialized",
 		})
 		return
 	}
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"status": "ready",
 	})
 }
@@ -48,7 +49,7 @@ func (h *proxyHandler) serveReadyz(w http.ResponseWriter) {
 func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if h.passport == nil || h.pool == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
 		return
 	}
 	type row struct {
@@ -182,7 +183,7 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	respondJSON(w, out)
+	httpwire.RespondJSON(w, out)
 }
 
 func (h *proxyHandler) reloadAccounts() error {
@@ -311,7 +312,7 @@ func (h *proxyHandler) setAccountDisabled(w http.ResponseWriter, accountID strin
 	}
 	h.pool.mu.RUnlock()
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
 	}
 
@@ -323,7 +324,7 @@ func (h *proxyHandler) setAccountDisabled(w http.ResponseWriter, accountID strin
 		target.mu.Lock()
 		target.Disabled = previous
 		target.mu.Unlock()
-		respondJSONError(w, http.StatusInternalServerError, "failed to persist account state")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to persist account state")
 		return
 	}
 
@@ -332,7 +333,7 @@ func (h *proxyHandler) setAccountDisabled(w http.ResponseWriter, accountID strin
 		action = "disabled"
 	}
 	log.Printf("%s account %s", action, accountID)
-	respondJSON(w, map[string]any{"status": "ok", "account": accountID, "disabled": disabled})
+	httpwire.RespondJSON(w, map[string]any{"status": "ok", "account": accountID, "disabled": disabled})
 }
 
 // resurrectAccount marks a dead account as alive and resets its penalty.
@@ -353,12 +354,12 @@ func (h *proxyHandler) resurrectAccount(w http.ResponseWriter, accountID string)
 			a.mu.Unlock()
 			log.Printf("resurrected account %s (was_dead=%v, was_rate_limited=%v)", accountID, wasDead, wasRateLimited)
 			w.WriteHeader(http.StatusOK)
-			respondJSON(w, map[string]any{"status": "ok", "account": accountID, "was_dead": wasDead})
+			httpwire.RespondJSON(w, map[string]any{"status": "ok", "account": accountID, "was_dead": wasDead})
 			return
 		}
 	}
 
-	respondJSONError(w, http.StatusNotFound, "account not found")
+	httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 }
 
 // clearAllRateLimits clears rate limits on all accounts.
@@ -379,7 +380,7 @@ func (h *proxyHandler) clearAllRateLimits(w http.ResponseWriter, r *http.Request
 
 	log.Printf("cleared rate limits on %d accounts", cleared)
 	h.recordAdminAudit(r, "pool.rate_limits_cleared", "", fmt.Sprintf("cleared %d accounts", cleared))
-	respondJSON(w, map[string]any{"status": "ok", "cleared": cleared})
+	httpwire.RespondJSON(w, map[string]any{"status": "ok", "cleared": cleared})
 }
 
 // purgeAnonymousUsers removes all usage data for users that are not registered pool users.
@@ -400,13 +401,13 @@ func (h *proxyHandler) purgeAnonymousUsers(w http.ResponseWriter, r *http.Reques
 	deleted, err := h.store.purgeNonPoolUsers(allowed)
 	if err != nil {
 		log.Printf("purge anonymous users failed: %v", err)
-		respondJSONError(w, http.StatusInternalServerError, "purge failed: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "purge failed: "+err.Error())
 		return
 	}
 
 	log.Printf("purged %d anonymous usage entries (kept %d pool users)", deleted, len(allowed))
 	h.recordAdminAudit(r, "pool.anonymous_usage_purged", "", fmt.Sprintf("deleted %d entries, kept %d users", deleted, len(allowed)))
-	respondJSON(w, map[string]any{"status": "ok", "deleted": deleted, "kept_users": len(allowed)})
+	httpwire.RespondJSON(w, map[string]any{"status": "ok", "deleted": deleted, "kept_users": len(allowed)})
 }
 
 // forceRefreshAccount forces a token refresh for a specific account, bypassing rate limits.
@@ -422,7 +423,7 @@ func (h *proxyHandler) forceRefreshAccount(w http.ResponseWriter, accountID stri
 	h.pool.mu.RUnlock()
 
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
 	}
 
@@ -434,7 +435,7 @@ func (h *proxyHandler) forceRefreshAccount(w http.ResponseWriter, accountID stri
 	target.mu.Unlock()
 
 	if !hasRefreshToken {
-		respondJSONError(w, http.StatusBadRequest, "account has no refresh token")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "account has no refresh token")
 		return
 	}
 
@@ -451,12 +452,12 @@ func (h *proxyHandler) forceRefreshAccount(w http.ResponseWriter, accountID stri
 				markAccountNeedsLogin(h.pool.antigravity, target, err.Error())
 			}
 		}
-		respondJSONError(w, http.StatusInternalServerError, "refresh failed: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "refresh failed: "+err.Error())
 		return
 	}
 
 	log.Printf("force refresh %s succeeded", accountID)
-	respondJSON(w, map[string]any{"status": "ok", "account": accountID})
+	httpwire.RespondJSON(w, map[string]any{"status": "ok", "account": accountID})
 }
 
 // serveTokenCapacity returns token tracking and capacity analysis data.
@@ -544,7 +545,7 @@ func (h *proxyHandler) serveTokenCapacity(w http.ResponseWriter) {
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
-	respondJSON(w, resp)
+	httpwire.RespondJSON(w, resp)
 }
 
 func (h *proxyHandler) serveFakeOAuthToken(w http.ResponseWriter, r *http.Request) {
@@ -552,7 +553,7 @@ func (h *proxyHandler) serveFakeOAuthToken(w http.ResponseWriter, r *http.Reques
 	if r.Method == http.MethodPost && h.passport != nil {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 		if err != nil {
-			respondJSONError(w, http.StatusRequestEntityTooLarge, "token request too large")
+			httpwire.RespondJSONError(w, http.StatusRequestEntityTooLarge, "token request too large")
 			return
 		}
 		var req struct {
@@ -580,12 +581,12 @@ func (h *proxyHandler) serveFakeOAuthToken(w http.ResponseWriter, r *http.Reques
 func (h *proxyHandler) handlePoolUserRefresh(w http.ResponseWriter, refreshToken string) {
 	secret := h.passportConfig.jwtSecret
 	if secret == "" {
-		respondJSONError(w, http.StatusServiceUnavailable, "JWT secret not configured")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "JWT secret not configured")
 		return
 	}
 	identity, issuedAt, signed, ok := parsePoolRefreshToken(secret, refreshToken)
 	if !ok {
-		respondJSONError(w, http.StatusBadRequest, "invalid refresh token")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid refresh token")
 		return
 	}
 
@@ -609,13 +610,13 @@ func (h *proxyHandler) handlePoolUserRefresh(w http.ResponseWriter, refreshToken
 		}
 	}
 	if user == nil {
-		respondJSONError(w, http.StatusForbidden, "refresh token revoked, expired, or unknown")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "refresh token revoked, expired, or unknown")
 		return
 	}
 
 	auth, err := generateCodexAuth(secret, user)
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -660,7 +661,7 @@ func isClaudeUsageRequest(r *http.Request) bool {
 // CLI compatibility responses contain only stable protocol fields. Pool
 // capacity and account usage are available through operator telemetry.
 func (h *proxyHandler) serveClientCodexUsage(w http.ResponseWriter) {
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"plan_type":                "pool",
 		"rate_limit_reset_credits": map[string]any{"available_count": 0},
 		"rate_limit": map[string]any{
@@ -671,14 +672,14 @@ func (h *proxyHandler) serveClientCodexUsage(w http.ResponseWriter) {
 }
 
 func (h *proxyHandler) serveClientClaudeProfile(w http.ResponseWriter) {
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"email": "pool@codex-pool.local", "email_verified": true,
 		"name": "Codex Pool", "subscription_type": "max", "plan_type": "max", "is_pooled": true,
 	})
 }
 
 func (h *proxyHandler) serveClientClaudeUsage(w http.ResponseWriter) {
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"five_hour":   map[string]any{"utilization": 0, "resets_at": nil},
 		"seven_day":   map[string]any{"utilization": 0, "resets_at": nil},
 		"extra_usage": map[string]any{"is_enabled": false},
@@ -706,7 +707,7 @@ func (h *proxyHandler) handleClaudeProfile(w http.ResponseWriter, r *http.Reques
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	respondJSON(w, resp)
+	httpwire.RespondJSON(w, resp)
 }
 
 // handleClaudeUsage returns blended usage from all Claude accounts
@@ -752,7 +753,7 @@ func (h *proxyHandler) handleClaudeUsage(w http.ResponseWriter, r *http.Request)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	respondJSON(w, resp)
+	httpwire.RespondJSON(w, resp)
 }
 
 func codexUsageWindowResponse(window *codexUsageWindow, now time.Time) any {
@@ -820,5 +821,5 @@ func (h *proxyHandler) handleAggregatedUsage(w http.ResponseWriter, reqID string
 		log.Printf("[%s] aggregate usage served locally", reqID)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	respondJSON(w, resp)
+	httpwire.RespondJSON(w, resp)
 }

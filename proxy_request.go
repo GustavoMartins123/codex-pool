@@ -469,7 +469,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	var autoDecisionInfo *AutoDecision
 	if isPoolAutoModel(requestedModel) {
 		if h.poolAuto == nil {
-			respondJSONError(w, http.StatusServiceUnavailable, "pool/auto is not configured")
+			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "pool/auto is not configured")
 			return
 		}
 		profile := parsePoolAutoProfile(requestedModel)
@@ -625,7 +625,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	if accountType == AccountTypeQwen && codexrequest.IsResponsesPath(r.URL.Path) {
 		qwenResponses, err = prepareQwenResponsesRequest(r.URL.Path, bodyBytes, requestedModel)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		bodyBytes = qwenResponses.Body

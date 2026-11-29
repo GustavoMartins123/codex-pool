@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const (
@@ -52,7 +54,7 @@ func (p *PassportStore) admitContributionAttempt(actor string, now time.Time) er
 
 func (h *proxyHandler) checkContributionAttempt(w http.ResponseWriter, r *http.Request) bool {
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return false
 	}
 	if err := h.passport.admitContributionAttempt(providerContributionActor(r), time.Now()); err != nil {

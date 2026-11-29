@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/httpapi"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/ids"
 	"codex-pool-proxy/internal/requestlog"
 	"go.etcd.io/bbolt"
@@ -151,7 +152,7 @@ func (h *proxyHandler) handlePolicyRoute(w http.ResponseWriter, r *http.Request)
 
 func (h *proxyHandler) handleGrantRoute(w http.ResponseWriter, r *http.Request) {
 	if h.passport == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
 		return
 	}
 	h.handleGrantRevoke(w, r, strings.TrimPrefix(r.URL.Path, "/api/account-grants/"))
@@ -201,15 +202,15 @@ func responseOnly(handler func(http.ResponseWriter)) http.HandlerFunc {
 }
 
 func (h *proxyHandler) servePoolPerformance(w http.ResponseWriter) {
-	respondJSON(w, h.metrics.performanceSummary(h.pool))
+	httpwire.RespondJSON(w, h.metrics.performanceSummary(h.pool))
 }
 
 func (h *proxyHandler) servePoolCircuitBreakers(w http.ResponseWriter) {
 	if h.pool == nil || h.pool.circuitBreakers == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "circuit breakers are not initialized")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "circuit breakers are not initialized")
 		return
 	}
-	respondJSON(w, h.pool.circuitBreakers.Snapshot())
+	httpwire.RespondJSON(w, h.pool.circuitBreakers.Snapshot())
 }
 
 func (h *proxyRoutes) handlePoolUserRoute(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +249,7 @@ func (h *proxyHandler) handlePoolCatalog(w http.ResponseWriter, r *http.Request)
 			return loadErr
 		})
 		if loadErr != nil {
-			respondJSONError(w, http.StatusServiceUnavailable, "model verifications unavailable")
+			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "model verifications unavailable")
 			return
 		}
 	}

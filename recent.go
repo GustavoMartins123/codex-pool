@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type recentError struct {
@@ -45,5 +47,5 @@ func (r *recentErrors) snapshot() []recentError {
 }
 
 func (h *proxyHandler) serveRecentErrors(w http.ResponseWriter) {
-	respondJSON(w, map[string]any{"errors": h.recent.snapshot()})
+	httpwire.RespondJSON(w, map[string]any{"errors": h.recent.snapshot()})
 }

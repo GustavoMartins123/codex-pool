@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 )
@@ -68,7 +69,7 @@ func (h *proxyHandler) handleAppRunnerCatalog(w http.ResponseWriter, r *http.Req
 	noStore(w)
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -88,12 +89,12 @@ func (h *proxyHandler) handleAppRunnerCatalog(w http.ResponseWriter, r *http.Req
 			w.WriteHeader(304)
 			return
 		}
-		respondJSON(w, snapshot)
+		httpwire.RespondJSON(w, snapshot)
 		return
 	}
 	principal, client := h.authenticateAppRequest(r)
 	if principal == nil {
-		respondJSONError(w, 401, "app authentication required")
+		httpwire.RespondJSONError(w, 401, "app authentication required")
 		return
 	}
 	owner := principal.ID + "|" + client.ID
@@ -103,7 +104,7 @@ func (h *proxyHandler) handleAppRunnerCatalog(w http.ResponseWriter, r *http.Req
 	}
 	if b.catalogSubscribers[owner] >= 8 {
 		b.mu.Unlock()
-		respondJSONError(w, 429, "too many catalog subscriptions")
+		httpwire.RespondJSONError(w, 429, "too many catalog subscriptions")
 		return
 	}
 	b.catalogSubscribers[owner]++
@@ -117,7 +118,7 @@ func (h *proxyHandler) handleAppRunnerCatalog(w http.ResponseWriter, r *http.Req
 		b.mu.Unlock()
 	}()
 	if _, ok := w.(http.Flusher); !ok {
-		respondJSONError(w, 503, "streaming unavailable")
+		httpwire.RespondJSONError(w, 503, "streaming unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

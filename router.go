@@ -42,13 +42,13 @@ func isCodexResetCreditsPath(path string) bool {
 func servePoolCodexResetCredits(w http.ResponseWriter, r *http.Request) {
 	path := httpwire.NormalizePath(r.URL.Path)
 	if strings.HasSuffix(path, "/consume") {
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"code":          "no_credit",
 			"windows_reset": 0,
 		})
 		return
 	}
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"available_count": 0,
 		"credits":         []any{},
 	})
@@ -86,7 +86,7 @@ func serveNoopCodexPath(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(path, "/.well-known/oauth-authorization-server") {
 		// Empty discovery doc: codex_apps does not need OAuth through the pool.
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"authorization_endpoint": "",
 			"token_endpoint":         "",
 			"scopes_supported":       []string{},
@@ -95,12 +95,12 @@ func serveNoopCodexPath(w http.ResponseWriter, r *http.Request) {
 	}
 	switch path {
 	case "/connectors/directory/list", "/connectors/directory/list_workspace":
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"apps":      []any{},
 			"nextToken": nil,
 		})
 	case "/v1/traces/ingest":
-		respondJSON(w, map[string]any{"ok": true})
+		httpwire.RespondJSON(w, map[string]any{"ok": true})
 	default:
 		// Empty success for noisy telemetry / plugin list probes.
 		w.WriteHeader(http.StatusOK)
@@ -175,7 +175,7 @@ func serveNoopCodexAppsMCP(w http.ResponseWriter, r *http.Request) {
 		result = map[string]any{}
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      json.RawMessage(req.ID),
 		"result":  result,
@@ -192,7 +192,7 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 	if h.cfg != nil && h.cfg.adminToken != "" && r.Header.Get("X-Admin-Token") != "" {
 		ip := clientip.Get(r)
 		if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-			respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+			httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 			return false
 		}
 		if secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
@@ -206,11 +206,11 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 	if h.passport != nil {
 		if principal, session := h.passport.authenticate(r); principal != nil {
 			if principal.Kind != PrincipalOperator {
-				respondJSONError(w, http.StatusForbidden, "forbidden")
+				httpwire.RespondJSONError(w, http.StatusForbidden, "forbidden")
 				return false
 			}
 			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !h.passportCSRF(r, session) {
-				respondJSONError(w, http.StatusForbidden, "invalid CSRF token")
+				httpwire.RespondJSONError(w, http.StatusForbidden, "invalid CSRF token")
 				return false
 			}
 			*r = *r.WithContext(context.WithValue(r.Context(), providerContributionActorKey{}, principal.ID))
@@ -219,14 +219,14 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 	}
 	ip := clientip.Get(r)
 	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-		respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return false
 	}
 
 	if h.cfg.adminToken == "" {
 		// No admin token configured - deny all admin access
 		log.Printf("admin auth: no token configured")
-		respondJSONError(w, http.StatusForbidden, "admin access disabled")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "admin access disabled")
 		return false
 	}
 
@@ -240,7 +240,7 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 	if h.bruteForce != nil {
 		h.bruteForce.RecordFailure(ip)
 	}
-	respondJSONError(w, http.StatusUnauthorized, "invalid admin token")
+	httpwire.RespondJSONError(w, http.StatusUnauthorized, "invalid admin token")
 	return false
 }
 
@@ -291,7 +291,7 @@ func (h *proxyHandler) checkProviderContributionAuth(w http.ResponseWriter, r *h
 				return false
 			}
 			if !h.passportCSRF(r, session) {
-				respondJSONError(w, http.StatusForbidden, "invalid CSRF token")
+				httpwire.RespondJSONError(w, http.StatusForbidden, "invalid CSRF token")
 				return false
 			}
 			*r = *r.WithContext(context.WithValue(r.Context(), providerContributionActorKey{}, principal.ID))
@@ -318,26 +318,26 @@ func (h *proxyHandler) handleRouteTrace(w http.ResponseWriter, r *http.Request) 
 	reqID := strings.TrimPrefix(r.URL.Path, "/api/pool/routes/")
 	reqID = strings.TrimSpace(reqID)
 	if reqID == "" {
-		respondJSONError(w, http.StatusBadRequest, "missing request_id")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "missing request_id")
 		return
 	}
 
 	traces := h.routeTraces
 	if traces == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "route trace store is not initialized")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "route trace store is not initialized")
 		return
 	}
 	trace, ok := traces.Get(reqID)
 	if !ok {
-		respondJSONError(w, http.StatusNotFound, "route trace not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "route trace not found")
 		return
 	}
 
 	isOperator := h.isOperatorRequest(r)
 	if isOperator {
-		respondJSON(w, trace)
+		httpwire.RespondJSON(w, trace)
 	} else {
-		respondJSON(w, traces.SanitizeForClient(trace))
+		httpwire.RespondJSON(w, traces.SanitizeForClient(trace))
 	}
 }
 

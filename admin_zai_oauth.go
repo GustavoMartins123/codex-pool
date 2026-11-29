@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const (
@@ -119,12 +120,12 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 	if !h.checkContributionAttempt(w,r) { return }
 	pollToken, err := zaiRandomHex(32)
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "could not create OAuth token")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "could not create OAuth token")
 		return
 	}
 	sessionID, err := zaiRandomHex(24)
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "could not create OAuth session")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "could not create OAuth session")
 		return
 	}
 	var data struct {
@@ -136,13 +137,13 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 	}
 	err = h.zaiRequest(r.Context(), http.MethodPost, zaiOAuthOrigin+"/api/v1/oauth/cli/init", "Bearer "+pollToken, map[string]string{"provider": "zai"}, &data)
 	if err != nil {
-		respondJSONError(w, http.StatusBadGateway, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	authorize, parseErr := url.Parse(data.AuthorizeURL)
 	redirect := "https://zcode.z.ai/api/v1/oauth/cli/callback/zai"
 	if parseErr != nil || authorize.Scheme != "https" || authorize.Host != "chat.z.ai" || authorize.Path != "/api/oauth/authorize" || authorize.Query().Get("redirect_uri") != redirect || authorize.Query().Get("state") == "" || data.FlowID == "" || data.PollToken != pollToken || data.PollIntervalSec < 1 || data.PollIntervalSec > 10 || data.ExpiresAt <= time.Now().Unix() || data.ExpiresAt > time.Now().Add(10*time.Minute).Unix() {
-		respondJSONError(w, http.StatusBadGateway, "Z.ai returned an invalid OAuth flow")
+		httpwire.RespondJSONError(w, http.StatusBadGateway, "Z.ai returned an invalid OAuth flow")
 		return
 	}
 	actor := providerContributionActor(r)
@@ -153,7 +154,7 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 	for id, session := range h.zaiLogin.byID {
 		if session.actor == actor && session.status == "exchanging" {
 			h.zaiLogin.Unlock()
-			respondJSONError(w, http.StatusConflict, "Z.ai login is still being finalized")
+			httpwire.RespondJSONError(w, http.StatusConflict, "Z.ai login is still being finalized")
 			return
 		}
 		if session.status != "exchanging" && (session.actor == actor || time.Now().After(session.expiresAt.Add(time.Minute))) {
@@ -165,7 +166,7 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 		expiresAt: time.Unix(data.ExpiresAt, 0), status: "pending",
 	}
 	h.zaiLogin.Unlock()
-	respondJSON(w, map[string]any{"session_id": sessionID, "oauth_url": data.AuthorizeURL, "poll_period": data.PollIntervalSec})
+	httpwire.RespondJSON(w, map[string]any{"session_id": sessionID, "oauth_url": data.AuthorizeURL, "poll_period": data.PollIntervalSec})
 }
 
 func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request) {
@@ -173,19 +174,19 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 		SessionID string `json:"session_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.SessionID == "" {
-		respondJSONError(w, http.StatusBadRequest, "session_id is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id is required")
 		return
 	}
 	h.zaiLogin.Lock()
 	session := h.zaiLogin.byID[input.SessionID]
 	if session == nil {
 		h.zaiLogin.Unlock()
-		respondJSONError(w, http.StatusNotFound, "OAuth session not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "OAuth session not found")
 		return
 	}
 	if session.actor != providerContributionActor(r) {
 		h.zaiLogin.Unlock()
-		respondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
 		return
 	}
 	if time.Now().After(session.expiresAt) && session.status == "pending" {
@@ -194,7 +195,7 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 	if session.status != "pending" {
 		result := zaiLoginStatus(session)
 		h.zaiLogin.Unlock()
-		respondJSON(w, result)
+		httpwire.RespondJSON(w, result)
 		return
 	}
 	session.status = "exchanging"
@@ -212,7 +213,7 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 	}
 	response := zaiLoginStatus(session)
 	h.zaiLogin.Unlock()
-	respondJSON(w, response)
+	httpwire.RespondJSON(w, response)
 }
 
 func zaiLoginStatus(session *zaiLoginSession) map[string]any {

@@ -24,6 +24,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/errclass"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/ids"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
@@ -125,13 +126,13 @@ func antigravityOAuthRedirectURI() string {
 func (h *proxyHandler) startAntigravityOAuth(w http.ResponseWriter, r *http.Request, reloginAccountID string) {
 	clientID := antigravityOAuthClientID()
 	if clientID == "" {
-		respondJSONError(w, http.StatusServiceUnavailable, "Antigravity OAuth is not configured.")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "Antigravity OAuth is not configured.")
 		return
 	}
 	redirectURI := antigravityOAuthRedirectURI()
 	session, err := newAntigravityOAuthSession()
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "failed to create OAuth session")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to create OAuth session")
 		return
 	}
 	session.ActorID = providerContributionActor(r)
@@ -151,7 +152,7 @@ func (h *proxyHandler) startAntigravityOAuth(w http.ResponseWriter, r *http.Requ
 	session.RedirectURI = redirectURI
 	session.TargetOrigin, err = antigravityOAuthTargetOrigin(r, h)
 	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	challenge := sha256.Sum256([]byte(session.Verifier))
@@ -189,12 +190,12 @@ func (h *proxyHandler) startAntigravityOAuth(w http.ResponseWriter, r *http.Requ
 	if isAntigravityLoopbackRedirect(redirectURI) {
 		callbackMode = "manual"
 		if err := ensureAntigravityLoopbackListener(h, redirectURI); err != nil {
-			respondJSONError(w, 503, "could not start OAuth callback listener")
+			httpwire.RespondJSONError(w, 503, "could not start OAuth callback listener")
 			return
 		}
 		callbackMode = "automatic"
 	}
-	respondJSON(w, map[string]any{"oauth_url": u.String(), "session_id": session.ID, "state": session.State, "callback_mode": callbackMode, "replaced": session.ReloginAccountID != "", "login_hint": loginHint != ""})
+	httpwire.RespondJSON(w, map[string]any{"oauth_url": u.String(), "session_id": session.ID, "state": session.State, "callback_mode": callbackMode, "replaced": session.ReloginAccountID != "", "login_hint": loginHint != ""})
 }
 
 func (h *proxyHandler) handleAntigravityAdd(w http.ResponseWriter, r *http.Request) {
@@ -209,12 +210,12 @@ func (h *proxyHandler) handleAntigravityRelogin(w http.ResponseWriter, r *http.R
 		AccountID string `json:"account_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid JSON")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	accountID := strings.TrimSpace(input.AccountID)
 	if accountID == "" {
-		respondJSONError(w, http.StatusBadRequest, "account_id is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "account_id is required")
 		return
 	}
 	var target *Account
@@ -225,11 +226,11 @@ func (h *proxyHandler) handleAntigravityRelogin(w http.ResponseWriter, r *http.R
 		}
 	}
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "Antigravity account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "Antigravity account not found")
 		return
 	}
 	if target.Type != AccountTypeAntigravity {
-		respondJSONError(w, http.StatusBadRequest, "selected account is not Antigravity")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "selected account is not Antigravity")
 		return
 	}
 	h.startAntigravityOAuth(w, r, accountID)
@@ -240,7 +241,7 @@ func (h *proxyHandler) handleAntigravityStatus(w http.ResponseWriter, r *http.Re
 		SessionID string `json:"session_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid JSON")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	h.antigravityOAuth.mu.Lock()
@@ -251,14 +252,14 @@ func (h *proxyHandler) handleAntigravityStatus(w http.ResponseWriter, r *http.Re
 	}
 	h.antigravityOAuth.mu.Unlock()
 	if session == nil || time.Since(session.CreatedAt) > 30*time.Minute {
-		respondJSONError(w, http.StatusNotFound, "OAuth session expired")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "OAuth session expired")
 		return
 	}
 	if session.ActorID != providerContributionActor(r) {
-		respondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
 		return
 	}
-	respondJSON(w, map[string]any{"status": status, "account_id": accountID, "error": sessionError})
+	httpwire.RespondJSON(w, map[string]any{"status": status, "account_id": accountID, "error": sessionError})
 }
 
 func (h *proxyHandler) handleAntigravityExchange(w http.ResponseWriter, r *http.Request) {
@@ -269,46 +270,46 @@ func (h *proxyHandler) handleAntigravityExchange(w http.ResponseWriter, r *http.
 		State       string `json:"state"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid JSON")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	h.antigravityOAuth.mu.Lock()
 	session := h.antigravityOAuth.byID[input.SessionID]
 	h.antigravityOAuth.mu.Unlock()
 	if session == nil || time.Since(session.CreatedAt) > 30*time.Minute {
-		respondJSONError(w, http.StatusBadRequest, "invalid or expired OAuth session")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired OAuth session")
 		return
 	}
 	if session.ReloginAccountID != "" && !strings.HasPrefix(r.URL.Path, "/admin/antigravity/") {
-		respondJSONError(w, http.StatusForbidden, "relogin session requires operator access")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "relogin session requires operator access")
 		return
 	}
 	if session.ActorID != providerContributionActor(r) {
-		respondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
 		return
 	}
 	code := strings.TrimSpace(input.Code)
 	if strings.TrimSpace(input.CallbackURL) != "" {
 		callback, err := url.Parse(strings.TrimSpace(input.CallbackURL))
 		if err != nil || callback.Query().Get("state") != session.State {
-			respondJSONError(w, http.StatusBadRequest, "callback state does not match the OAuth session")
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "callback state does not match the OAuth session")
 			return
 		}
 		code = callback.Query().Get("code")
 	} else if strings.TrimSpace(input.State) != session.State {
-		respondJSONError(w, http.StatusBadRequest, "state is required when submitting a raw authorization code")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "state is required when submitting a raw authorization code")
 		return
 	}
 	if code == "" {
-		respondJSONError(w, http.StatusBadRequest, "authorization code is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "authorization code is required")
 		return
 	}
 	accountID, err := h.completeAntigravityOAuth(r.Context(), session, code)
 	if err != nil {
-		respondJSONError(w, http.StatusBadGateway, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	respondJSON(w, map[string]any{"success": true, "account_id": accountID})
+	httpwire.RespondJSON(w, map[string]any{"success": true, "account_id": accountID})
 }
 
 func (h *proxyHandler) handleAntigravityCallback(w http.ResponseWriter, r *http.Request) {
@@ -875,7 +876,7 @@ func safeAntigravityAccountID(email string) string {
 func (h *proxyHandler) handleAntigravityModelSync(w http.ResponseWriter, r *http.Request) {
 	provider, _ := h.registry.ForType(AccountTypeAntigravity).(*AntigravityProvider)
 	if provider == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Antigravity provider is not configured")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "Antigravity provider is not configured")
 		return
 	}
 	type result struct {
@@ -896,13 +897,13 @@ func (h *proxyHandler) handleAntigravityModelSync(w http.ResponseWriter, r *http
 		}
 		results = append(results, entry)
 	}
-	respondJSON(w, map[string]any{"accounts": results, "models": h.pool.antigravity.models.Models(h.pool)})
+	httpwire.RespondJSON(w, map[string]any{"accounts": results, "models": h.pool.antigravity.models.Models(h.pool)})
 }
 
 func (h *proxyHandler) handleAntigravityModelVerify(w http.ResponseWriter, r *http.Request) {
 	provider, _ := h.registry.ForType(AccountTypeAntigravity).(*AntigravityProvider)
 	if provider == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Antigravity provider is not configured")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "Antigravity provider is not configured")
 		return
 	}
 	type verification struct {
@@ -970,5 +971,5 @@ func (h *proxyHandler) handleAntigravityModelVerify(w http.ResponseWriter, r *ht
 		}
 		results = append(results, entry)
 	}
-	respondJSON(w, map[string]any{"verified_at": time.Now().UTC(), "models": results})
+	httpwire.RespondJSON(w, map[string]any{"verified_at": time.Now().UTC(), "models": results})
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 	"go.etcd.io/bbolt"
@@ -100,11 +101,11 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 	noStore(w)
 	principal, session, _ := h.authenticateMemberRequest(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if r.Method != http.MethodGet && session != nil && !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "csrf validation failed")
+		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -114,7 +115,7 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 	}
 	select {
 	case <-b.stopped:
-		respondJSONError(w, 503, "session broker unavailable")
+		httpwire.RespondJSONError(w, 503, "session broker unavailable")
 		return
 	default:
 	}
@@ -122,12 +123,12 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 	if path == "" {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
-			respondJSONError(w, 405, "method not allowed")
+			httpwire.RespondJSONError(w, 405, "method not allowed")
 			return
 		}
 		limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
 		if err != nil {
-			respondJSONError(w, 400, "conversation page size required")
+			httpwire.RespondJSONError(w, 400, "conversation page size required")
 			return
 		}
 		page, err := b.conversations(principal.ID, r.URL.Query().Get("storage"), r.URL.Query().Get("cursor"), limit)
@@ -135,7 +136,7 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 			sessionHTTPError(w, err)
 			return
 		}
-		respondJSON(w, page)
+		httpwire.RespondJSON(w, page)
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
@@ -156,10 +157,10 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 		}
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET, DELETE")
-			respondJSONError(w, 405, "method not allowed")
+			httpwire.RespondJSONError(w, 405, "method not allowed")
 			return
 		}
-		respondJSON(w, c)
+		httpwire.RespondJSON(w, c)
 		return
 	}
 	if len(parts) != 2 {
@@ -169,7 +170,7 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 	if parts[1] == "resume" {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
-			respondJSONError(w, 405, "method not allowed")
+			httpwire.RespondJSONError(w, 405, "method not allowed")
 			return
 		}
 		s, err := b.session(principal.ID, c.SessionID)
@@ -179,7 +180,7 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 		}
 		_, client := h.authenticateAppRequest(r)
 		if client == nil {
-			respondJSONError(w, 403, "resuming conversations requires the mobile app")
+			httpwire.RespondJSONError(w, 403, "resuming conversations requires the mobile app")
 			return
 		}
 		if err := h.authorizeSessionModel(poolid.Join(principal.ID, client.ID), &runnerproto.CreateSession{Agent: s.Agent, Model: s.Model, ReasoningEffort: s.ReasoningEffort, Workspace: s.Workspace, PermissionMode: s.PermissionMode}); err != nil {
@@ -191,12 +192,12 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 			sessionHTTPError(w, err)
 			return
 		}
-		respondJSON(w, resumed)
+		httpwire.RespondJSON(w, resumed)
 		return
 	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	switch parts[1] {
@@ -205,13 +206,13 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 	case "history":
 		for name := range r.URL.Query() {
 			if name != "limit" && name != "before" && name != "through" {
-				respondJSONError(w, 400, "unknown history parameter")
+				httpwire.RespondJSONError(w, 400, "unknown history parameter")
 				return
 			}
 		}
 		limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
 		if err != nil {
-			respondJSONError(w, 400, "history page size required")
+			httpwire.RespondJSONError(w, 400, "history page size required")
 			return
 		}
 		parse := func(name string) (*uint64, error) {
@@ -224,12 +225,12 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 		}
 		before, err := parse("before")
 		if err != nil {
-			respondJSONError(w, 400, "invalid history cursor")
+			httpwire.RespondJSONError(w, 400, "invalid history cursor")
 			return
 		}
 		through, err := parse("through")
 		if err != nil {
-			respondJSONError(w, 400, "invalid history boundary")
+			httpwire.RespondJSONError(w, 400, "invalid history boundary")
 			return
 		}
 		page, err := b.recentHistory(principal.ID, id, before, through, limit)
@@ -237,7 +238,7 @@ func (h *proxyHandler) handleConversations(w http.ResponseWriter, r *http.Reques
 			sessionHTTPError(w, err)
 			return
 		}
-		respondJSON(w, page)
+		httpwire.RespondJSON(w, page)
 	default:
 		http.NotFound(w, r)
 	}

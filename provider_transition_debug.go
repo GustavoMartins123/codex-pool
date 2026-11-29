@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type transitionDryRunRequest struct {
@@ -76,33 +78,33 @@ func (h *proxyHandler) handleTransitionDryRun(w http.ResponseWriter, r *http.Req
 	}
 	var input transitionDryRunRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&input); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid transition request")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid transition request")
 		return
 	}
 	if strings.TrimSpace(input.ConversationID) == "" || input.From == "" || input.To == "" {
-		respondJSONError(w, http.StatusBadRequest, "conversation_id, from and to are required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "conversation_id, from and to are required")
 		return
 	}
 	format, defaultPath := transitionDryRunWire(input.To, h.registry)
 	if format == contextFormatUnknown {
-		respondJSONError(w, http.StatusBadRequest, "unsupported target provider")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "unsupported target provider")
 		return
 	}
 	store := h.contextHandoff
 	key, matches := store.resolveConversationKey(input.Owner, input.ConversationID)
 	if matches == 0 {
-		respondJSONError(w, http.StatusNotFound, "conversation or source provider not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "conversation or source provider not found")
 		return
 	}
 	if matches > 1 {
-		respondJSONError(w, http.StatusConflict, fmt.Sprintf("conversation id shared by %d owners; set \"owner\" to disambiguate", matches))
+		httpwire.RespondJSONError(w, http.StatusConflict, fmt.Sprintf("conversation id shared by %d owners; set \"owner\" to disambiguate", matches))
 		return
 	}
 	store.mu.Lock()
 	record := store.records[key]
 	if record.LastProvider != input.From {
 		store.mu.Unlock()
-		respondJSONError(w, http.StatusNotFound, "conversation or source provider not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "conversation or source provider not found")
 		return
 	}
 	// JSON cloning isolates nested maps, slices and native state. Prepare runs
@@ -110,12 +112,12 @@ func (h *proxyHandler) handleTransitionDryRun(w http.ResponseWriter, r *http.Req
 	copyBytes, err := json.Marshal(record)
 	store.mu.Unlock()
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "cannot clone conversation")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "cannot clone conversation")
 		return
 	}
 	var copied conversationHandoffRecord
 	if json.Unmarshal(copyBytes, &copied) != nil {
-		respondJSONError(w, http.StatusInternalServerError, "cannot clone conversation")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "cannot clone conversation")
 		return
 	}
 	clone := newConversationHandoffStore()
@@ -131,13 +133,13 @@ func (h *proxyHandler) handleTransitionDryRun(w http.ResponseWriter, r *http.Req
 		renderConversationIR(format, object, conversationIRFromMessages(copied.State.Messages, input.ConversationID, copied.State.TransitionEpoch))
 		body, err = json.Marshal(object)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "cannot render conversation")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "cannot render conversation")
 			return
 		}
 	}
 	_, result, err := clone.Prepare(key, input.To, path, body)
 	if err != nil {
-		respondJSONError(w, http.StatusUnprocessableEntity, err.Error())
+		httpwire.RespondJSONError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
 	after, _ := clone.State(key)
@@ -156,7 +158,7 @@ func (h *proxyHandler) handleTransitionDryRun(w http.ResponseWriter, r *http.Req
 	if warnings == nil {
 		warnings = []string{}
 	}
-	respondJSON(w, transitionDryRunResponse{
+	httpwire.RespondJSON(w, transitionDryRunResponse{
 		Mode: result.Mode, FreshSession: result.Switched, RemovedFields: removed,
 		MessagesBefore: len(copied.State.Messages), MessagesAfter: len(after.Messages),
 		ToolPairs: pairs, ToolPairsValid: valid, Warnings: warnings,

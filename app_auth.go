@@ -11,6 +11,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"go.etcd.io/bbolt"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/secrethash"
 )
@@ -176,7 +177,7 @@ func (h *proxyHandler) handleAppToken(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		secret := h.passportConfig.jwtSecret
 		if secret == "" {
-			respondJSONError(w, http.StatusServiceUnavailable, "app token signing unavailable")
+			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "app token signing unavailable")
 			return
 		}
 		principal := h.passwordLoginPrincipal(w, r)
@@ -186,28 +187,28 @@ func (h *proxyHandler) handleAppToken(w http.ResponseWriter, r *http.Request) {
 		result, err := h.passport.createAppToken(principal, secret)
 		if err != nil {
 			if errors.Is(err, errAppClientLimit) {
-				respondJSONError(w, http.StatusConflict, "client credential limit reached")
+				httpwire.RespondJSONError(w, http.StatusConflict, "client credential limit reached")
 			} else {
-				respondJSONError(w, http.StatusServiceUnavailable, "app credential issuance unavailable")
+				httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "app credential issuance unavailable")
 			}
 			return
 		}
 		h.passwordLoginSucceeded(r)
-		respondJSON(w, result)
+		httpwire.RespondJSON(w, result)
 	case http.MethodDelete:
 		principal, client := h.authenticateAppRequest(r)
 		if principal == nil {
-			respondJSONError(w, http.StatusUnauthorized, "app authentication required")
+			httpwire.RespondJSONError(w, http.StatusUnauthorized, "app authentication required")
 			return
 		}
 		if err := h.passport.revokeClient(principal.ID, principal.ID, client.ID); err != nil {
-			respondJSONError(w, http.StatusServiceUnavailable, "app credential revocation unavailable")
+			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "app credential revocation unavailable")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.Header().Set("Allow", "POST, DELETE")
-		respondJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		httpwire.RespondJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
@@ -215,21 +216,21 @@ func (h *proxyHandler) handleAppCatalog(w http.ResponseWriter, r *http.Request) 
 	noStore(w)
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		httpwire.RespondJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	principal, client := h.authenticateAppRequest(r)
 	if principal == nil {
-		respondJSONError(w, http.StatusUnauthorized, "app authentication required")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "app authentication required")
 		return
 	}
 	if h.pool == nil || h.pool.accountAuthority != h.passport || h.cfg == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
 		return
 	}
 	visible, err := h.memberQuotaSnapshot(poolid.Join(principal.ID, client.ID), time.Now().UTC())
 	if err != nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "catalog authorization unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "catalog authorization unavailable")
 		return
 	}
 	serveClientPoolModels(w, visible)

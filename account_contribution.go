@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/credstore"
+	"codex-pool-proxy/internal/httpwire"
 	"go.etcd.io/bbolt"
 )
 
@@ -194,7 +195,7 @@ func (h *proxyHandler) saveContributionIdentity(r *http.Request, provider Accoun
 func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	operator, session, ok := h.requireOperator(w, r)
@@ -202,7 +203,7 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "invalid CSRF token")
+		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}
 	if r.Method != http.MethodPut {
@@ -214,7 +215,7 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 		CanContribute *bool  `json:"can_contribute"`
 	}
 	if decodeGovernanceJSON(w, r, &q) != nil || q.CanContribute == nil {
-		respondJSONError(w, 400, "invalid json")
+		httpwire.RespondJSONError(w, 400, "invalid json")
 		return
 	}
 	p := h.passport
@@ -224,7 +225,7 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 	defer p.mu.Unlock()
 	pr := p.principals[q.PrincipalID]
 	if pr == nil || pr.Kind != PrincipalMember {
-		respondJSONError(w, 400, "member principal required")
+		httpwire.RespondJSONError(w, 400, "member principal required")
 		return
 	}
 	updated := *pr
@@ -239,9 +240,9 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 		}
 		return p.audit(tx, operator.ID, "account.contribution_permission_changed", updated.ID, "")
 	}); err != nil {
-		respondJSONError(w, 500, "could not update account contribution permission")
+		httpwire.RespondJSONError(w, 500, "could not update account contribution permission")
 		return
 	}
 	p.principals[updated.ID] = &updated
-	respondJSON(w, map[string]any{"principal_id": updated.ID, "can_contribute": updated.CanContribute})
+	httpwire.RespondJSON(w, map[string]any{"principal_id": updated.ID, "can_contribute": updated.CanContribute})
 }

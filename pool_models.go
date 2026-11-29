@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const poolModelsSchemaVersion = 1
@@ -350,7 +352,7 @@ func poolModelsForClients(pools ...*poolState) []poolModelDescriptor {
 }
 
 func servePoolModels(w http.ResponseWriter, pools ...*poolState) {
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"schema_version": poolModelsSchemaVersion,
 		"models":         poolModelsForClients(pools...),
 	})
@@ -364,7 +366,7 @@ func serveClientPoolModels(w http.ResponseWriter, pool *poolState) {
 		models[i].QuotaRemaining = nil
 		models[i].NextResetAt = nil
 	}
-	respondJSON(w, map[string]any{"schema_version": poolModelsSchemaVersion, "models": models})
+	httpwire.RespondJSON(w, map[string]any{"schema_version": poolModelsSchemaVersion, "models": models})
 }
 
 func serveUnifiedOpenAIModels(w http.ResponseWriter, pools ...*poolState) {
@@ -378,7 +380,7 @@ func serveUnifiedOpenAIModels(w http.ResponseWriter, pools ...*poolState) {
 		seen[model.ID] = true
 		data = append(data, map[string]any{"id": model.ID, "object": "model", "created": int64(0), "owned_by": model.Provider})
 	}
-	respondJSON(w, map[string]any{"object": "list", "data": data})
+	httpwire.RespondJSON(w, map[string]any{"object": "list", "data": data})
 }
 
 // geminiOnlyModel reports whether the model can only be reached through the
@@ -428,7 +430,7 @@ func serveUnifiedGeminiModels(w http.ResponseWriter, pool *poolState) {
 			"supportedGenerationMethods": methods,
 		})
 	}
-	respondJSON(w, map[string]any{"models": models})
+	httpwire.RespondJSON(w, map[string]any{"models": models})
 }
 
 func catalogModelAllowed(pool *poolState, provider AccountType, model string) bool {

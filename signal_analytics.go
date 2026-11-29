@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/pricing"
 )
 
@@ -55,14 +56,14 @@ func (h *proxyHandler) handleSignalAnalytics(w http.ResponseWriter, r *http.Requ
 		response.OriginDataSince = response.GeneratedAt.Add(-h.store.retention)
 		originWeekly, err := h.store.getOriginWeeklyUsage(weeks)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "failed to build origin drain matrix")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build origin drain matrix")
 			return
 		}
 		response.OriginWeekly = append(response.OriginWeekly, originWeekly...)
 
 		hourly, err := h.store.getGlobalHourlyUsage(24 * 14)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "failed to load burn velocity")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to load burn velocity")
 			return
 		}
 		response.Hourly = append(response.Hourly, hourly...)
@@ -77,13 +78,13 @@ func (h *proxyHandler) handleSignalAnalytics(w http.ResponseWriter, r *http.Requ
 	if h.analyticsStore != nil {
 		economics, err := h.buildSignalEconomics(response.GeneratedAt)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "failed to build subscription economics")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build subscription economics")
 			return
 		}
 		response.Economics = append(response.Economics, economics...)
 		modelDaily, err := h.analyticsStore.getModelDailyUsage(42)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "failed to build model demand mix")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build model demand mix")
 			return
 		}
 		response.ModelDaily = append(response.ModelDaily, modelDaily...)
