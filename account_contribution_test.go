@@ -238,3 +238,36 @@ func TestContributionVaultAndOAuthSessionAreFailClosed(t *testing.T) {
 		t.Fatal("consumed session retained")
 	}
 }
+
+func TestAccountContributionsWithoutAuthorityRefuse(t *testing.T) {
+	if (&proxyHandler{cfg: &config{}}).contributions() != nil {
+		t.Fatal("a handler without account authority built a contribution pipeline")
+	}
+	var c *accountContributions
+	written := false
+	if _, err := c.persist("alice", AccountTypeKimi, contributionIdentity{Value: "key"}, func(string) error { written = true; return nil }); err == nil || written {
+		t.Fatalf("nil pipeline persisted: err=%v written=%v", err, written)
+	}
+	if _, err := c.save(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice"), AccountTypeKimi, "key", map[string]any{"api_key": "key"}); err == nil {
+		t.Fatal("nil pipeline saved a contribution")
+	}
+}
+
+func TestAccountContributionsReloadAfterActivation(t *testing.T) {
+	base, _ := url.Parse("https://provider.example")
+	h := &proxyHandler{cfg: &config{poolDir: t.TempDir()}, registry: NewProviderRegistry(nil, nil, nil, NewKimiProvider(base))}
+	attachContributionFixture(t, h, "alice")
+	reloads := 0
+	c := &accountContributions{passport: h.passport, vault: h.cfg.vault, poolDir: h.cfg.poolDir, registry: h.registry, reload: func() error {
+		reloads++
+		return nil
+	}}
+	r := contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice")
+	if id, err := c.save(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"}); err != nil || id == "" || reloads != 1 {
+		t.Fatalf("save = (%q, %v), reloads %d", id, err, reloads)
+	}
+	c.reload = func() error { return errors.New("reload failed") }
+	if _, err := c.save(r, AccountTypeKimi, "other-key", map[string]any{"api_key": "other-key"}); err == nil || err.Error() != "reload failed" {
+		t.Fatalf("reload failure = %v", err)
+	}
+}
