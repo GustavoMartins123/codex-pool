@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 // A release can replay a paired backup without opening or changing the live DB.
@@ -66,7 +68,7 @@ func TestReleaseCredentialReplay(t *testing.T) {
 		want := principal.Status == PrincipalActive && client.Status == "active" &&
 			(principal.ExpiresAt == nil || !now.After(*principal.ExpiresAt)) &&
 			(client.ExpiresAt == nil || !now.After(*client.ExpiresAt))
-		_, _, allowed := passport.authorizeCredential(principal.ID + "-c-" + client.ID)
+		_, _, allowed := passport.authorizeCredential(poolid.Join(principal.ID, client.ID))
 		if allowed != want {
 			t.Fatal("credential authority changed across release")
 		}

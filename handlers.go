@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 func (h *proxyHandler) serveHealth(w http.ResponseWriter) {
@@ -390,7 +392,7 @@ func (h *proxyHandler) purgeAnonymousUsers(w http.ResponseWriter, r *http.Reques
 			_ = principal
 		}
 		for _, client := range h.passport.clients {
-			allowed[client.PrincipalID+"-c-"+client.ID] = true
+			allowed[poolid.Join(client.PrincipalID, client.ID)] = true
 		}
 		h.passport.mu.RUnlock()
 	}

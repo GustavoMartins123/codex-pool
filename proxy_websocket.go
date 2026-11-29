@@ -16,6 +16,7 @@ import (
 
 	"codex-pool-proxy/internal/claudecode"
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -53,7 +54,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 		conversationID = extractConversationIDFromHeaders(r.Header)
 	}
 	if conversationID == "" && provider.WireFormat() == WireResponses {
-		conversationID = codexRealtimeCallPinKey(codexRealtimeCallIDFromRequest(r.URL.Path, r.URL.Query()))
+		conversationID = codexrequest.CallPinKey(codexrequest.CallIDFromRequest(r.URL.Path, r.URL.Query()))
 	}
 	// Use Claude Code session ID as fallback for conversation stickiness
 	if conversationID == "" {

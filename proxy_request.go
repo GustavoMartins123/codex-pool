@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -109,15 +111,15 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		h.proxyNativeContext(w, r, userID)
 		return
 	}
-	if r.Method == http.MethodGet && normalizeNoopPath(r.URL.Path) == "/api/pool/models" {
+	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/api/pool/models" {
 		serveClientPoolModels(w, h.catalogPool(userID))
 		return
 	}
-	if r.Method == http.MethodGet && normalizeNoopPath(r.URL.Path) == "/v1/models" {
+	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1/models" {
 		serveUnifiedOpenAIModels(w, h.catalogPool(userID))
 		return
 	}
-	if r.Method == http.MethodGet && normalizeNoopPath(r.URL.Path) == "/v1beta/models" {
+	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1beta/models" {
 		serveUnifiedGeminiModels(w, h.catalogPool(userID))
 		return
 	}
@@ -201,11 +203,11 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	// large prompts must not be decoded into map[string]any. Spool token-by-token,
 	// then model-route: Grok/Kimi/MiniMax/ZAI/Xiaomi/Adverserial must not inherit
 	// the path-selected Codex upstream (especially /backend-api/codex/responses).
-	if isCodexResponsesPath(r.URL.Path) && !preparation.bufferResponses {
+	if codexrequest.IsResponsesPath(r.URL.Path) && !preparation.bufferResponses {
 		largeOrChunked := r.ContentLength < 0 || r.ContentLength > h.cfg.maxInMemoryBodyBytes
 		encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
 		uncompressedJSON := encoding == "" || encoding == "identity"
-		isCompact := strings.HasSuffix(normalizeNoopPath(r.URL.Path), "/compact")
+		isCompact := strings.HasSuffix(httpwire.NormalizePath(r.URL.Path), "/compact")
 		if largeOrChunked && uncompressedJSON && !isCompact {
 			releaseSpool, err := h.acquireLargeReplayBody(r.Context(), r.ContentLength)
 			if err != nil {
@@ -284,7 +286,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 	}
 	countTokens := r.URL.Path == "/v1internal:countTokens" || strings.HasPrefix(r.URL.Path, "/v1beta/models/") && strings.HasSuffix(r.URL.Path, ":countTokens")
-	if countTokens || preparation.bufferBody || preparation.bufferResponses && isCodexResponsesPath(r.URL.Path) {
+	if countTokens || preparation.bufferBody || preparation.bufferResponses && codexrequest.IsResponsesPath(r.URL.Path) {
 		streamBody = false
 	}
 	if streamBody {
@@ -310,7 +312,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 		return
 	}
-	if decoded, changed, err := decodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes); err != nil {
+	if decoded, changed, err := httpwire.DecodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	} else if changed {
@@ -320,7 +322,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		r.ContentLength = int64(len(bodyBytes))
 	}
 	if provider.WireFormat() == WireResponses && isCodexLegacyLivePath(r.URL.Path) {
-		bodyBytes, err = rewriteCodexLiveCall(bodyBytes, r.Header.Get("Content-Type"))
+		bodyBytes, err = codexrequest.RewriteLiveCall(bodyBytes, r.Header.Get("Content-Type"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -341,7 +343,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	if len(inspect) == 0 {
 		inspect = bodySample
 	}
-	inspect = bodyForInspection(r, inspect)
+	inspect = httpwire.BodyForInspection(r, inspect)
 	var originalObject map[string]any
 	originalJSONErr := json.Unmarshal(inspect, &originalObject)
 	if originalJSONErr != nil {
@@ -352,7 +354,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	originalModel, _ := originalObject["model"].(string)
 	originalModel = strings.TrimSpace(originalModel)
 	originalStream, _ := originalObject["stream"].(bool)
-	intent := requestIntent{stream: originalStream, image: valueHasImageGenerationTool(originalObject)}
+	intent := requestIntent{stream: originalStream, image: requestjson.HasImageGenerationTool(originalObject)}
 	conversationID := requestjson.ConversationIDFromObject(originalObject)
 	if conversationID == "" {
 		conversationID = extractConversationIDFromHeaders(r.Header)
@@ -545,7 +547,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			capped, previous, changed := effortcap.CapBody(bodyBytes, limit)
 			if changed {
 				bodyBytes = capped
-				inspect = bodyForInspection(r, capped)
+				inspect = httpwire.BodyForInspection(r, capped)
 				if json.Unmarshal(inspect, &originalObject) != nil {
 					originalObject = nil
 				}
@@ -619,7 +621,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	targetFormat := requestFormatForCodec(provider)
 	translateDir := wire.TranslateNone
 	var qwenResponses *qwenResponsesRequest
-	if accountType == AccountTypeQwen && isCodexResponsesPath(r.URL.Path) {
+	if accountType == AccountTypeQwen && codexrequest.IsResponsesPath(r.URL.Path) {
 		qwenResponses, err = prepareQwenResponsesRequest(r.URL.Path, bodyBytes, requestedModel)
 		if err != nil {
 			respondJSONError(w, http.StatusBadRequest, err.Error())
@@ -724,7 +726,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 	}
 	imageGenerationRequest := false
-	compactRequest := provider.WireFormat() == WireResponses && r.Method == http.MethodPost && isCompactPath(r.URL.Path)
+	compactRequest := provider.WireFormat() == WireResponses && r.Method == http.MethodPost && compaction.IsPath(r.URL.Path)
 	if provider.WireFormat() == WireResponses {
 		// Byte-oriented translators retain their contracts. Reuse the original
 		// tree only when none of them changed the body; decode changed bytes once.
@@ -739,16 +741,16 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			http.Error(w, "compaction request must be a JSON object", http.StatusBadRequest)
 			return
 		}
-		if upstreamObject != nil && isCodexResponsesPath(r.URL.Path) {
+		if upstreamObject != nil && codexrequest.IsResponsesPath(r.URL.Path) {
 			changed := false
 			if compactRequest {
-				if err := prepareCompactRequest(r, upstreamObject); err != nil {
+				if err := compaction.PrepareRequest(r, upstreamObject); err != nil {
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
 				changed = true
 			} else if translateDir == wire.TranslateNone && (strings.HasPrefix(r.URL.Path, "/v1/responses") || strings.HasPrefix(r.URL.Path, "/responses")) {
-				prepareResponsesObject(upstreamObject)
+				codexrequest.PrepareResponsesObject(upstreamObject)
 				changed = true
 			} else {
 				changed = hostedmcp.StripFromRequest(upstreamObject)
@@ -763,7 +765,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 				}
 			}
 		}
-		imageGenerationRequest = valueHasImageGenerationTool(upstreamObject)
+		imageGenerationRequest = requestjson.HasImageGenerationTool(upstreamObject)
 	}
 
 	bodyBytes = wire.NormalizeResponsesSchemaBody(bodyBytes)
@@ -793,7 +795,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	}
 	if h.cfg.logBodies && len(bodySample) > 0 && !(provider.WireFormat() == WireResponses && mayHaveContext(bodyBytes)) {
 		logSample := bodySample
-		if provider.WireFormat() == WireResponses && isCodexResponsesPath(r.URL.Path) {
+		if provider.WireFormat() == WireResponses && codexrequest.IsResponsesPath(r.URL.Path) {
 			logSample = bodyBytes
 			if h.cfg.bodyLogLimit > 0 && int64(len(logSample)) > h.cfg.bodyLogLimit {
 				logSample = logSample[:h.cfg.bodyLogLimit]

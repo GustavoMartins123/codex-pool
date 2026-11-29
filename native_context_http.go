@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type contextFrameKey struct{}
@@ -79,7 +80,7 @@ func (h *proxyHandler) proxyNativeContext(w http.ResponseWriter, r *http.Request
 		writeContextError(w, errContextInvalid)
 		return
 	}
-	body, _, err = decodeRequestBody(encoding, body, contextRequestLimit)
+	body, _, err = httpwire.DecodeRequestBody(encoding, body, contextRequestLimit)
 	if err != nil {
 		writeContextError(w, errContextInvalid)
 		return

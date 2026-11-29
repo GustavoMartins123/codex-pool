@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/jsonvalue"
 )
 
@@ -666,7 +667,7 @@ func TestFailedTransitionRetriesAsSwitch(t *testing.T) {
 	}
 
 	// Turn 2 fails with 429
-	store.MarkTransitionOutcome(conversationScopedKey("user", convID), result2.Epoch, 429, ProviderErrorQuota, false)
+	store.MarkTransitionOutcome(conversationScopedKey("user", convID), result2.Epoch, 429, errclass.ProviderQuota, false)
 
 	// Turn 3 retries or continues with the same client state
 	third := addContextOpaqueState(t, contextTestBody(contextFormatResponses, "third turn retry", true))

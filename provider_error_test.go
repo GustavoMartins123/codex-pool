@@ -11,37 +11,6 @@ import (
 	"time"
 )
 
-func TestClassifyAntigravityErrors(t *testing.T) {
-	tests := []struct {
-		name   string
-		status int
-		body   string
-		want   ProviderErrorClass
-	}{
-		{"quota reason", 429, `{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"reason":"QUOTA_EXCEEDED"}]}}`, ProviderErrorQuota},
-		{"rate limit reason", 429, `{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}}`, ProviderErrorQuota},
-		{"session despite quota wording", 429, `{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exhausted: invalid session identifier"}}`, ProviderErrorSession},
-		{"context", 429, `{"error":{"message":"context mismatch"}}`, ProviderErrorContext},
-		{"input limit", 400, `{"error":{"code":"400","message":"The input token count exceeds the maximum number of tokens allowed 1048576."}}`, ProviderErrorContext},
-		{"verification required", 403, `{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED"}}`, ProviderErrorVerification},
-		{"signature", 429, `{"error":{"message":"invalid thought signature"}}`, ProviderErrorProtocol},
-		{"unknown resource exhausted", 429, `{"error":{"status":"RESOURCE_EXHAUSTED"}}`, ProviderErrorUnknown},
-		{"unknown empty", 429, `{}`, ProviderErrorUnknown},
-		{"capacity", 503, `{"error":{"message":"No capacity available for model"}}`, ProviderErrorCapacity},
-		{"auth", 401, `{"error":{"message":"invalid token"}}`, ProviderErrorAuth},
-		{"policy", 403, `{"error":{"message":"policy violation"}}`, ProviderErrorPolicy},
-		{"transient", 502, `{"error":{"message":"upstream unavailable"}}`, ProviderErrorTransient},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got := classifyAntigravityError(test.status, []byte(test.body))
-			if got.Class != test.want || got.StatusCode != test.status {
-				t.Fatalf("classify = %+v, want class=%s status=%d", got, test.want, test.status)
-			}
-		})
-	}
-}
-
 func TestAntigravity429CooldownRequiresQuotaEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name     string

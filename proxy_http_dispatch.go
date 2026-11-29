@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/routing"
@@ -277,7 +278,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 		if errClass != errclass.None {
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			resp.Body.Close()
-			errBody = bodyForInspection(nil, errBody)
+			errBody = httpwire.BodyForInspection(nil, errBody)
 			errBodyStr := string(errBody)
 			if provider.WireFormat() == WireResponses && resp.StatusCode == http.StatusNotFound && errclass.IsCodexItemReference(errBody) {
 				errClass = errclass.Invalid
@@ -290,8 +291,8 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				h.pool.circuitBreakers.RecordFailure(string(accountType), acc.ID, requestedModel, reqCaps.Modalities, recordClass.Retryable())
 			}
 			if resp.StatusCode == http.StatusTooManyRequests {
-				providerErr := classifyAntigravityError(resp.StatusCode, errBody)
-				if providerErr.Class != ProviderErrorQuota {
+				providerErr := errclass.ClassifyAntigravity(resp.StatusCode, errBody)
+				if providerErr.Class != errclass.ProviderQuota {
 					// A bare 429 is not proof of exhausted quota. Preserve the
 					// original status without cooling or rerouting the account.
 					errClass = errclass.Fatal
@@ -325,7 +326,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				continue
 			}
 
-			if provider.WireFormat() == WireResponses && isCodexVoiceAccessDenied(errBody) {
+			if provider.WireFormat() == WireResponses && codexrequest.IsVoiceAccessDenied(errBody) {
 				// AVAS voice entitlement is account-independent for this pool. Retrying
 				// every account only delays the same terminal response and leaves the
 				// caller holding a Location header without a valid SDP answer.

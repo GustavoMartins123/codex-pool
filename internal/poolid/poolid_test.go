@@ -19,3 +19,13 @@ func TestSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinRoundTripsThroughSplit(t *testing.T) {
+	id := Join("alice", "laptop")
+	if id != "alice-c-laptop" {
+		t.Fatalf("Join = %q", id)
+	}
+	if principal, client := Split(id); principal != "alice" || client != "laptop" {
+		t.Fatalf("Split(Join) = (%q, %q)", principal, client)
+	}
+}

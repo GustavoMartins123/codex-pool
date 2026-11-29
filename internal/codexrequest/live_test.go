@@ -1,4 +1,4 @@
-package main
+package codexrequest
 
 import (
 	"bytes"
@@ -9,18 +9,18 @@ import (
 )
 
 func TestCodexRealtimeCallIdentity(t *testing.T) {
-	if got := codexRealtimeCallIDFromLocation("https://api.openai.com/v1/realtime/calls/rtc_test?foo=bar"); got != "rtc_test" {
+	if got := CallIDFromLocation("https://api.openai.com/v1/realtime/calls/rtc_test?foo=bar"); got != "rtc_test" {
 		t.Fatalf("location call ID = %q, want rtc_test", got)
 	}
-	if got := codexRealtimeCallIDFromRequest("/v1/realtime", url.Values{"call_id": []string{"rtc_test"}}); got != "rtc_test" {
+	if got := CallIDFromRequest("/v1/realtime", url.Values{"call_id": []string{"rtc_test"}}); got != "rtc_test" {
 		t.Fatalf("query call ID = %q, want rtc_test", got)
 	}
 	for _, path := range []string{"/live/rtc_test", "/v1/live/rtc_test"} {
-		if got := codexRealtimeCallIDFromRequest(path, nil); got != "rtc_test" {
+		if got := CallIDFromRequest(path, nil); got != "rtc_test" {
 			t.Fatalf("live path %s call ID = %q, want rtc_test", path, got)
 		}
 	}
-	if got := codexRealtimeCallPinKey("rtc_test"); got != "realtime-call:rtc_test" {
+	if got := CallPinKey("rtc_test"); got != "realtime-call:rtc_test" {
 		t.Fatalf("pin key = %q", got)
 	}
 }
@@ -38,7 +38,7 @@ func TestRewriteCodexLiveCall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := rewriteCodexLiveCall(body.Bytes(), writer.FormDataContentType())
+	got, err := RewriteLiveCall(body.Bytes(), writer.FormDataContentType())
 	if err != nil {
 		t.Fatalf("rewriteCodexLiveCall: %v", err)
 	}

@@ -193,7 +193,7 @@ func tracePayloadFromResponse(resp *http.Response, body []byte, limit int64, inc
 	payload := &claudeTracePayload{
 		Headers: traceHeaderSnapshot(resp.Header, includeSecrets),
 	}
-	payload.Body, payload.BodyBytes, payload.BodyTruncated = traceBodyString(bodyForInspection(nil, body), limit)
+	payload.Body, payload.BodyBytes, payload.BodyTruncated = traceBodyString(httpwire.BodyForInspection(nil, body), limit)
 	if resp.Request != nil {
 		payload.Method = resp.Request.Method
 		payload.Path = resp.Request.URL.Path

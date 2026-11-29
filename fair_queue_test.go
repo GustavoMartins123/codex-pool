@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/poolid"
 	"github.com/coder/websocket"
 )
 
@@ -213,7 +214,7 @@ func TestIdleWebSocketDoesNotHoldFairQueueCapacity(t *testing.T) {
 func TestFairQueueRevalidatesRevokedCredentials(t *testing.T) {
 	p, client := testPolicyPassport(t)
 	const secret = "queue-test-jwt-secret-long-enough"
-	identity := client.PrincipalID + "-c-" + client.ID
+	identity := poolid.Join(client.PrincipalID, client.ID)
 	token := generateClaudePoolToken(secret, identity)
 	r := httptest.NewRequest("POST", "/v1/responses", nil)
 	r.Header.Set("Authorization", "Bearer "+token)

@@ -1,4 +1,4 @@
-package main
+package compaction
 
 import (
 	"bytes"
@@ -12,14 +12,17 @@ import (
 	"strings"
 	"time"
 
-	"codex-pool-proxy/internal/compaction"
+	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/sse"
 )
 
-const compactionTrigger = "compaction_trigger"
-const compactIdleTimeout = 120 * time.Second
+const triggerType = "compaction_trigger"
+const idleTimeout = 120 * time.Second
 
-func compactHTTPResponse(resp *http.Response, cancel context.CancelFunc) error {
+// CollectHTTPResponse reads a successful compaction event stream and replaces
+// the response body with the final JSON object. Error responses pass through.
+func CollectHTTPResponse(resp *http.Response, cancel context.CancelFunc) error {
 	if resp.StatusCode >= http.StatusBadRequest {
 		return nil
 	}
@@ -28,8 +31,8 @@ func compactHTTPResponse(resp *http.Response, cancel context.CancelFunc) error {
 		return errors.New("compaction upstream did not return an event stream")
 	}
 
-	reader := sse.NewIdleTimeoutReader(resp.Body, compactIdleTimeout, cancel)
-	body, err := compaction.ReadResponse(reader)
+	reader := sse.NewIdleTimeoutReader(resp.Body, idleTimeout, cancel)
+	body, err := ReadResponse(reader)
 	reader.Close()
 	if err != nil {
 		return fmt.Errorf("compaction response: %w", err)
@@ -42,8 +45,9 @@ func compactHTTPResponse(resp *http.Response, cancel context.CancelFunc) error {
 	return nil
 }
 
-func isCompactPath(path string) bool {
-	switch normalizeNoopPath(path) {
+// IsPath reports whether path is a Responses compaction endpoint.
+func IsPath(path string) bool {
+	switch httpwire.NormalizePath(path) {
 	case "/v1/responses/compact", "/responses/compact", "/backend-api/codex/responses/compact":
 		return true
 	default:
@@ -51,7 +55,7 @@ func isCompactPath(path string) bool {
 	}
 }
 
-func compactTurnMetadata(raw string) (string, error) {
+func turnMetadata(raw string) (string, error) {
 	var metadata map[string]any
 	_ = json.Unmarshal([]byte(raw), &metadata)
 	if metadata == nil {
@@ -62,7 +66,9 @@ func compactTurnMetadata(raw string) (string, error) {
 	return string(encoded), err
 }
 
-func prepareCompactRequest(r *http.Request, obj map[string]any) error {
+// PrepareRequest turns a compaction request into a streamed Responses turn
+// that ends with a compaction trigger item.
+func PrepareRequest(r *http.Request, obj map[string]any) error {
 	if obj == nil {
 		return errors.New("compaction request must be a JSON object")
 	}
@@ -71,7 +77,7 @@ func prepareCompactRequest(r *http.Request, obj map[string]any) error {
 	for _, key := range []string{"text", "tools", "tool_choice"} {
 		delete(obj, key)
 	}
-	prepareResponsesObject(obj)
+	codexrequest.PrepareResponsesObject(obj)
 	input, ok := obj["input"].([]any)
 	if !ok {
 		return errors.New("compaction input must be an array or string")
@@ -80,11 +86,11 @@ func prepareCompactRequest(r *http.Request, obj map[string]any) error {
 	if len(input) > 0 {
 		last, _ = input[len(input)-1].(map[string]any)
 	}
-	if last["type"] != compactionTrigger {
-		obj["input"] = append(input, map[string]any{"type": compactionTrigger})
+	if last["type"] != triggerType {
+		obj["input"] = append(input, map[string]any{"type": triggerType})
 	}
 
-	encoded, err := compactTurnMetadata(r.Header.Get("X-Codex-Turn-Metadata"))
+	encoded, err := turnMetadata(r.Header.Get("X-Codex-Turn-Metadata"))
 	if err != nil {
 		return err
 	}
@@ -92,7 +98,7 @@ func prepareCompactRequest(r *http.Request, obj map[string]any) error {
 	// Current Codex uses the body metadata as canonical; its header omits large inventories.
 	if metadata, _ := obj["client_metadata"].(map[string]any); metadata != nil {
 		if raw, ok := metadata["x-codex-turn-metadata"].(string); ok {
-			metadata["x-codex-turn-metadata"], err = compactTurnMetadata(raw)
+			metadata["x-codex-turn-metadata"], err = turnMetadata(raw)
 			if err != nil {
 				return err
 			}
@@ -100,6 +106,6 @@ func prepareCompactRequest(r *http.Request, obj map[string]any) error {
 	}
 	r.Header.Set("Accept", "text/event-stream")
 	r.Header.Del("Content-Length")
-	r.URL.Path = strings.TrimSuffix(normalizeNoopPath(r.URL.Path), "/compact")
+	r.URL.Path = strings.TrimSuffix(httpwire.NormalizePath(r.URL.Path), "/compact")
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 
 	"codex-pool-proxy/internal/claudecode"
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -296,7 +297,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	if resp.StatusCode == http.StatusForbidden {
 		// Log the error body for debugging
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		decompressed := bodyForInspection(nil, errBody) // nil request - will auto-detect gzip
+		decompressed := httpwire.BodyForInspection(nil, errBody) // nil request - will auto-detect gzip
 		log.Printf("[%s] account %s got %d from %s, body=%s", reqID, acc.ID, resp.StatusCode, outReq.URL.Host, safeText(decompressed))
 		// Replace body so client still gets the error
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
@@ -329,7 +330,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	respContentType := resp.Header.Get("Content-Type")
 	isSSE := provider.DetectsSSE(r.URL.Path, respContentType)
 	var codexJSON bool
-	if !isSSE && provider.WireFormat() == WireResponses && isCodexResponsesPath(r.URL.Path) {
+	if !isSSE && provider.WireFormat() == WireResponses && codexrequest.IsResponsesPath(r.URL.Path) {
 		response, err := hostedmcp.FilterNonStreamingResponse(resp)
 		if err != nil {
 			http.Error(w, "hosted MCP response filtering error", http.StatusBadGateway)

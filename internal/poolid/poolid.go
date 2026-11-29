@@ -12,3 +12,8 @@ func Split(identity string) (string, string) {
 	}
 	return identity, ""
 }
+
+// Join builds the credential-scoped ID that Split parses.
+func Join(principal, client string) string {
+	return principal + "-c-" + client
+}

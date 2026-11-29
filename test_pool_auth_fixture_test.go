@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/requestlog"
 	"go.etcd.io/bbolt"
 )
@@ -105,7 +106,7 @@ func testPoolIdentity(t *testing.T, h *proxyHandler, subject string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return subject + "-c-" + clientID
+	return poolid.Join(subject, clientID)
 }
 
 func testPoolFixtureClientIDLocked(h *proxyHandler, identity string) (string, error) {
@@ -178,11 +179,11 @@ func prepareTestPoolCredentialRequest(h *proxyHandler, r *http.Request) error {
 			}
 			r.AddCookie(&http.Cookie{Name: "pool_session", Value: session})
 		} else {
-			r.Header.Set("X-Pool-Token", generateClaudePoolToken(secret, identity+"-c-"+clientID))
+			r.Header.Set("X-Pool-Token", generateClaudePoolToken(secret, poolid.Join(identity, clientID)))
 		}
 		return nil
 	}
-	issued := generateClaudePoolToken(secret, identity+"-c-"+clientID)
+	issued := generateClaudePoolToken(secret, poolid.Join(identity, clientID))
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		r.Header.Set("Authorization", "Bearer "+issued)
 	} else if r.Header.Get("X-Api-Key") != "" {

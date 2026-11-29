@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/effortcap"
+	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 	"github.com/google/uuid"
 )
@@ -173,7 +174,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 				respondJSONError(w, 403, "creating sessions requires the mobile app")
 				return
 			}
-			if err := h.authorizeSessionModel(principal.ID+"-c-"+client.ID, &q); err != nil {
+			if err := h.authorizeSessionModel(poolid.Join(principal.ID, client.ID), &q); err != nil {
 				sessionHTTPError(w, err)
 				return
 			}
@@ -247,7 +248,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		turn, err := b.startTurn(principal.ID, id, q, func(settings *runnerproto.CreateSession) error {
-			return h.authorizeSessionModel(principal.ID+"-c-"+client.ID, settings)
+			return h.authorizeSessionModel(poolid.Join(principal.ID, client.ID), settings)
 		})
 		if err != nil {
 			sessionHTTPError(w, err)

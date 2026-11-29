@@ -15,6 +15,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"codex-pool-proxy/internal/bruteforce"
+	"codex-pool-proxy/internal/poolid"
 )
 
 func testUsageStore(t *testing.T) *usageStore {
@@ -107,7 +108,7 @@ func TestRetirementRevokesOrphanLegacyClientsAndMarksWithoutFile(t *testing.T) {
 	p.mu.Unlock()
 	_ = client
 
-	identity := principal.ID + "-c-" + orphan.ID
+	identity := poolid.Join(principal.ID, orphan.ID)
 	oldUser := &PoolUser{ID: identity, Email: "orphan@pool.local", PlanType: "pro", CreatedAt: time.Now()}
 	oldClaude, err := generateClaudeAuth(secret, oldUser)
 	if err != nil {
@@ -1027,7 +1028,7 @@ func TestCredentialCutoffInvalidatesEveryEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := principal.ID + "-c-" + client.ID
+	identity := poolid.Join(principal.ID, client.ID)
 	oldUser := &PoolUser{ID: identity, Email: "dave@pool.local", PlanType: "pro", CreatedAt: time.Now()}
 	oldCodex, err := generateCodexAuth("test-jwt-secret", oldUser)
 	if err != nil {
@@ -1100,7 +1101,7 @@ func TestSignedRefreshCutoffsAndLegacyRefreshRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := principal.ID + "-c-" + client.ID
+	identity := poolid.Join(principal.ID, client.ID)
 	legacy := "poolrt_" + identity + "_legacy"
 	if _, _, _, ok := parsePoolRefreshToken("test-jwt-secret", legacy); ok {
 		t.Fatal("legacy unsigned refresh token was accepted")

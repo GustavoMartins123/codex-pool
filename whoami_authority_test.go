@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 func TestWhoamiUsesLivePassportCredential(t *testing.T) {
@@ -20,7 +22,7 @@ func TestWhoamiUsesLivePassportCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := principal.ID + "-c-" + client.ID
+	identity := poolid.Join(principal.ID, client.ID)
 	h := &proxyHandler{passportConfig: resolvePassportConfig(ConfigFile{}), cfg: &config{}, passport: passport}
 	check := func(token, want string) {
 		t.Helper()
@@ -48,7 +50,7 @@ func TestWhoamiUsesLivePassportCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondIdentity := principal.ID + "-c-" + second.ID
+	secondIdentity := poolid.Join(principal.ID, second.ID)
 	preCutoff := generateClaudePoolTokenAt(h.passportConfig.jwtSecret, secondIdentity, time.Now().Add(-time.Minute))
 	check(preCutoff, "pool_user")
 	if _, err := passport.setPrincipalStatus("operator", principal.ID, PrincipalSuspended); err != nil {

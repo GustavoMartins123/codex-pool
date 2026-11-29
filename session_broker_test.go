@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -95,7 +96,7 @@ func TestClaimReleaseAndCancelledApprovalRemainConsistent(t *testing.T) {
 	if err := b.releaseClaim(r, s.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := b.store.credentialState(principal + "-c-" + client); ok {
+	if _, _, ok := b.store.credentialState(poolid.Join(principal, client)); ok {
 		t.Fatal("released claim credential stayed valid")
 	}
 	if err := b.claim(r, s.ID); err != nil {
@@ -178,7 +179,7 @@ func TestSessionLeaseReattachApprovalTimeoutAndCancellation(t *testing.T) {
 	if state.State != "closed" || state.ClosedReason != "cancelled" {
 		t.Fatalf("close=%s/%s", state.State, state.ClosedReason)
 	}
-	if _, _, ok := b.store.credentialState(principal + "-c-" + b.sessions[s.ID].LLMClientID); ok {
+	if _, _, ok := b.store.credentialState(poolid.Join(principal, b.sessions[s.ID].LLMClientID)); ok {
 		t.Fatal("closed session LLM credential remained valid")
 	}
 }

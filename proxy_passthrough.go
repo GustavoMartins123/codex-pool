@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/requestlog"
@@ -48,7 +50,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	streamBody := httpwire.ShouldStreamBody(r, h.cfg.maxInMemoryBodyBytes)
-	if providerType == AccountTypeCodex && (codexPassthroughNeedsBodyRewrite(path) || isCodexResponsesPath(path)) {
+	if providerType == AccountTypeCodex && (codexrequest.NeedsBodyRewrite(path) || codexrequest.IsResponsesPath(path)) {
 		streamBody = false
 	}
 	if streamBody {
@@ -76,9 +78,9 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 
 	passthroughTranslateDir := wire.TranslateNone
-	compactRequest := providerType == AccountTypeCodex && r.Method == http.MethodPost && isCompactPath(path)
+	compactRequest := providerType == AccountTypeCodex && r.Method == http.MethodPost && compaction.IsPath(path)
 	if compactRequest {
-		decoded, changed, err := decodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes)
+		decoded, changed, err := httpwire.DecodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -91,7 +93,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 			http.Error(w, "compaction request must be a JSON object", http.StatusBadRequest)
 			return
 		}
-		if err := prepareCompactRequest(r, obj); err != nil {
+		if err := compaction.PrepareRequest(r, obj); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -110,7 +112,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 		} else if strings.HasPrefix(originalPath, "/v1/messages") {
 			passthroughTranslateDir = wire.TranslateClaudeToResponses
 		}
-		path, bodyBytes, err = codexPassthroughRewrite(path, bodyBytes)
+		path, bodyBytes, err = codexrequest.Rewrite(path, bodyBytes)
 		if err != nil {
 			http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
 			return
@@ -118,7 +120,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 		targetBase = provider.UpstreamURL(path)
 		r = r.Clone(r.Context())
 		r.URL.Path = path
-		if isCodexResponsesPath(path) {
+		if codexrequest.IsResponsesPath(path) {
 			bodyBytes, _, err = hostedmcp.FilterRequestJSON(bodyBytes)
 			if err != nil {
 				http.Error(w, "hosted MCP request filtering error: "+err.Error(), http.StatusBadRequest)
@@ -144,7 +146,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 	if h.cfg.logBodies && len(bodySample) > 0 {
 		logSample := bodySample
-		if providerType == AccountTypeCodex && isCodexResponsesPath(r.URL.Path) {
+		if providerType == AccountTypeCodex && codexrequest.IsResponsesPath(r.URL.Path) {
 			logSample = bodyBytes
 			if h.cfg.bodyLogLimit > 0 && int64(len(logSample)) > h.cfg.bodyLogLimit {
 				logSample = logSample[:h.cfg.bodyLogLimit]
@@ -211,7 +213,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 	defer resp.Body.Close()
 	if compactRequest {
-		if err := compactHTTPResponse(resp, cancel); err != nil {
+		if err := compaction.CollectHTTPResponse(resp, cancel); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -229,7 +231,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	if isSSE && resp.StatusCode >= 400 && !strings.Contains(strings.ToLower(respContentType), "text/event-stream") {
 		isSSE = false
 	}
-	if providerType == AccountTypeCodex && isCodexResponsesPath(r.URL.Path) && !isSSE {
+	if providerType == AccountTypeCodex && codexrequest.IsResponsesPath(r.URL.Path) && !isSSE {
 		if _, err := hostedmcp.FilterNonStreamingResponse(resp); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return

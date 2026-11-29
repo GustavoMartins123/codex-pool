@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/credstore"
+	"codex-pool-proxy/internal/poolid"
 )
 
 // TestAntigravityCLISmokeChain simulates the Antigravity CLI (agy) in Gemini
@@ -92,7 +93,7 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createGuest: %v", err)
 	}
-	identity := principal.ID + "-c-" + client.ID
+	identity := poolid.Join(principal.ID, client.ID)
 	apiKey := generateGeminiAPIKey(jwtSecret, &PoolUser{ID: identity, Email: "agy@pool.local", PlanType: "pro", CreatedAt: time.Now()})
 
 	upstreamBase, _ := url.Parse(upstream.URL)
@@ -474,7 +475,7 @@ func TestAntigravityCLIConversationStaysOnItsAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createGuest: %v", err)
 	}
-	apiKey := generateGeminiAPIKey(jwtSecret, &PoolUser{ID: principal.ID + "-c-" + client.ID, Email: "agy@pool.local", PlanType: "pro", CreatedAt: time.Now()})
+	apiKey := generateGeminiAPIKey(jwtSecret, &PoolUser{ID: poolid.Join(principal.ID, client.ID), Email: "agy@pool.local", PlanType: "pro", CreatedAt: time.Now()})
 
 	upstreamBase, _ := url.Parse(upstream.URL)
 	accountA := &Account{Type: AccountTypeAntigravity, ID: "agy-pin-a", AccessToken: "token-a", google: googleAccountState{ProjectID: "proj-a"}, PlanType: "pro"}

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
@@ -663,7 +664,7 @@ func (s *codexRelayState) inspectUpstream(data []byte) ([]byte, error) {
 }
 
 func (s *codexRelayState) contextEnabled() bool {
-	return isCodexResponsesPath(s.opts.RequestPath)
+	return codexrequest.IsResponsesPath(s.opts.RequestPath)
 }
 
 func (s *codexRelayState) writeContextError(err error) error {

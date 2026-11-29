@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
@@ -60,7 +62,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 ) (retryWithCyberAccount bool) {
 	acc, sampleBuf := opts.account, opts.sample
 	if opts.compact {
-		if err := compactHTTPResponse(resp, cancel); err != nil {
+		if err := compaction.CollectHTTPResponse(resp, cancel); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return false
 		}
@@ -121,7 +123,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 			opts.isSSE = false
 		}
 	}
-	if opts.provider.WireFormat() == WireResponses && isCodexResponsesPath(r.URL.Path) && !opts.isSSE {
+	if opts.provider.WireFormat() == WireResponses && codexrequest.IsResponsesPath(r.URL.Path) && !opts.isSSE {
 		response, err := hostedmcp.FilterNonStreamingResponse(resp)
 		if err != nil {
 			resp.Body.Close()

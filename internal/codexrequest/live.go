@@ -1,4 +1,4 @@
-package main
+package codexrequest
 
 import (
 	"bytes"
@@ -8,25 +8,25 @@ import (
 	"mime/multipart"
 	"net/url"
 	"strings"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
-// rewriteCodexLiveCall adapts the public Live SDP multipart shape to the
-// ChatGPT OAuth backend's {sdp, session} JSON request shape.
-const codexRealtimeCallPinPrefix = "realtime-call:"
+const callPinPrefix = "realtime-call:"
 
-func codexRealtimeCallPinKey(callID string) string {
+func CallPinKey(callID string) string {
 	callID = strings.TrimSpace(callID)
 	if callID == "" {
 		return ""
 	}
-	return codexRealtimeCallPinPrefix + callID
+	return callPinPrefix + callID
 }
 
-func codexRealtimeCallIDFromRequest(path string, query url.Values) string {
+func CallIDFromRequest(path string, query url.Values) string {
 	if callID := strings.TrimSpace(query.Get("call_id")); callID != "" {
 		return callID
 	}
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	for _, prefix := range []string{"/live/", "/v1/live/"} {
 		if strings.HasPrefix(path, prefix) {
 			return strings.TrimSpace(strings.TrimPrefix(path, prefix))
@@ -35,7 +35,7 @@ func codexRealtimeCallIDFromRequest(path string, query url.Values) string {
 	return ""
 }
 
-func codexRealtimeCallIDFromLocation(location string) string {
+func CallIDFromLocation(location string) string {
 	location = strings.TrimSpace(location)
 	if location == "" {
 		return ""
@@ -53,17 +53,19 @@ func codexRealtimeCallIDFromLocation(location string) string {
 	return ""
 }
 
-func isCodexVoiceAccessDenied(body []byte) bool {
+func IsVoiceAccessDenied(body []byte) bool {
 	lower := strings.ToLower(string(body))
 	return strings.Contains(lower, "voice session access denied")
 }
 
-func isCodexRealtimeCallCreatePath(path string) bool {
-	path = normalizeNoopPath(path)
+func IsCallCreatePath(path string) bool {
+	path = httpwire.NormalizePath(path)
 	return path == "/v1/realtime/calls" || path == "/live" || path == "/v1/live"
 }
 
-func rewriteCodexLiveCall(body []byte, contentType string) ([]byte, error) {
+// RewriteLiveCall adapts the public Live SDP multipart shape to the
+// ChatGPT OAuth backend's {sdp, session} JSON request shape.
+func RewriteLiveCall(body []byte, contentType string) ([]byte, error) {
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil || !strings.EqualFold(mediaType, "multipart/form-data") {
 		return nil, fmt.Errorf("GPT Live requires multipart/form-data with sdp and session parts")

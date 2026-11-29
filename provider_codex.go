@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/account"
+	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/httpwire"
 )
 
 // CodexProvider handles OpenAI Codex accounts.
@@ -363,24 +365,24 @@ func (p *CodexProvider) UpstreamURL(path string) *url.URL {
 // isCodexRealtimePath is intentionally restricted to the native Realtime
 // transports so ordinary /v1 requests retain their existing ChatGPT routing.
 func isCodexRealtimePath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	return path == "/v1/realtime" ||
 		strings.HasPrefix(path, "/v1/realtime/") ||
 		isCodexLivePath(path)
 }
 
 func isCodexPublicLivePath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	return path == "/live" || strings.HasPrefix(path, "/live/")
 }
 
 func isCodexLegacyLivePath(path string) bool {
-	path = normalizeNoopPath(path)
+	path = httpwire.NormalizePath(path)
 	return path == "/v1/live" || strings.HasPrefix(path, "/v1/live/")
 }
 
 func isCodexLegacyLiveCallCreatePath(path string) bool {
-	return normalizeNoopPath(path) == "/v1/live"
+	return httpwire.NormalizePath(path) == "/v1/live"
 }
 
 func isCodexLivePath(path string) bool {
@@ -399,7 +401,7 @@ func (p *CodexProvider) NormalizePath(path string) string {
 	if contextRoute(path) {
 		return nativeContextPath(path)
 	}
-	normalized := normalizeNoopPath(path)
+	normalized := httpwire.NormalizePath(path)
 	if normalized == "/live" {
 		return "/v1/live"
 	}
@@ -412,7 +414,7 @@ func (p *CodexProvider) NormalizePath(path string) string {
 	if strings.HasPrefix(normalized, "/v1/live/") {
 		return normalized
 	}
-	if mapped := mapResponsesPath(path); mapped != "" {
+	if mapped := codexrequest.MapResponsesPath(path); mapped != "" {
 		return mapped
 	}
 	if strings.HasPrefix(path, "/v1/responses/") {

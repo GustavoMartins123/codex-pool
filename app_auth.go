@@ -10,6 +10,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/poolid"
 )
 
 const appTokenIssuer = "codex-pool"
@@ -135,7 +137,7 @@ func (h *proxyHandler) authenticateAppRequest(r *http.Request) (*Principal, *Cli
 	if err != nil || !token.Valid || claims.IssuedAt == nil || claims.Subject == "" || claims.ClientID == "" {
 		return nil, nil
 	}
-	identity := claims.Subject + "-c-" + claims.ClientID
+	identity := poolid.Join(claims.Subject, claims.ClientID)
 	principal, client, ok := h.passport.credentialState(identity)
 	if !ok || client.Purpose != appClientPurpose || claims.PasswordChangedAt != principal.PasswordChangedAt.UTC().Format(time.RFC3339Nano) {
 		return nil, nil
@@ -155,7 +157,7 @@ func (h *proxyHandler) authenticateMemberRequest(r *http.Request) (*Principal, *
 		if principal == nil {
 			return nil, nil, ""
 		}
-		return principal, nil, principal.ID + "-c-" + client.ID
+		return principal, nil, poolid.Join(principal.ID, client.ID)
 	}
 	if h.passport == nil {
 		return nil, nil, ""
@@ -224,7 +226,7 @@ func (h *proxyHandler) handleAppCatalog(w http.ResponseWriter, r *http.Request) 
 		respondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
 		return
 	}
-	visible, err := h.memberQuotaSnapshot(principal.ID+"-c-"+client.ID, time.Now().UTC())
+	visible, err := h.memberQuotaSnapshot(poolid.Join(principal.ID, client.ID), time.Now().UTC())
 	if err != nil {
 		respondJSONError(w, http.StatusServiceUnavailable, "catalog authorization unavailable")
 		return
