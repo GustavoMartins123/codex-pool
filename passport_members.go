@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/secrethash"
 	"go.etcd.io/bbolt"
 )
 
@@ -107,7 +108,7 @@ func (p *PassportStore) createMemberLink(actorID, email, displayName, purpose st
 	if err != nil {
 		return nil, err
 	}
-	digest := hashToken(token)
+	digest := secrethash.Sum(token)
 	now := time.Now().UTC()
 	link := memberRecoveryLink{
 		ID: id, PrincipalID: principal.ID, Purpose: purpose,
@@ -242,7 +243,7 @@ func memberLinkUsable(link memberRecoveryLink, principal *Principal, now time.Ti
 // memberLinkStatus answers whether a recovery token may still be redeemed.
 // It never hashes passwords: unknown tokens only cost a digest comparison.
 func (p *PassportStore) memberLinkStatus(token string) (memberRecoveryLink, bool) {
-	link, found := p.memberLinkByDigest(hashToken(strings.TrimSpace(token)))
+	link, found := p.memberLinkByDigest(secrethash.Sum(strings.TrimSpace(token)))
 	if !found {
 		return link, false
 	}
@@ -349,7 +350,7 @@ func (p *PassportStore) redeemMemberLink(token, password string) (*Principal, st
 		return nil, "", "", errors.New("password must be at least 12 characters")
 	}
 	// Cheap digest lookup first: invalid tokens must never reach Argon2.
-	digest := hashToken(strings.TrimSpace(token))
+	digest := secrethash.Sum(strings.TrimSpace(token))
 	link, found := p.memberLinkByDigest(digest)
 	now := time.Now().UTC()
 	if !found || !memberLinkUsable(link, p.principal(link.PrincipalID), now) {

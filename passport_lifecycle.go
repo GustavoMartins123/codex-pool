@@ -12,6 +12,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"codex-pool-proxy/internal/effortcap"
+	"codex-pool-proxy/internal/secrethash"
 )
 
 func nextCredentialCutoff(now time.Time) time.Time {
@@ -23,7 +24,7 @@ func (p *PassportStore) rotateClientSecret(c *ClientCredential) error {
 	if err != nil {
 		return err
 	}
-	digest := hashToken(token)
+	digest := secrethash.Sum(token)
 	ciphertext, err := p.seal("client", c.ID, c.PrincipalID, token)
 	if err != nil {
 		return err
@@ -476,7 +477,7 @@ func (p *PassportStore) rotateGuestLink(actor *Principal, principalID string) (s
 	if err != nil {
 		return "", err
 	}
-	digest := hashToken(token)
+	digest := secrethash.Sum(token)
 	oldDigest := link.TokenDigest
 	link.TokenDigest = hex.EncodeToString(digest[:])
 	link.TokenCiphertext, err = p.seal("join", link.ID, principalID, token)

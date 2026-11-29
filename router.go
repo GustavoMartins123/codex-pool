@@ -10,6 +10,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/secrethash"
 )
 
 // isCodexAppsMCPPath matches the streamable-HTTP endpoint Codex uses for the
@@ -194,7 +195,7 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 			respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 			return false
 		}
-		if secureSecretEquals(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
+		if secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
 			if h.bruteForce != nil {
 				h.bruteForce.RecordSuccess(ip)
 			}
@@ -260,7 +261,7 @@ func (h *proxyHandler) checkMemberOrAdminAuth(w http.ResponseWriter, r *http.Req
 		http.Error(w, "too many failed attempts, try again later", http.StatusTooManyRequests)
 		return false
 	}
-	if h.cfg.adminToken != "" && secureSecretEquals(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
+	if h.cfg.adminToken != "" && secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
 		if h.bruteForce != nil {
 			h.bruteForce.RecordSuccess(ip)
 		}
@@ -276,7 +277,7 @@ func (h *proxyHandler) checkMemberOrAdminAuth(w http.ResponseWriter, r *http.Req
 type providerContributionActorKey struct{}
 
 func (h *proxyHandler) checkProviderContributionAuth(w http.ResponseWriter, r *http.Request) bool {
-	if h.cfg != nil && h.cfg.adminToken != "" && secureSecretEquals(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
+	if h.cfg != nil && h.cfg.adminToken != "" && secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
 		if !h.checkAdminAuth(w, r) {
 			return false
 		}
@@ -346,7 +347,7 @@ func (h *proxyHandler) isOperatorRequest(r *http.Request) bool {
 			return true
 		}
 	}
-	if h.cfg.adminToken != "" && secureSecretEquals(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
+	if h.cfg.adminToken != "" && secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
 		return true
 	}
 	return false

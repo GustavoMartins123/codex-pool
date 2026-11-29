@@ -24,6 +24,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/secrethash"
 )
 
 const (
@@ -66,7 +67,7 @@ func (p *PassportStore) mintConfigDownloadNonce(client *ClientCredential) (strin
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	nonceDigest := hashToken(nonce)
+	nonceDigest := secrethash.Sum(nonce)
 	digest := hex.EncodeToString(nonceDigest[:])
 	err = p.db.Update(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(bucketConfigNonces))
@@ -91,7 +92,7 @@ func (p *PassportStore) peekConfigDownloadNonce(nonce string) *ClientCredential 
 	if nonce == "" {
 		return nil
 	}
-	nonceDigest := hashToken(nonce)
+	nonceDigest := secrethash.Sum(nonce)
 	digest := hex.EncodeToString(nonceDigest[:])
 	var clientID, principalID string
 	if p.db.View(func(tx *bbolt.Tx) error {
@@ -124,7 +125,7 @@ func (p *PassportStore) redeemConfigDownloadNonce(nonce string) *ClientCredentia
 	if nonce == "" {
 		return nil
 	}
-	nonceDigest := hashToken(nonce)
+	nonceDigest := secrethash.Sum(nonce)
 	digest := hex.EncodeToString(nonceDigest[:])
 	var clientID, principalID string
 	if p.db.Update(func(tx *bbolt.Tx) error {
@@ -492,8 +493,6 @@ func secureID(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func hashToken(s string) [32]byte { return sha256.Sum256([]byte(s)) }
-
 func hashPassword(password string) (string, error) {
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
@@ -639,9 +638,9 @@ func (p *PassportStore) createSession(principalID string) (token, csrf string, e
 		return
 	}
 	now := time.Now()
-	s := passportSession{PrincipalID: principalID, ExpiresAt: now.Add(30 * 24 * time.Hour), CSRFHash: hashToken(csrf)}
+	s := passportSession{PrincipalID: principalID, ExpiresAt: now.Add(30 * 24 * time.Hour), CSRFHash: secrethash.Sum(csrf)}
 	v, _ := json.Marshal(s)
-	h := hashToken(token)
+	h := secrethash.Sum(token)
 	err = p.db.Update(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(bucketPassportSessions))
 		cursor := bucket.Cursor()
@@ -664,7 +663,7 @@ func (p *PassportStore) renewSession(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	csrfCookie, err := r.Cookie("pool_csrf")
-	if err != nil || hashToken(csrfCookie.Value) != session.CSRFHash {
+	if err != nil || secrethash.Sum(csrfCookie.Value) != session.CSRFHash {
 		return
 	}
 	updated := *session
@@ -673,7 +672,7 @@ func (p *PassportStore) renewSession(w http.ResponseWriter, r *http.Request, ses
 	if err != nil {
 		return
 	}
-	digest := hashToken(sessionCookie.Value)
+	digest := secrethash.Sum(sessionCookie.Value)
 	if p.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte(bucketPassportSessions)).Put(digest[:], value) }) != nil {
 		return
 	}
@@ -686,7 +685,7 @@ func (p *PassportStore) authenticate(r *http.Request) (*Principal, *passportSess
 	if err != nil {
 		return nil, nil
 	}
-	h := hashToken(c.Value)
+	h := secrethash.Sum(c.Value)
 	var s passportSession
 	if p.db.View(func(tx *bbolt.Tx) error {
 		v := tx.Bucket([]byte(bucketPassportSessions)).Get(h[:])
@@ -812,7 +811,7 @@ func (p *PassportStore) createClient(principalID, label string, expires *time.Ti
 		return nil, err
 	}
 	c := &ClientCredential{ID: idRaw, PrincipalID: principalID, Label: label, Status: "active", ExpiresAt: expires, DownloadToken: dl, CreatedAt: time.Now().UTC()}
-	digest := hashToken(dl)
+	digest := secrethash.Sum(dl)
 	c.DownloadDigest = hex.EncodeToString(digest[:])
 	sealed, err := p.seal("client", c.ID, c.PrincipalID, dl)
 	if err != nil {
