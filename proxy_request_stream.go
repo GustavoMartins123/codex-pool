@@ -640,7 +640,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 			if reqSample != nil {
 				reqBody = reqSample.Bytes()
 			}
-			h.writeClaudeTrace(reqID, "passthrough_streamed", "", hashRequestOrigin(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, nil, wire.TranslateNone, nil, err.Error())
+			h.writeClaudeTrace(reqID, "passthrough_streamed", "", clientip.OriginID(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, nil, wire.TranslateNone, nil, err.Error())
 		}
 		h.recent.add(err.Error())
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -656,7 +656,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 		if h.cfg.logBodies && h.cfg.bodyLogLimit > 0 {
 			sampleLimit = h.claudeTraceSampleLimit(h.cfg.bodyLogLimit)
 		}
-		h.attachClaudeTrace(reqID, "passthrough_streamed", "", hashRequestOrigin(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, resp, wire.TranslateNone, &bytes.Buffer{}, sampleLimit)
+		h.attachClaudeTrace(reqID, "passthrough_streamed", "", clientip.OriginID(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, resp, wire.TranslateNone, &bytes.Buffer{}, sampleLimit)
 	}
 
 	if h.cfg.logBodies && reqSample != nil && reqSample.Len() > 0 {

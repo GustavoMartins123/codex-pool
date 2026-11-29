@@ -22,6 +22,7 @@ import (
 	"go.etcd.io/bbolt"
 	"golang.org/x/crypto/argon2"
 
+	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/poolid"
 )
 
@@ -834,7 +835,7 @@ func (h *proxyHandler) originHashSalt() string {
 	if h != nil && h.passport != nil && h.passport.analyticsSalt != "" {
 		salt = h.passport.analyticsSalt
 	} else {
-		salt = poolHashSalt("")
+		salt = clientip.HashSalt("")
 	}
 	var window time.Duration
 	if h != nil && h.cfg != nil {

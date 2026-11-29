@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/hostedmcp"
@@ -206,7 +207,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	resp, err := h.transport.RoundTrip(outReq)
 	if err != nil {
 		if providerType == AccountTypeClaude && h.cfg.claudeTraceEnabled() {
-			h.writeClaudeTrace(reqID, "passthrough", "", hashRequestOrigin(r, h.originHashSalt()), nil, r, bodyBytes, outReq, bodyBytes, nil, wire.TranslateNone, nil, err.Error())
+			h.writeClaudeTrace(reqID, "passthrough", "", clientip.OriginID(r, h.originHashSalt()), nil, r, bodyBytes, outReq, bodyBytes, nil, wire.TranslateNone, nil, err.Error())
 		}
 		h.recent.add(err.Error())
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -224,7 +225,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 		if h.cfg.logBodies && h.cfg.bodyLogLimit > 0 {
 			sampleLimit = h.claudeTraceSampleLimit(h.cfg.bodyLogLimit)
 		}
-		h.attachClaudeTrace(reqID, "passthrough", "", hashRequestOrigin(r, h.originHashSalt()), nil, r, bodyBytes, outReq, bodyBytes, resp, wire.TranslateNone, &bytes.Buffer{}, sampleLimit)
+		h.attachClaudeTrace(reqID, "passthrough", "", clientip.OriginID(r, h.originHashSalt()), nil, r, bodyBytes, outReq, bodyBytes, resp, wire.TranslateNone, &bytes.Buffer{}, sampleLimit)
 	}
 
 	respContentType := resp.Header.Get("Content-Type")

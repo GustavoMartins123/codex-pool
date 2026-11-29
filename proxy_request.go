@@ -156,7 +156,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			h.auditPolicyDecision(admission, "policy.request_admitted", nil)
 		}
 	}
-	originID := hashRequestOrigin(r, h.originHashSalt())
+	originID := clientip.OriginID(r, h.originHashSalt())
 	originIP := clientip.Get(r)
 	if h.store != nil && originID != "" && originIP != "" {
 		storedIP := originIP
