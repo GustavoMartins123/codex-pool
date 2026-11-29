@@ -41,6 +41,72 @@ type zaiLoginSessions struct {
 	byID map[string]*zaiLoginSession
 }
 
+// start stores a new login for actor. It drops the actor's finished logins
+// and anyone's logins expired for over a minute, and refuses (false) while
+// the actor still has a login being exchanged.
+func (s *zaiLoginSessions) start(sessionID, actor string, session *zaiLoginSession) bool {
+	s.Lock()
+	defer s.Unlock()
+	if s.byID == nil {
+		s.byID = make(map[string]*zaiLoginSession)
+	}
+	for id, existing := range s.byID {
+		if existing.actor == actor && existing.status == "exchanging" {
+			return false
+		}
+		if existing.status != "exchanging" && (existing.actor == actor || time.Now().After(existing.expiresAt.Add(time.Minute))) {
+			delete(s.byID, id)
+		}
+	}
+	s.byID[sessionID] = session
+	return true
+}
+
+type zaiPollStep int
+
+const (
+	zaiPollNotFound zaiPollStep = iota
+	zaiPollForbidden
+	zaiPollDone     // the login already has a final status
+	zaiPollExchange // the caller must ask Z.ai, then call finishPoll
+)
+
+// beginPoll checks the login for actor and, while it is pending, marks it as
+// being exchanged and returns its flow credentials.
+func (s *zaiLoginSessions) beginPoll(sessionID, actor string) (session *zaiLoginSession, step zaiPollStep, status map[string]any, flowID, pollToken string) {
+	s.Lock()
+	defer s.Unlock()
+	session = s.byID[sessionID]
+	if session == nil {
+		return nil, zaiPollNotFound, nil, "", ""
+	}
+	if session.actor != actor {
+		return session, zaiPollForbidden, nil, "", ""
+	}
+	if time.Now().After(session.expiresAt) && session.status == "pending" {
+		session.status, session.err = "error", "Z.ai login expired"
+	}
+	if session.status != "pending" {
+		return session, zaiPollDone, zaiLoginStatus(session), "", ""
+	}
+	session.status = "exchanging"
+	return session, zaiPollExchange, nil, session.flowID, session.pollToken
+}
+
+// finishPoll records the Z.ai answer for a login being exchanged.
+func (s *zaiLoginSessions) finishPoll(session *zaiLoginSession, result *zaiLoginResult, err error) map[string]any {
+	s.Lock()
+	defer s.Unlock()
+	if err != nil {
+		session.status, session.err = "error", err.Error()
+	} else if result != nil {
+		session.status, session.accountID, session.email = "complete", result.accountID, result.email
+	} else {
+		session.status = "pending"
+	}
+	return zaiLoginStatus(session)
+}
+
 type zaiEnvelope struct {
 	Code    *int            `json:"code"`
 	Msg     string          `json:"msg"`
@@ -147,25 +213,13 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 		return
 	}
 	actor := providerContributionActor(r)
-	h.zaiLogin.Lock()
-	if h.zaiLogin.byID == nil {
-		h.zaiLogin.byID = make(map[string]*zaiLoginSession)
-	}
-	for id, session := range h.zaiLogin.byID {
-		if session.actor == actor && session.status == "exchanging" {
-			h.zaiLogin.Unlock()
-			httpwire.RespondJSONError(w, http.StatusConflict, "Z.ai login is still being finalized")
-			return
-		}
-		if session.status != "exchanging" && (session.actor == actor || time.Now().After(session.expiresAt.Add(time.Minute))) {
-			delete(h.zaiLogin.byID, id)
-		}
-	}
-	h.zaiLogin.byID[sessionID] = &zaiLoginSession{
+	if !h.zaiLogin.start(sessionID, actor, &zaiLoginSession{
 		actor: actor, pollToken: pollToken, flowID: data.FlowID,
 		expiresAt: time.Unix(data.ExpiresAt, 0), status: "pending",
+	}) {
+		httpwire.RespondJSONError(w, http.StatusConflict, "Z.ai login is still being finalized")
+		return
 	}
-	h.zaiLogin.Unlock()
 	httpwire.RespondJSON(w, map[string]any{"session_id": sessionID, "oauth_url": data.AuthorizeURL, "poll_period": data.PollIntervalSec})
 }
 
@@ -177,43 +231,21 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id is required")
 		return
 	}
-	h.zaiLogin.Lock()
-	session := h.zaiLogin.byID[input.SessionID]
-	if session == nil {
-		h.zaiLogin.Unlock()
+	session, step, status, flowID, pollToken := h.zaiLogin.beginPoll(input.SessionID, providerContributionActor(r))
+	switch step {
+	case zaiPollNotFound:
 		httpwire.RespondJSONError(w, http.StatusNotFound, "OAuth session not found")
 		return
-	}
-	if session.actor != providerContributionActor(r) {
-		h.zaiLogin.Unlock()
+	case zaiPollForbidden:
 		httpwire.RespondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
 		return
-	}
-	if time.Now().After(session.expiresAt) && session.status == "pending" {
-		session.status, session.err = "error", "Z.ai login expired"
-	}
-	if session.status != "pending" {
-		result := zaiLoginStatus(session)
-		h.zaiLogin.Unlock()
-		httpwire.RespondJSON(w, result)
+	case zaiPollDone:
+		httpwire.RespondJSON(w, status)
 		return
 	}
-	session.status = "exchanging"
-	flowID, pollToken := session.flowID, session.pollToken
-	h.zaiLogin.Unlock()
 
 	result, err := h.pollZAILogin(r, flowID, pollToken)
-	h.zaiLogin.Lock()
-	if err != nil {
-		session.status, session.err = "error", err.Error()
-	} else if result != nil {
-		session.status, session.accountID, session.email = "complete", result.accountID, result.email
-	} else {
-		session.status = "pending"
-	}
-	response := zaiLoginStatus(session)
-	h.zaiLogin.Unlock()
-	httpwire.RespondJSON(w, response)
+	httpwire.RespondJSON(w, h.zaiLogin.finishPoll(session, result, err))
 }
 
 func zaiLoginStatus(session *zaiLoginSession) map[string]any {
