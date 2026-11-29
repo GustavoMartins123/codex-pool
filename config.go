@@ -18,6 +18,7 @@ import (
 	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/selfwrite"
 	"codex-pool-proxy/internal/sse"
 	"github.com/BurntSushi/toml"
 )
@@ -382,7 +383,7 @@ func getConfigBool(envKey string, configValue bool, defaultValue bool) bool {
 
 type config struct {
 	vault                  credstore.Vault
-	persistedFiles         *persistedFiles
+	persistedFiles         *selfwrite.Registry
 	ipAccess               clientip.Settings
 	passport               passportConfig
 	configPath             string
