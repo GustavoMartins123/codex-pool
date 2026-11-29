@@ -1,18 +1,15 @@
 package main
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	"codex-pool-proxy/internal/pooltoken"
 )
 
 // PoolUser represents a generated pool user who can use the proxy.
@@ -81,125 +78,10 @@ func (s *PoolUserStore) List() []*PoolUser {
 	return out
 }
 
-// JWT generation
-
 func randomHex(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-func signJWT(secret string, claims map[string]any) (string, error) {
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	payloadBytes, err := json.Marshal(claims)
-	if err != nil {
-		return "", err
-	}
-	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
-	signingInput := header + "." + payload
-
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write([]byte(signingInput))
-	signature := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-
-	return signingInput + "." + signature, nil
-}
-
-// hmacSign creates an HMAC-SHA256 signature for arbitrary data.
-func hmacSign(secret string, data []byte) []byte {
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write(data)
-	return h.Sum(nil)
-}
-
-func generatePoolRefreshToken(secret, identity string, issuedAt time.Time) string {
-	nonce := randomHex(16)
-	issuedUnix := issuedAt.Unix()
-	payload := fmt.Sprintf("%s|%d|%s", identity, issuedUnix, nonce)
-	signature := hex.EncodeToString(hmacSign(secret, []byte(payload)))
-	return fmt.Sprintf("poolrt_%s_%d_%s_%s", identity, issuedUnix, nonce, signature)
-}
-
-func parsePoolRefreshToken(secret, token string) (identity string, issuedAt time.Time, signed, ok bool) {
-	if secret == "" || !strings.HasPrefix(token, "poolrt_") {
-		return "", time.Time{}, false, false
-	}
-	parts := strings.Split(strings.TrimPrefix(token, "poolrt_"), "_")
-	if len(parts) != 4 || parts[0] == "" || parts[2] == "" || parts[3] == "" {
-		return "", time.Time{}, false, false
-	}
-	issuedUnix, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || issuedUnix <= 0 {
-		return "", time.Time{}, false, false
-	}
-	payload := fmt.Sprintf("%s|%d|%s", parts[0], issuedUnix, parts[2])
-	provided, err := hex.DecodeString(parts[3])
-	if err != nil || !hmac.Equal(hmacSign(secret, []byte(payload)), provided) {
-		return "", time.Time{}, false, false
-	}
-	return parts[0], time.Unix(issuedUnix, 0).UTC(), true, true
-}
-
-// validatePoolUserJWT checks if a JWT was signed with our secret and returns the claims.
-func validatePoolUserJWT(secret, token string) (map[string]any, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("invalid JWT format")
-	}
-
-	signingInput := parts[0] + "." + parts[1]
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write([]byte(signingInput))
-	expectedSig := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-
-	if !hmac.Equal([]byte(expectedSig), []byte(parts[2])) {
-		return nil, fmt.Errorf("invalid signature")
-	}
-
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, err
-	}
-
-	var claims map[string]any
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return nil, err
-	}
-
-	// Check expiry
-	if exp, ok := claims["exp"].(float64); ok {
-		if int64(exp) < time.Now().Unix() {
-			return nil, fmt.Errorf("token expired")
-		}
-	}
-
-	return claims, nil
-}
-
-// parsePoolUserToken checks if the Authorization header contains a pool user JWT
-// and returns its composite principal/client identity and signed issue time.
-func parsePoolUserToken(secret, authHeader string) (string, time.Time, bool) {
-	if secret == "" || !strings.HasPrefix(authHeader, "Bearer ") {
-		return "", time.Time{}, false
-	}
-	claims, err := validatePoolUserJWT(secret, strings.TrimPrefix(authHeader, "Bearer "))
-	if err != nil {
-		return "", time.Time{}, false
-	}
-	iss, ok := claims["iss"].(string)
-	if !ok || (iss != "https://auth.openai.com" && iss != "https://accounts.google.com" && iss != "https://auth.anthropic.com") {
-		return "", time.Time{}, false
-	}
-	sub, ok := claims["sub"].(string)
-	if !ok || !strings.HasPrefix(sub, "pool|") {
-		return "", time.Time{}, false
-	}
-	iat, _ := claims["iat"].(float64)
-	issuedAt := time.Time{}
-	if iat > 0 {
-		issuedAt = time.Unix(int64(iat), 0).UTC()
-	}
-	return strings.TrimPrefix(sub, "pool|"), issuedAt, true
 }
 
 // PoolUserGeminiAuth matches the Gemini oauth_creds.json format for pool users.
@@ -264,7 +146,7 @@ func generateCodexAuth(secret string, user *PoolUser) (*CodexAuthJSON, error) {
 		},
 	}
 
-	idToken, err := signJWT(secret, idTokenClaims)
+	idToken, err := pooltoken.SignJWT(secret, idTokenClaims)
 	if err != nil {
 		return nil, err
 	}
@@ -298,12 +180,12 @@ func generateCodexAuth(secret string, user *PoolUser) (*CodexAuthJSON, error) {
 			"email_verified": true,
 		},
 	}
-	accessToken, err := signJWT(secret, accessClaims)
+	accessToken, err := pooltoken.SignJWT(secret, accessClaims)
 	if err != nil {
 		return nil, err
 	}
 
-	refreshToken := generatePoolRefreshToken(secret, user.ID, now)
+	refreshToken := pooltoken.NewRefreshToken(secret, user.ID, now)
 
 	return &CodexAuthJSON{
 		// Codex Desktop resolves auth.json files with OPENAI_API_KEY as API-key
@@ -338,20 +220,14 @@ func generateGeminiAuth(secret string, user *PoolUser) (*PoolUserGeminiAuth, err
 	}
 
 	// Create a JWT for id_token (this is expected to be a JWT)
-	idToken, err := signJWT(secret, claims)
+	idToken, err := pooltoken.SignJWT(secret, claims)
 	if err != nil {
 		return nil, err
 	}
 
 	// Create a Google-like access token (ya29.pool-<base64 payload>)
 	// This format passes Gemini CLI's local validation while being verifiable by our pool
-	payloadBytes, _ := json.Marshal(map[string]any{
-		"user_id": user.ID,
-		"exp":     exp,
-		"iat":     now.Unix(),
-	})
-	sig := hmacSign(secret, payloadBytes)
-	accessToken := fmt.Sprintf("ya29.pool-%s_%s", base64.RawURLEncoding.EncodeToString(payloadBytes), base64.RawURLEncoding.EncodeToString(sig))
+	accessToken := pooltoken.NewGeminiOAuthToken(secret, user.ID, now, now.Add(365*24*time.Hour))
 
 	// Use a Google-like refresh token format
 	refreshToken := fmt.Sprintf("1//pool_%s_%s", user.ID, randomHex(16))
@@ -370,73 +246,7 @@ func generateGeminiAuth(secret string, user *PoolUser) (*PoolUserGeminiAuth, err
 // Format: AIzaSy-pool-<user_id>.<timestamp>.<signature>
 // This bypasses OAuth completely and lets Gemini CLI work with our proxy.
 func generateGeminiAPIKey(secret string, user *PoolUser) string {
-	timestamp := poolCredentialIssuedAt(user).Unix()
-	payload := fmt.Sprintf("%s.%d", user.ID, timestamp)
-	sig := hmacSign(secret, []byte(payload))
-	return fmt.Sprintf("AIzaSy-pool-%s.%d.%s", user.ID, timestamp, base64.RawURLEncoding.EncodeToString(sig)[:16])
-}
-
-// parseGeminiOAuthPoolToken checks a pool-generated Gemini OAuth token and
-// returns its composite principal/client identity and signed issue time.
-func parseGeminiOAuthPoolToken(secret, token string) (string, time.Time, bool) {
-	if secret == "" || !strings.HasPrefix(token, "ya29.pool-") {
-		return "", time.Time{}, false
-	}
-	rest := strings.TrimPrefix(token, "ya29.pool-")
-	if rest == "" {
-		return "", time.Time{}, false
-	}
-	tryParse := func(payloadB64, sigB64 string) (string, time.Time, bool) {
-		payloadBytes, err := base64.RawURLEncoding.DecodeString(payloadB64)
-		if err != nil {
-			return "", time.Time{}, false
-		}
-		providedSig, err := base64.RawURLEncoding.DecodeString(sigB64)
-		if err != nil || !hmac.Equal(hmacSign(secret, payloadBytes), providedSig) {
-			return "", time.Time{}, false
-		}
-		var payload struct {
-			UserID string `json:"user_id"`
-			Exp    int64  `json:"exp"`
-			IAT    int64  `json:"iat"`
-		}
-		if json.Unmarshal(payloadBytes, &payload) != nil || payload.UserID == "" || payload.IAT <= 0 {
-			return "", time.Time{}, false
-		}
-		if payload.Exp > 0 && payload.Exp < time.Now().Unix() {
-			return "", time.Time{}, false
-		}
-		return payload.UserID, time.Unix(payload.IAT, 0).UTC(), true
-	}
-	// Base64url may contain underscores, so only HMAC verification identifies the split.
-	for i := 0; i < len(rest); i++ {
-		if rest[i] != '_' {
-			continue
-		}
-		if identity, issuedAt, ok := tryParse(rest[:i], rest[i+1:]); ok {
-			return identity, issuedAt, true
-		}
-	}
-	return "", time.Time{}, false
-}
-
-func parsePoolGeminiAPIKey(secret, apiKey string) (string, time.Time, bool) {
-	if secret == "" || !strings.HasPrefix(apiKey, "AIzaSy-pool-") {
-		return "", time.Time{}, false
-	}
-	parts := strings.Split(strings.TrimPrefix(apiKey, "AIzaSy-pool-"), ".")
-	if len(parts) != 3 || parts[0] == "" {
-		return "", time.Time{}, false
-	}
-	expectedSig := base64.RawURLEncoding.EncodeToString(hmacSign(secret, []byte(parts[0]+"."+parts[1])))[:16]
-	if !hmac.Equal([]byte(parts[2]), []byte(expectedSig)) {
-		return "", time.Time{}, false
-	}
-	issuedUnix, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || issuedUnix <= 0 {
-		return "", time.Time{}, false
-	}
-	return parts[0], time.Unix(issuedUnix, 0).UTC(), true
+	return pooltoken.NewGeminiAPIKey(secret, user.ID, poolCredentialIssuedAt(user))
 }
 
 // PoolUserClaudeAuth matches the Claude Code credentials format for pool users.
@@ -455,9 +265,9 @@ func generateClaudeAuth(secret string, user *PoolUser) (*PoolUserClaudeAuth, err
 	issuedAt := poolCredentialIssuedAt(user)
 	// Generate a fake sk-ant-oat01 token with embedded pool user info.
 	// Format: sk-ant-oat01-pool-<base64url(userID.timestamp.signature)>
-	accessToken := generateClaudePoolTokenAt(secret, user.ID, issuedAt)
+	accessToken := pooltoken.NewClaudeToken(secret, user.ID, issuedAt)
 
-	refreshToken := generatePoolRefreshToken(secret, user.ID, issuedAt)
+	refreshToken := pooltoken.NewRefreshToken(secret, user.ID, issuedAt)
 
 	return &PoolUserClaudeAuth{
 		AccessToken:  accessToken,
@@ -465,65 +275,4 @@ func generateClaudeAuth(secret string, user *PoolUser) (*PoolUserClaudeAuth, err
 		IDToken:      "", // Claude doesn't use ID token
 		Email:        user.Email,
 	}, nil
-}
-
-// ClaudePoolTokenPrefix is the prefix for pool-generated Claude tokens.
-// These look like real sk-ant-oat01 tokens but have a "pool" marker for detection.
-const ClaudePoolTokenPrefix = "sk-ant-oat01-pool-"
-
-// generateClaudePoolToken creates a fake Claude OAuth token with embedded pool user info.
-// Format: sk-ant-oat01-pool-<base64url(userID.timestamp.signature)>
-func generateClaudePoolToken(secret, userID string) string {
-	return generateClaudePoolTokenAt(secret, userID, time.Now().UTC())
-}
-
-func generateClaudePoolTokenAt(secret, userID string, issuedAt time.Time) string {
-	now := issuedAt.Unix()
-	// Create payload: userID.timestamp
-	payload := fmt.Sprintf("%s.%d", userID, now)
-	// Sign it
-	h := hmac.New(sha256.New, []byte(secret))
-	h.Write([]byte(payload))
-	sig := hex.EncodeToString(h.Sum(nil))[:16] // 16 char signature
-	// Combine and encode
-	data := fmt.Sprintf("%s.%s", payload, sig)
-	encoded := base64.RawURLEncoding.EncodeToString([]byte(data))
-	return ClaudePoolTokenPrefix + encoded
-}
-
-func parseClaudePoolCredential(secret, token string) (string, time.Time, bool) {
-	if secret == "" {
-		return "", time.Time{}, false
-	}
-	var encoded string
-	switch {
-	case strings.HasPrefix(token, ClaudePoolTokenPrefix):
-		encoded = strings.TrimPrefix(token, ClaudePoolTokenPrefix)
-	default:
-		return "", time.Time{}, false
-	}
-	data, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", time.Time{}, false
-	}
-	parts := strings.Split(string(data), ".")
-	if len(parts) != 3 || parts[0] == "" {
-		return "", time.Time{}, false
-	}
-	payload := parts[0] + "." + parts[1]
-	expectedSig := hex.EncodeToString(hmacSign(secret, []byte(payload)))[:16]
-	if !hmac.Equal([]byte(expectedSig), []byte(parts[2])) {
-		return "", time.Time{}, false
-	}
-	issuedUnix, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || issuedUnix <= 0 {
-		return "", time.Time{}, false
-	}
-	return parts[0], time.Unix(issuedUnix, 0).UTC(), true
-}
-
-// parseClaudePoolToken preserves the legacy parser contract for existing callers.
-func parseClaudePoolToken(secret, token string) (string, bool) {
-	identity, _, ok := parseClaudePoolCredential(secret, token)
-	return identity, ok
 }

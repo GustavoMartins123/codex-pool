@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/pooltoken"
 )
 
 func TestSignAndValidateJWT(t *testing.T) {
@@ -15,13 +17,13 @@ func TestSignAndValidateJWT(t *testing.T) {
 		"sub": "pool|test123",
 	}
 
-	token, err := signJWT(secret, claims)
+	token, err := pooltoken.SignJWT(secret, claims)
 	if err != nil {
 		t.Fatalf("signJWT failed: %v", err)
 	}
 
 	// Validate the token
-	validated, err := validatePoolUserJWT(secret, token)
+	validated, err := pooltoken.ValidateJWT(secret, token)
 	if err != nil {
 		t.Fatalf("validatePoolUserJWT failed: %v", err)
 	}
@@ -40,8 +42,8 @@ func TestValidateJWTWrongSecret(t *testing.T) {
 		"iss": "https://auth.openai.com",
 	}
 
-	token, _ := signJWT("secret1", claims)
-	_, err := validatePoolUserJWT("secret2", token)
+	token, _ := pooltoken.SignJWT("secret1", claims)
+	_, err := pooltoken.ValidateJWT("secret2", token)
 	if err == nil {
 		t.Error("expected error for wrong secret")
 	}
@@ -54,8 +56,8 @@ func TestValidateExpiredJWT(t *testing.T) {
 		"iss": "https://auth.openai.com",
 	}
 
-	token, _ := signJWT(secret, claims)
-	_, err := validatePoolUserJWT(secret, token)
+	token, _ := pooltoken.SignJWT(secret, claims)
+	_, err := pooltoken.ValidateJWT(secret, token)
 	if err == nil {
 		t.Error("expected error for expired token")
 	}
@@ -69,10 +71,10 @@ func TestIsPoolUserToken(t *testing.T) {
 		"sub": "pool|abc123",
 	}
 
-	token, _ := signJWT(secret, claims)
+	token, _ := pooltoken.SignJWT(secret, claims)
 	authHeader := "Bearer " + token
 
-	userID, _, isPool := parsePoolUserToken(secret, authHeader)
+	userID, _, isPool := pooltoken.ParseBearer(secret, authHeader)
 	if !isPool {
 		t.Error("expected isPool=true")
 	}
@@ -89,10 +91,10 @@ func TestIsPoolUserTokenWrongIssuer(t *testing.T) {
 		"sub": "pool|abc123",
 	}
 
-	token, _ := signJWT(secret, claims)
+	token, _ := pooltoken.SignJWT(secret, claims)
 	authHeader := "Bearer " + token
 
-	_, _, isPool := parsePoolUserToken(secret, authHeader)
+	_, _, isPool := pooltoken.ParseBearer(secret, authHeader)
 	if isPool {
 		t.Error("expected isPool=false for wrong issuer")
 	}
@@ -132,7 +134,7 @@ func TestGenerateCodexAuth(t *testing.T) {
 	}
 
 	// Verify the tokens are valid JWTs we can parse
-	claims, err := validatePoolUserJWT(secret, auth.Tokens.AccessToken)
+	claims, err := pooltoken.ValidateJWT(secret, auth.Tokens.AccessToken)
 	if err != nil {
 		t.Fatalf("access token validation failed: %v", err)
 	}
@@ -179,7 +181,7 @@ func TestGenerateGeminiAuth(t *testing.T) {
 	}
 
 	// Verify ID token is a pool-signed JWT with Google issuer.
-	claims, err := validatePoolUserJWT(secret, auth.IDToken)
+	claims, err := pooltoken.ValidateJWT(secret, auth.IDToken)
 	if err != nil {
 		t.Fatalf("id token validation failed: %v", err)
 	}
@@ -188,7 +190,7 @@ func TestGenerateGeminiAuth(t *testing.T) {
 	}
 
 	// Verify access token is a pool-generated Google-like token accepted by Gemini CLI.
-	if uid, _, ok := parseGeminiOAuthPoolToken(secret, auth.AccessToken); !ok {
+	if uid, _, ok := pooltoken.ParseGeminiOAuthToken(secret, auth.AccessToken); !ok {
 		t.Fatalf("access token validation failed: not a pool token")
 	} else if uid != user.ID {
 		t.Fatalf("access token validation failed: expected user %q, got %q", user.ID, uid)
@@ -279,30 +281,30 @@ func TestClaudePoolToken_FormatAndBackwardCompatibility(t *testing.T) {
 	userID := "user123"
 
 	tok := generateClaudePoolToken(secret, userID)
-	if !strings.HasPrefix(tok, ClaudePoolTokenPrefix) {
-		t.Fatalf("expected token to start with %q, got %q", ClaudePoolTokenPrefix, tok)
+	if !strings.HasPrefix(tok, pooltoken.ClaudeTokenPrefix) {
+		t.Fatalf("expected token to start with %q, got %q", pooltoken.ClaudeTokenPrefix, tok)
 	}
 	if !strings.HasPrefix(tok, "sk-ant-oat01-") {
 		t.Fatalf("expected token to look like sk-ant-oat01-*, got %q", tok)
 	}
 
 	// Validate parse + auth header helper.
-	if uid, ok := parseClaudePoolToken(secret, tok); !ok || uid != userID {
-		t.Fatalf("parseClaudePoolToken failed: ok=%v uid=%q want=%q", ok, uid, userID)
+	if uid, _, ok := pooltoken.ParseClaudeToken(secret, tok); !ok || uid != userID {
+		t.Fatalf("ParseClaudeToken failed: ok=%v uid=%q want=%q", ok, uid, userID)
 	}
 	if ok, uid := isClaudePoolToken(secret, "Bearer "+tok); !ok || uid != userID {
 		t.Fatalf("isClaudePoolToken failed: ok=%v uid=%q want=%q", ok, uid, userID)
 	}
 
 	// The retired legacy prefix must be rejected outright.
-	legacy := "sk-ant-api-pool-" + strings.TrimPrefix(tok, ClaudePoolTokenPrefix)
-	if uid, ok := parseClaudePoolToken(secret, legacy); ok {
-		t.Fatalf("legacy parseClaudePoolToken accepted retired prefix: uid=%q", uid)
+	legacy := "sk-ant-api-pool-" + strings.TrimPrefix(tok, pooltoken.ClaudeTokenPrefix)
+	if uid, _, ok := pooltoken.ParseClaudeToken(secret, legacy); ok {
+		t.Fatalf("ParseClaudeToken accepted retired prefix: uid=%q", uid)
 	}
 	if ok, uid := isClaudePoolToken(secret, "Bearer "+legacy); ok {
 		t.Fatalf("legacy isClaudePoolToken accepted retired prefix: uid=%q", uid)
 	}
-	if _, _, ok := parseClaudePoolCredential(secret, legacy); ok {
+	if _, _, ok := pooltoken.ParseClaudeToken(secret, legacy); ok {
 		t.Fatal("legacy parseClaudePoolCredential accepted retired prefix")
 	}
 }

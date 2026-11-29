@@ -14,6 +14,7 @@ import (
 
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/pooltoken"
 )
 
 func (h *proxyHandler) serveHealth(w http.ResponseWriter) {
@@ -584,7 +585,7 @@ func (h *proxyHandler) handlePoolUserRefresh(w http.ResponseWriter, refreshToken
 		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "JWT secret not configured")
 		return
 	}
-	identity, issuedAt, signed, ok := parsePoolRefreshToken(secret, refreshToken)
+	identity, issuedAt, signed, ok := pooltoken.ParseRefreshToken(secret, refreshToken)
 	if !ok {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid refresh token")
 		return

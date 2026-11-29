@@ -11,6 +11,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/pooltoken"
 	"codex-pool-proxy/internal/secrethash"
 	"github.com/coder/websocket"
 	"go.etcd.io/bbolt"
@@ -51,29 +52,29 @@ func parsePoolCredentialRequest(r *http.Request, secret string) (identity string
 	if claudeToken == "" {
 		claudeToken = strings.TrimSpace(r.Header.Get("X-Api-Key"))
 	}
-	if identity, issuedAt, ok = parseClaudePoolCredential(secret, claudeToken); ok {
+	if identity, issuedAt, ok = pooltoken.ParseClaudeToken(secret, claudeToken); ok {
 		return identity, issuedAt, "claude", true
 	}
 	geminiKey := r.Header.Get("x-goog-api-key")
 	if geminiKey == "" {
 		geminiKey = r.URL.Query().Get("key")
 	}
-	if identity, issuedAt, ok = parsePoolGeminiAPIKey(secret, geminiKey); ok {
+	if identity, issuedAt, ok = pooltoken.ParseGeminiAPIKey(secret, geminiKey); ok {
 		return identity, issuedAt, "gemini_api_key", true
 	}
-	if identity, issuedAt, ok = parsePoolUserToken(secret, authHeader); ok {
+	if identity, issuedAt, ok = pooltoken.ParseBearer(secret, authHeader); ok {
 		return identity, issuedAt, "jwt", true
 	}
 	if strings.HasPrefix(authHeader, "Bearer ") {
-		if identity, issuedAt, ok = parseGeminiOAuthPoolToken(secret, strings.TrimPrefix(authHeader, "Bearer ")); ok {
+		if identity, issuedAt, ok = pooltoken.ParseGeminiOAuthToken(secret, strings.TrimPrefix(authHeader, "Bearer ")); ok {
 			return identity, issuedAt, "gemini_oauth", true
 		}
 	}
 	if poolToken := strings.TrimSpace(r.Header.Get("X-Pool-Token")); poolToken != "" {
-		if identity, issuedAt, ok = parsePoolUserToken(secret, "Bearer "+poolToken); ok {
+		if identity, issuedAt, ok = pooltoken.ParseBearer(secret, "Bearer "+poolToken); ok {
 			return identity, issuedAt, "jwt", true
 		}
-		if identity, issuedAt, ok = parseClaudePoolCredential(secret, poolToken); ok {
+		if identity, issuedAt, ok = pooltoken.ParseClaudeToken(secret, poolToken); ok {
 			return identity, issuedAt, "claude", true
 		}
 	}

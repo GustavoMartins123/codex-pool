@@ -23,6 +23,7 @@ import (
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/pacing"
+	"codex-pool-proxy/internal/pooltoken"
 	"codex-pool-proxy/internal/pricing"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/secrethash"
@@ -340,7 +341,7 @@ func looksLikeProviderCredential(authHeader string) (bool, AccountType) {
 
 	// Pool-generated Claude tokens should NOT be passed through. The retired
 	// legacy prefix is matched literally so stale tokens never reach upstream.
-	if strings.HasPrefix(token, ClaudePoolTokenPrefix) || strings.HasPrefix(token, "sk-ant-api-pool-") {
+	if strings.HasPrefix(token, pooltoken.ClaudeTokenPrefix) || strings.HasPrefix(token, "sk-ant-api-pool-") {
 		return false, ""
 	}
 
@@ -373,7 +374,7 @@ func isClaudePoolToken(secret, authHeader string) (bool, string) {
 		return false, ""
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
-	userID, valid := parseClaudePoolToken(secret, token)
+	userID, _, valid := pooltoken.ParseClaudeToken(secret, token)
 	return valid, userID
 }
 
