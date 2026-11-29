@@ -376,7 +376,17 @@ func isClaudePoolToken(secret, authHeader string) (bool, string) {
 	return valid, userID
 }
 
+// labelEventStream names the content type of an event stream that the
+// upstream sent without one (the Codex backend does), so clients do not get
+// the text/plain the HTTP server would sniff from the first bytes.
+func labelEventStream(header http.Header) {
+	if header.Get("Content-Type") == "" {
+		header.Set("Content-Type", "text/event-stream")
+	}
+}
+
 func applyStreamingResponseHeaders(header http.Header) {
+	labelEventStream(header)
 	header.Set("X-Accel-Buffering", "no")
 	header.Set("Connection", "keep-alive")
 	cacheControl := header.Get("Cache-Control")
