@@ -259,9 +259,7 @@ func (pw *poolWatcher) reloadConfigCandidate() error {
 	// Install prepared policies without a fallible step after publication.
 	h.ipAccess.Install(network)
 	h.pool.configureRouting(cfg.Routing)
-	h.pool.mu.Lock()
-	h.pool.debug = newDebug
-	h.pool.mu.Unlock()
+	h.pool.setDebug(newDebug)
 	h.cfg.setHotReloadable(threshold, cfg.Routing, cfg.ClientPolicies, cfg.Experiments)
 	if h.experiments != nil {
 		h.experiments.Configure(cfg.Experiments)

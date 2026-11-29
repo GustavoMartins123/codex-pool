@@ -161,13 +161,7 @@ func (h *proxyHandler) handleMyAccountItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if h.pool != nil {
-		h.pool.mu.Lock()
-		for conversation, id := range h.pool.convPin {
-			if id == parts[1] {
-				h.pool.unpinLocked(conversation)
-			}
-		}
-		h.pool.mu.Unlock()
+		h.pool.unpinAccount(parts[1])
 	}
 	httpwire.RespondJSON(w, map[string]any{"id": parts[1], "status": "withdrawn"})
 }
