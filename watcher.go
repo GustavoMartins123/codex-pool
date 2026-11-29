@@ -205,7 +205,7 @@ func (pw *poolWatcher) ownPoolChange(path string, op fsnotify.Op) bool {
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
 		return op == fsnotify.Write
 	}
-	return pw.handler != nil && pw.handler.cfg != nil && pw.handler.cfg.persistedFiles.matches(path)
+	return pw.handler != nil && pw.handler.cfg != nil && pw.handler.cfg.persistedFiles.Matches(path)
 }
 
 func (pw *poolWatcher) reloadPool() {

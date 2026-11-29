@@ -12,6 +12,7 @@ import (
 
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/runnerproto"
+	"codex-pool-proxy/internal/wslifecycle"
 	"github.com/coder/websocket"
 	"go.etcd.io/bbolt"
 )
@@ -33,7 +34,7 @@ func (h *proxyHandler) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		sessionHTTPError(w, err)
 		return
 	}
-	if h.webSocketRegistry().isDraining() {
+	if h.webSocketRegistry().IsDraining() {
 		httpwire.RespondJSONError(w, 503, "server draining")
 		return
 	}
@@ -43,22 +44,22 @@ func (h *proxyHandler) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(runnerproto.MaxMessageBytes)
-	tracked := h.webSocketRegistry().register(conn)
-	defer h.webSocketRegistry().unregister(tracked)
+	tracked := h.webSocketRegistry().Register(conn)
+	defer h.webSocketRegistry().Unregister(tracked)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	helloCtx, helloCancel := context.WithTimeout(ctx, 10*time.Second)
 	m, err := readRunnerMessage(helloCtx, conn)
 	helloCancel()
 	if err != nil || m.Type != "hello" || validHello(m.Hello) != nil {
-		beginWebSocketClose(conn, websocket.StatusPolicyViolation, "valid hello required")
+		wslifecycle.BeginClose(conn, websocket.StatusPolicyViolation, "valid hello required")
 		return
 	}
 	var stopOnce sync.Once
 	runner := &connectedRunner{id: stored.Runner.ID, principal: stored.PrincipalID, hello: *m.Hello, lastSeen: b.now(), out: make(chan runnerproto.Message, 128)}
 	runner.stop = func() { stopOnce.Do(func() { cancel(); conn.CloseNow() }) }
 	if err := b.connectRunner(runner); err != nil {
-		beginWebSocketClose(conn, websocket.StatusPolicyViolation, "runner unavailable")
+		wslifecycle.BeginClose(conn, websocket.StatusPolicyViolation, "runner unavailable")
 		return
 	}
 	defer b.disconnectRunner(runner)
@@ -93,7 +94,7 @@ func (h *proxyHandler) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := b.runnerCredential(r); err != nil {
-			beginWebSocketClose(conn, websocket.StatusPolicyViolation, "runner credential revoked")
+			wslifecycle.BeginClose(conn, websocket.StatusPolicyViolation, "runner credential revoked")
 			return
 		}
 		switch m.Type {
@@ -132,7 +133,7 @@ func (h *proxyHandler) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			b.mu.Unlock()
-			beginWebSocketClose(conn, websocket.StatusPolicyViolation, "invalid runner message or session state")
+			wslifecycle.BeginClose(conn, websocket.StatusPolicyViolation, "invalid runner message or session state")
 			return
 		}
 	}

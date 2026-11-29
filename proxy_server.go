@@ -22,7 +22,9 @@ import (
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/pacing"
 	"codex-pool-proxy/internal/pricing"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/selfwrite"
 	"codex-pool-proxy/internal/transport"
 	"golang.org/x/net/http2"
 )
@@ -135,8 +137,8 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("credential vault: %w", err)
 	}
-	cfg.persistedFiles = newPersistedFiles()
-	vault.OnPersist = cfg.persistedFiles.note
+	cfg.persistedFiles = selfwrite.New()
+	vault.OnPersist = cfg.persistedFiles.Note
 	cfg.vault = vault
 	if problems := fsperm.Verify(cfg.poolDir); len(problems) > 0 {
 		return false, fmt.Errorf("credential vault: %d path(s) holding upstream credentials are group/world accessible, refusing to start:\n  %s\nFix with: chmod 0600 <file> (or chown to the pool user), then restart.",
@@ -424,7 +426,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		poolAuto:             newPoolAutoOrchestrator(nil),
 		experiments:          experiments,
 		trafficShadow:        trafficShadow,
-		recent:               newRecentErrors(50),
+		recent:               recenterrors.New(50),
 		startTime:            time.Now(),
 		pacer:                pacer,
 		largeReplayBodies:    make(chan struct{}, 1),
@@ -544,8 +546,8 @@ func serveUntilShutdown(srv *http.Server, h *proxyHandler, shutdown <-chan struc
 	}
 
 	registry := h.webSocketRegistry()
-	registry.beginDrain()
-	log.Printf("shutdown requested: draining %d websocket sessions for up to %s", registry.count(), grace)
+	registry.BeginDrain()
+	log.Printf("shutdown requested: draining %d websocket sessions for up to %s", registry.Count(), grace)
 
 	drainCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
@@ -554,11 +556,11 @@ func serveUntilShutdown(srv *http.Server, h *proxyHandler, shutdown <-chan struc
 		shutdownDone <- srv.Shutdown(drainCtx)
 	}()
 
-	drained := registry.wait(drainCtx)
+	drained := registry.Wait(drainCtx)
 	if !drained {
-		remaining := registry.count()
+		remaining := registry.Count()
 		log.Printf("shutdown grace expired with %d websocket sessions; sending service-restart closes", remaining)
-		registry.forceCloseAll()
+		registry.ForceCloseAll()
 	}
 	_ = srv.Close()
 

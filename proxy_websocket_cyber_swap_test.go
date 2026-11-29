@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestjson"
+	"codex-pool-proxy/internal/wslifecycle"
 	"github.com/coder/websocket"
 )
 
@@ -100,7 +102,7 @@ func newCodexProxyFixture(t *testing.T, base *url.URL, accounts []*Account) *cod
 		pool:      newPoolState(accounts, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(8),
+		recent:    recenterrors.New(8),
 	}
 	h.cfg.debug.Store(true)
 	handler := testPoolAuthenticatedHandler(t, h)
@@ -428,7 +430,7 @@ func TestCyberPolicyMidStreamSwapsSilently(t *testing.T) {
 	// Inflight on both accounts must settle to zero, and the relay must
 	// not have logged a tunnel error.
 	waitForZeroInflight(t, fx.handler, []*Account{shiv, darv})
-	if got := fx.handler.recent.snapshot(); len(got) != 0 {
+	if got := fx.handler.recent.Snapshot(); len(got) != 0 {
 		t.Fatalf("expected no recent errors after suppressed swap, got %v", got)
 	}
 }
@@ -608,7 +610,7 @@ func TestCyberSwapResultSwappedFlagIsActiveAccountChange(t *testing.T) {
 				opts:          codexCyberSwapOptions{InitialAccount: tc.initial},
 				activeAccount: tc.active,
 			}
-			got := s.result(101, tc.relayErr, classifyWebSocketTermination(tc.relayErr))
+			got := s.result(101, tc.relayErr, wslifecycle.Classify(tc.relayErr))
 			if got.swapped != tc.wantSwapped {
 				t.Fatalf("swapped = %v, want %v", got.swapped, tc.wantSwapped)
 			}
@@ -846,7 +848,7 @@ func TestQuotaErrorMidStreamSwapsAndReplays(t *testing.T) {
 		t.Fatalf("conversation pin = %q, want fresh", pinned)
 	}
 	waitForZeroInflight(t, fx.handler, []*Account{drain, fresh})
-	if got := fx.handler.recent.snapshot(); len(got) != 0 {
+	if got := fx.handler.recent.Snapshot(); len(got) != 0 {
 		t.Fatalf("successful quota swap must not log tunnel errors, got %v", got)
 	}
 }

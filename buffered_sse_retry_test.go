@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // TestShouldRetryBufferedSSEForCyberPolicy locks down the gating
@@ -109,7 +111,7 @@ func TestResponsesNonStreamingBufferedRetriesOnCyberPolicy(t *testing.T) {
 		pool:             newPoolState([]*Account{ordinary, cyber}, false),
 		registry:         NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
 		metrics:          newMetrics(),
-		recent:           newRecentErrors(5),
+		recent:           recenterrors.New(5),
 	}
 	h.cfg.debug.Store(true)
 
@@ -229,7 +231,7 @@ func TestClaudeSDKBufferedTranslationRetriesOnCyberPolicy(t *testing.T) {
 		pool:             newPoolState([]*Account{ordinary, cyber}, false),
 		registry:         NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
 		metrics:          newMetrics(),
-		recent:           newRecentErrors(5),
+		recent:           recenterrors.New(5),
 	}
 	h.cfg.debug.Store(true)
 

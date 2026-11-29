@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func traceHeaderLookup(headers map[string][]string, key string) []string {
@@ -87,7 +89,7 @@ func TestClaudeTraceWritesFileForPooledRequest(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -184,7 +186,7 @@ func TestClaudeTraceWritesFileForPooledRoundTripError(t *testing.T) {
 		pool:     pool,
 		registry: registry,
 		metrics:  newMetrics(),
-		recent:   newRecentErrors(5),
+		recent:   recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))

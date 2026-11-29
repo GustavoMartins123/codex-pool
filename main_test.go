@@ -19,6 +19,7 @@ import (
 	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/modelalias"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/routing"
@@ -299,7 +300,7 @@ func TestOversizedCodexBackendAPIResponsesStillHitsCodexPath(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 		aliases:   modelalias.New(nil),
 	}
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -387,7 +388,7 @@ func TestOversizedResponsesModelRoutesAwayFromChatGPT(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 		aliases:   modelalias.New(nil),
 	}
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -587,7 +588,7 @@ func TestCodexClientClaudeModelUsesClaudeAccount(t *testing.T) {
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4096},
 		pool:    newPoolState([]*Account{codex, claude}, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			NewCodexProvider(base, base, nil),
 			NewClaudeProvider(claudeBase),
@@ -639,7 +640,7 @@ func TestClaudePoolTranslatesResponsesClientFormat(t *testing.T) {
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4096},
 		pool:    newPoolState([]*Account{claude}, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			NewCodexProvider(base, base, nil),
 			NewClaudeProvider(base),
@@ -736,7 +737,7 @@ func TestClaudePoolTokenAcceptedViaXAPIKeyPreservesNativeClaudeRequest(t *testin
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4096},
 		pool:    newPoolState([]*Account{acc}, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			NewCodexProvider(base, base, nil),
 			NewClaudeProvider(base),
@@ -838,7 +839,7 @@ func TestClaudeSDKRequestToGPTMapsReasoningEffort(t *testing.T) {
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4096},
 		pool:    newPoolState([]*Account{acc}, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			NewCodexProvider(base, wham, nil),
 			NewClaudeProvider(base),
@@ -927,7 +928,7 @@ func TestCyberPolicyStreamPinsConversationToCyberAccessAccount(t *testing.T) {
 		pool:             newPoolState([]*Account{ordinary, cyber}, false),
 		registry:         NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
 		metrics:          newMetrics(),
-		recent:           newRecentErrors(5),
+		recent:           recenterrors.New(5),
 	}
 
 	for i := 0; i < 2; i++ {
@@ -982,7 +983,7 @@ func TestCyberPolicyErrorRetriesOnCyberAccessAccount(t *testing.T) {
 		pool:             newPoolState([]*Account{ordinary, cyber}, false),
 		registry:         NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
 		metrics:          newMetrics(),
-		recent:           newRecentErrors(5),
+		recent:           recenterrors.New(5),
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/backend-api/test", bytes.NewBufferString(`{"model":"gpt-5.5","input":"hi"}`))

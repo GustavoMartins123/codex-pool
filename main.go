@@ -25,10 +25,12 @@ import (
 	"codex-pool-proxy/internal/pacing"
 	"codex-pool-proxy/internal/pooltoken"
 	"codex-pool-proxy/internal/pricing"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/secrethash"
 	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
+	"codex-pool-proxy/internal/wslifecycle"
 )
 
 func main() {
@@ -89,12 +91,12 @@ type proxyHandler struct {
 	experiments          *experimentTracker
 	trafficShadow        *trafficShadowRuntime
 	poolAuto             *PoolAutoOrchestrator
-	recent               *recentErrors
+	recent               *recenterrors.Ring
 	inflight             int64
 	startTime            time.Time
 	pacer                *pacing.Pacer // Per-session request pacing
 	webSocketRegistryMu  sync.Mutex
-	webSockets           *webSocketRegistry
+	webSockets           *wslifecycle.Registry
 	runnerBroker         *sessionBroker
 	eventHeartbeat       time.Duration // SSE re-auth interval override for tests; zero uses 15s
 	// Large JSON rewrites temporarily hold several copies of a request. This

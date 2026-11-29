@@ -20,6 +20,7 @@ import (
 
 	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // TestAntigravityCLISmokeChain simulates the Antigravity CLI (agy) in Gemini
@@ -119,7 +120,7 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 		pool:      newPoolState([]*Account{antiAcc}, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 		passport:  passport,
 	}
 	h.pool.antigravity = rt
@@ -487,7 +488,7 @@ func TestAntigravityCLIConversationStaysOnItsAccount(t *testing.T) {
 		pool:           newPoolState([]*Account{accountA, accountB}, false),
 		registry:       NewProviderRegistry(NewCodexProvider(upstreamBase, upstreamBase, nil), NewClaudeProvider(upstreamBase), NewGeminiProvider(upstreamBase, upstreamBase), NewAntigravityProvider(upstreamBase, upstreamBase)),
 		metrics:        newMetrics(),
-		recent:         newRecentErrors(5),
+		recent:         recenterrors.New(5),
 		passport:       passport,
 	}
 	h.pool.antigravity = rt

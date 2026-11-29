@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func TestCanaryAssignmentIsDeterministic(t *testing.T) {
@@ -121,7 +122,7 @@ func TestRoutingShadowSendsNoUpstreamTraffic(t *testing.T) {
 		pool:        pool,
 		registry:    NewProviderRegistry(NewCodexProvider(codexBase, codexBase, nil), nil, nil),
 		metrics:     newMetrics(),
-		recent:      newRecentErrors(5),
+		recent:      recenterrors.New(5),
 		experiments: tracker,
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			atomic.AddInt32(&upstreamCalls, 1)
@@ -182,7 +183,7 @@ func trafficShadowFixture(t *testing.T, traffic TrafficShadowConfig, poolAccount
 		pool:          pool,
 		registry:      NewProviderRegistry(NewCodexProvider(codexBase, codexBase, nil), nil, nil),
 		metrics:       newMetrics(),
-		recent:        newRecentErrors(5),
+		recent:        recenterrors.New(5),
 		experiments:   tracker,
 		trafficShadow: mustTrafficShadowRuntime(t, store.db, TrafficShadowConfig{}),
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -358,7 +359,7 @@ func TestTrafficShadowAllowlistSurvivesRetryReset(t *testing.T) {
 		pool:        pool,
 		registry:    NewProviderRegistry(NewCodexProvider(codexBase, codexBase, nil), nil, nil),
 		metrics:     newMetrics(),
-		recent:      newRecentErrors(5),
+		recent:      recenterrors.New(5),
 		experiments: tracker,
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			body, _ := io.ReadAll(req.Body)
@@ -423,7 +424,7 @@ func TestTrafficShadowDoesNotTouchRealConversationState(t *testing.T) {
 		pool:        pool,
 		registry:    NewProviderRegistry(NewCodexProvider(codexBase, codexBase, nil), nil, nil),
 		metrics:     newMetrics(),
-		recent:      newRecentErrors(5),
+		recent:      recenterrors.New(5),
 		experiments: tracker,
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			select {
@@ -522,7 +523,7 @@ func TestTrafficShadowDoesNotConsumeClientPolicyBudget(t *testing.T) {
 		pool:        pool,
 		registry:    NewProviderRegistry(NewCodexProvider(codexBase, codexBase, nil), nil, nil),
 		metrics:     newMetrics(),
-		recent:      newRecentErrors(5),
+		recent:      recenterrors.New(5),
 		experiments: tracker,
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			atomic.AddInt32(&calls, 1)

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"codex-pool-proxy/internal/wslifecycle"
 )
 
 const maxTrackedMetricModels = 1024
@@ -73,7 +75,7 @@ func newMetrics() *metrics {
 	}
 }
 
-func (m *metrics) incWebSocketTermination(account string, term webSocketTermination) {
+func (m *metrics) incWebSocketTermination(account string, term wslifecycle.Termination) {
 	if m == nil {
 		return
 	}

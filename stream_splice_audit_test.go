@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // TestAuditStreamUpstreamDeathDoesNotSpliceFallbackContent
@@ -74,7 +76,7 @@ func TestAuditStreamUpstreamDeathDoesNotSpliceFallbackContent(t *testing.T) {
 		pool:             newPoolState([]*Account{ordinary, backup}, false),
 		registry:         NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
 		metrics:          newMetrics(),
-		recent:           newRecentErrors(5),
+		recent:           recenterrors.New(5),
 	}
 
 	reqBody := []byte(`{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"stream":true}`)

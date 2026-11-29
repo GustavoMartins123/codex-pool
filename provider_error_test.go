@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func TestAntigravity429CooldownRequiresQuotaEvidence(t *testing.T) {
@@ -66,7 +68,7 @@ func TestGeneric429SessionErrorDoesNotConsumeQuota(t *testing.T) {
 		cfg:      &config{maxAttempts: 1, maxInMemoryBodyBytes: 1 << 20, requestTimeout: time.Second, streamTimeout: time.Second},
 		pool:     newPoolState([]*Account{account}, false),
 		registry: NewProviderRegistry(NewCodexProvider(base, base, nil), nil, nil),
-		metrics:  newMetrics(), recent: newRecentErrors(10),
+		metrics:  newMetrics(), recent: recenterrors.New(10),
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			body := `{"error":{"status":"RESOURCE_EXHAUSTED","message":"invalid session identifier"}}`
 			return &http.Response{StatusCode: 429, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
@@ -97,7 +99,7 @@ func TestCodexItemReference404DoesNotPenalizeAccount(t *testing.T) {
 		cfg:      &config{maxAttempts: 3, maxInMemoryBodyBytes: 1 << 20, requestTimeout: time.Second, streamTimeout: time.Second},
 		pool:     newPoolState([]*Account{account}, false),
 		registry: NewProviderRegistry(NewCodexProvider(base, base, nil), nil, nil),
-		metrics:  newMetrics(), recent: newRecentErrors(10),
+		metrics:  newMetrics(), recent: recenterrors.New(10),
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			calls++
 			if calls == 1 {

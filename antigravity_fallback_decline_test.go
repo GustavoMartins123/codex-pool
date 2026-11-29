@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // The pool offers Antigravity capacity to test that unavailable Codex requests stay on Codex.
@@ -40,7 +42,7 @@ func newAntigravityOnlyHandler(t *testing.T, transport http.RoundTripper) *proxy
 			NewAntigravityProvider(antigravityDaily, antigravityProd),
 		),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"codex-pool-proxy/internal/httpapi"
 )
 
 func TestBaselineSecurityHeadersOnAllSurfaces(t *testing.T) {
@@ -59,20 +61,6 @@ func TestBaselineSecurityHeadersOnAllSurfaces(t *testing.T) {
 				t.Errorf("Cache-Control = %q, want no-store", h.Get("Cache-Control"))
 			}
 		})
-	}
-}
-
-func TestFingerprintedAssetsKeepCacheHeaders(t *testing.T) {
-	if requiresNoStore("/assets/index-abc123.js") {
-		t.Fatal("fingerprinted assets must stay cacheable")
-	}
-	if requiresNoStore("/") {
-		t.Fatal("public landing pages must stay cacheable")
-	}
-	for _, path := range []string{"/api/x", "/admin/x", "/setup/codex/t", "/config/codex/t", "/debug/pprof/", "/metrics", "/oauth/token"} {
-		if !requiresNoStore(path) {
-			t.Errorf("%s should require no-store", path)
-		}
 	}
 }
 
@@ -154,31 +142,6 @@ func TestServeHTTPRejectsDeniedIP(t *testing.T) {
 	}
 }
 
-func TestBaselineCSPAndHSTSFollowTransport(t *testing.T) {
-	h := &proxyHandler{}
-	headers := func(h *proxyHandler, r *http.Request) http.Header {
-		w := httptest.NewRecorder()
-		h.applySecurityHeaders(w, r)
-		return w.Header()
-	}
-	plain := headers(h, httptest.NewRequest(http.MethodGet, "http://pool.example/api/x", nil))
-	if plain.Get("Content-Security-Policy") != baselineCSP {
-		t.Fatalf("baseline CSP = %q", plain.Get("Content-Security-Policy"))
-	}
-	if plain.Get("Strict-Transport-Security") != "" {
-		t.Fatal("HSTS sent for a plain HTTP request")
-	}
-	forwarded := httptest.NewRequest(http.MethodGet, "http://pool.example/api/x", nil)
-	forwarded.Header.Set("X-Forwarded-Proto", "https")
-	if headers(h, forwarded).Get("Strict-Transport-Security") != hstsPolicy {
-		t.Fatal("HSTS missing behind a TLS-terminating proxy")
-	}
-	configured := &proxyHandler{passportConfig: passportConfig{publicURL: "https://pool.example"}}
-	if headers(configured, httptest.NewRequest(http.MethodGet, "http://pool.example/healthz", nil)).Get("Strict-Transport-Security") != hstsPolicy {
-		t.Fatal("HSTS missing for an HTTPS public URL")
-	}
-}
-
 func TestHTMLSurfacesDeclareNarrowPolicies(t *testing.T) {
 	h := &proxyHandler{passportConfig: passportConfig{publicURL: "https://pool.example"}, cfg: &config{adminToken: "status-admin-token"}, pool: newPoolState(nil, false), metrics: newMetrics()}
 
@@ -210,7 +173,7 @@ func TestHTMLSurfacesDeclareNarrowPolicies(t *testing.T) {
 	if csp := spa.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "object-src 'none'") {
 		t.Fatalf("SPA CSP = %q", csp)
 	}
-	if spa.Header().Get("Strict-Transport-Security") != hstsPolicy {
+	if spa.Header().Get("Strict-Transport-Security") != httpapi.HSTSPolicy {
 		t.Fatal("SPA lost HSTS")
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func adminOperationsAuditFixture(t *testing.T) (*proxyHandler, authoritySession, authoritySession) {
@@ -24,7 +26,7 @@ func adminOperationsAuditFixture(t *testing.T) (*proxyHandler, authoritySession,
 		store:    store,
 		pool:     newPoolState([]*Account{limited}, false),
 		metrics:  newMetrics(),
-		recent:   newRecentErrors(5),
+		recent:   recenterrors.New(5),
 	}
 	return h, operator, member
 }

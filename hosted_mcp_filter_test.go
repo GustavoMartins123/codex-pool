@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func TestCodexProxyStripsHostedMCPFromResponsesRequest(t *testing.T) {
@@ -63,7 +65,7 @@ func TestCodexProxyStripsHostedMCPFromResponsesRequest(t *testing.T) {
 		pool:      newPoolState([]*Account{account}, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, handler))
 	defer proxy.Close()
@@ -177,7 +179,7 @@ func TestCodexProxyStripsHostedMCPFromResponsesStream(t *testing.T) {
 			NewGeminiProvider(baseURL, baseURL),
 		),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 	}
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, handler))
 	defer proxy.Close()
@@ -303,7 +305,7 @@ func TestCodexPassthroughStripsHostedMCPFromLargeRequestAndJSONResponse(t *testi
 			NewGeminiProvider(baseURL, baseURL),
 		),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 	}
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, handler))
 	defer proxy.Close()

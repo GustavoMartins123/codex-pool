@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"codex-pool-proxy/internal/modelalias"
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func TestFreshSetupCredentialsRequireAccountGrant(t *testing.T) {
@@ -40,7 +41,7 @@ func TestFreshSetupCredentialsRequireAccountGrant(t *testing.T) {
 			base, _ := url.Parse("https://upstream.example")
 			calls := 0
 			h := &proxyHandler{passportConfig: resolvePassportConfig(ConfigFile{}), cfg: &config{maxAttempts: 1, maxInMemoryBodyBytes: 1 << 20, disableRefresh: true}, passport: p, pool: pool, aliases: modelalias.New(nil),
-				registry: NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), nil), metrics: newMetrics(), recent: newRecentErrors(5),
+				registry: NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), nil), metrics: newMetrics(), recent: recenterrors.New(5),
 				requestQueue: newFairQueue(), contextHandoff: newConversationHandoffStore(),
 				transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					calls++

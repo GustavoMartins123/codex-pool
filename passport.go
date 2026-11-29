@@ -840,7 +840,7 @@ func (h *proxyHandler) originHashSalt() string {
 	if h != nil && h.cfg != nil {
 		window = h.cfg.originHashWindow
 	}
-	return withHashWindow(salt, window, time.Now())
+	return clientip.WindowSalt(salt, window, time.Now())
 }
 
 func tokenFingerprint(s string) string {

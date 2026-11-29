@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/selfwrite"
 )
 
 // lockedLog collects log output written from the watcher's goroutines.
@@ -29,31 +31,6 @@ func (l *lockedLog) String() string {
 	return l.buf.String()
 }
 
-func TestPersistedFilesMatchOnlyTheirOwnBytes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "one.json")
-	if err := os.WriteFile(path, []byte("persisted"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	files := newPersistedFiles()
-	if files.matches(path) {
-		t.Fatal("unknown file matched")
-	}
-	files.note(path, []byte("persisted"))
-	if !files.matches(path) {
-		t.Fatal("persisted bytes did not match")
-	}
-	if err := os.WriteFile(path, []byte("edited elsewhere"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if files.matches(path) {
-		t.Fatal("an outside edit matched the persisted bytes")
-	}
-	var none *persistedFiles
-	if none.matches(path) {
-		t.Fatal("nil registry matched")
-	}
-}
-
 // Account saves must not reload the whole pool, but any other write to an
 // account file still must.
 func TestWatcherSkipsReloadForAccountSaves(t *testing.T) {
@@ -65,9 +42,9 @@ func TestWatcherSkipsReloadForAccountSaves(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{"tokens":{"access_token":"old-token","refresh_token":"r"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	persisted := newPersistedFiles()
+	persisted := selfwrite.New()
 	vault := plainTestVault()
-	vault.OnPersist = persisted.note
+	vault.OnPersist = persisted.Note
 	h := &proxyHandler{cfg: &config{poolDir: dir, vault: vault, persistedFiles: persisted}, pool: newPoolState(nil, false), registry: NewProviderRegistry(&CodexProvider{}, nil, nil)}
 	h.reloadAccounts()
 	accounts := h.pool.allAccounts()

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 type mockUpstreamTransport struct {
@@ -52,7 +54,7 @@ func TestPoolAutoResponsesEndpointIntegration(t *testing.T) {
 		pool:            pool,
 		registry:        NewProviderRegistry(NewCodexProvider(baseURL, baseURL, baseURL), NewClaudeProvider(baseURL), NewGeminiProvider(baseURL, baseURL)),
 		metrics:         newMetrics(),
-		recent:          newRecentErrors(50),
+		recent:          recenterrors.New(50),
 		routeTraces:     newRouteTraceStore(100),
 		poolAuto:        newPoolAutoOrchestrator(nil),
 		pricing:         testPricingData(t),
@@ -142,7 +144,7 @@ func TestPoolAutoChatCompletionsIntegration(t *testing.T) {
 		pool:            pool,
 		registry:        NewProviderRegistry(NewCodexProvider(baseURL, baseURL, baseURL), NewClaudeProvider(baseURL), NewGeminiProvider(baseURL, baseURL)),
 		metrics:         newMetrics(),
-		recent:          newRecentErrors(50),
+		recent:          recenterrors.New(50),
 		routeTraces:     newRouteTraceStore(100),
 		poolAuto:        newPoolAutoOrchestrator(nil),
 		pricing:         testPricingData(t),

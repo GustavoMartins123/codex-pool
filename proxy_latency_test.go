@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // The upstream waits for client acknowledgement of each token. A proxy that
@@ -217,6 +219,6 @@ func latencyTestHandler(t testing.TB, upstream string, bodyLimit int64) *proxyHa
 		transport: http.DefaultTransport,
 		pool:      newPoolState([]*Account{account}, false),
 		registry:  NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
-		metrics:   newMetrics(), recent: newRecentErrors(5),
+		metrics:   newMetrics(), recent: recenterrors.New(5),
 	}
 }

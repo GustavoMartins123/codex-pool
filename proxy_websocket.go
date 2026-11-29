@@ -22,6 +22,7 @@ import (
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/wslifecycle"
 	"github.com/coder/websocket"
 )
 
@@ -225,12 +226,12 @@ func (h *proxyHandler) proxyRequestWebSocket(
 		}
 		termination := swap.termination
 		if termination.Side == "" {
-			termination = classifyWebSocketTermination(swap.err)
+			termination = wslifecycle.Classify(swap.err)
 		}
 		duration := rt.Now().Sub(start)
 		h.recordWebSocketTermination(reqID, finalAcc.ID, termination, duration)
 		if swap.err != nil {
-			h.recent.add(swap.err.Error())
+			h.recent.Add(swap.err.Error())
 			h.metrics.inc("error", finalAcc.ID)
 			if h.cfg.debug.Load() {
 				log.Printf("[%s] websocket tunnel error (account=%s): %v", reqID, finalAcc.ID, swap.err)
@@ -270,7 +271,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 	h.recordWebSocketTermination(reqID, acc.ID, relay.termination, duration)
 
 	if err != nil {
-		h.recent.add(err.Error())
+		h.recent.Add(err.Error())
 		h.metrics.inc("error", acc.ID)
 		if h.cfg.debug.Load() {
 			log.Printf("[%s] websocket tunnel error (account=%s): %v", reqID, acc.ID, err)
@@ -400,7 +401,7 @@ func (h *proxyHandler) proxyPassthroughWebSocket(
 	h.recordWebSocketTermination(reqID, "passthrough", relay.termination, duration)
 
 	if err != nil {
-		h.recent.add(err.Error())
+		h.recent.Add(err.Error())
 		h.metrics.inc("error", "passthrough")
 		if h.cfg.debug.Load() {
 			log.Printf("[%s] passthrough websocket tunnel error: %v", reqID, err)
@@ -438,13 +439,13 @@ type webSocketRelayOptions struct {
 	OnClientMessage             func([]byte) error
 	TransformUpstreamMessage    func([]byte) ([]byte, error)
 	TransformClientMessage      func([]byte) ([]byte, error)
-	Registry                    *webSocketRegistry
+	Registry                    *wslifecycle.Registry
 }
 
 type webSocketRelayResult struct {
 	statusCode  int
 	err         error
-	termination webSocketTermination
+	termination wslifecycle.Termination
 }
 
 const codexWebSocketReadLimit = 512 * 1024 * 1024
@@ -476,7 +477,7 @@ func relayWebSocket(
 			return webSocketRelayResult{statusCode: status}
 		}
 		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
-		return webSocketRelayResult{err: err, termination: classifyWebSocketTermination(err)}
+		return webSocketRelayResult{err: err, termination: wslifecycle.Classify(err)}
 	}
 	upstreamClosing := false
 	defer func() {
@@ -506,7 +507,7 @@ func relayWebSocket(
 	if err != nil {
 		upstreamConn.Close(websocket.StatusInternalError, "client accept failed")
 		err = fmt.Errorf("accept client WS: %w", err)
-		return webSocketRelayResult{err: err, termination: classifyWebSocketTermination(err)}
+		return webSocketRelayResult{err: err, termination: wslifecycle.Classify(err)}
 	}
 	clientClosing := false
 	defer func() {
@@ -515,10 +516,10 @@ func relayWebSocket(
 		}
 	}()
 	clientConn.SetReadLimit(opts.ReadLimit)
-	var session *trackedWebSocketSession
+	var session *wslifecycle.Session
 	if opts.Registry != nil {
-		session = opts.Registry.register(clientConn)
-		defer opts.Registry.unregister(session)
+		session = opts.Registry.Register(clientConn)
+		defer opts.Registry.Unregister(session)
 	}
 
 	log.Printf("[ws-relay %s] connected to %s, relaying messages", opts.LogLabel, wsURL.Host)
@@ -530,18 +531,18 @@ func relayWebSocket(
 	upstreamWriter := &webSocketWriter{conn: upstreamConn}
 
 	errCh := make(chan error, 2)
-	clientHeartbeatErr, stopClientHeartbeat := startWebSocketHeartbeat(relayCtx, clientWriter, opts.DownstreamHeartbeatInterval, "client")
+	clientHeartbeatErr, stopClientHeartbeat := wslifecycle.StartHeartbeat(relayCtx, clientWriter, opts.DownstreamHeartbeatInterval, "client")
 	defer stopClientHeartbeat()
-	upstreamHeartbeatErr, stopUpstreamHeartbeat := startWebSocketHeartbeat(relayCtx, upstreamWriter, opts.DownstreamHeartbeatInterval, "upstream")
+	upstreamHeartbeatErr, stopUpstreamHeartbeat := wslifecycle.StartHeartbeat(relayCtx, upstreamWriter, opts.DownstreamHeartbeatInterval, "upstream")
 	defer stopUpstreamHeartbeat()
 	markClientForwarded := func(data []byte) {
 		if session != nil && isCodexResponseCreate(data) {
-			session.setActive(true)
+			session.SetActive(true)
 		}
 	}
 	markUpstreamForwarded := func(data []byte) {
 		if session != nil && isTerminalCodexWebSocketEvent(data) {
-			session.setActive(false)
+			session.SetActive(false)
 		}
 	}
 
@@ -559,26 +560,26 @@ func relayWebSocket(
 	case relayErr = <-upstreamHeartbeatErr:
 	}
 	relayCancel()
-	termination := normalizeCompletedWebSocketTermination(classifyWebSocketTermination(relayErr), session)
-	closeCode, closeReason := termination.wireCloseCode(), termination.wireReason()
+	termination := wslifecycle.NormalizeCompleted(wslifecycle.Classify(relayErr), session)
+	closeCode, closeReason := termination.WireCloseCode(), termination.WireReason()
 	switch termination.Side {
 	case "upstream":
 		upstreamConn.CloseNow()
 		upstreamClosing = true
 		clientClosing = true
-		beginWebSocketClose(clientConn, closeCode, closeReason)
+		wslifecycle.BeginClose(clientConn, closeCode, closeReason)
 	case "client":
 		clientConn.CloseNow()
 		clientClosing = true
 		upstreamClosing = true
-		beginWebSocketClose(upstreamConn, closeCode, closeReason)
+		wslifecycle.BeginClose(upstreamConn, closeCode, closeReason)
 	default:
 		clientClosing = true
 		upstreamClosing = true
-		beginWebSocketClose(clientConn, closeCode, closeReason)
-		beginWebSocketClose(upstreamConn, closeCode, closeReason)
+		wslifecycle.BeginClose(clientConn, closeCode, closeReason)
+		wslifecycle.BeginClose(upstreamConn, closeCode, closeReason)
 	}
-	if relayErr != nil && !termination.accountFailure() {
+	if relayErr != nil && !termination.AccountFailure() {
 		relayErr = nil
 	}
 	return webSocketRelayResult{statusCode: http.StatusSwitchingProtocols, err: relayErr, termination: termination}

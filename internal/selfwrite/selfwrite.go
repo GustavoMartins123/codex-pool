@@ -1,4 +1,6 @@
-package main
+// Package selfwrite tells the pool watcher which file changes the process
+// made itself.
+package selfwrite
 
 import (
 	"crypto/sha256"
@@ -9,20 +11,20 @@ import (
 	"codex-pool-proxy/internal/pathmatch"
 )
 
-// persistedFiles remembers the at-rest bytes the process last persisted for
+// Registry remembers the at-rest bytes the process last persisted for
 // each account file. An account save writes state that memory already holds,
 // so the pool watcher uses this to skip reloading files the process wrote
 // itself while still reloading any other change.
-type persistedFiles struct {
+type Registry struct {
 	mu      sync.Mutex
 	digests map[string][32]byte
 }
 
-func newPersistedFiles() *persistedFiles {
-	return &persistedFiles{digests: make(map[string][32]byte)}
+func New() *Registry {
+	return &Registry{digests: make(map[string][32]byte)}
 }
 
-func (p *persistedFiles) note(path string, atRest []byte) {
+func (p *Registry) Note(path string, atRest []byte) {
 	if p == nil {
 		return
 	}
@@ -31,9 +33,9 @@ func (p *persistedFiles) note(path string, atRest []byte) {
 	p.digests[filepath.Clean(path)] = sha256.Sum256(atRest)
 }
 
-// matches reports whether path currently holds exactly the bytes last
+// Matches reports whether path currently holds exactly the bytes last
 // persisted for it.
-func (p *persistedFiles) matches(path string) bool {
+func (p *Registry) Matches(path string) bool {
 	if p == nil {
 		return false
 	}

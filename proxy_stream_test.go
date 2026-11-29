@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func TestProxyStreamedRequestClaude(t *testing.T) {
@@ -46,7 +48,7 @@ func TestProxyStreamedRequestClaude(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -133,7 +135,7 @@ func TestProxyClaude429FallsThroughToNextAccount(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))

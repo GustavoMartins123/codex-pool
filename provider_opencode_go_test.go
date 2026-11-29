@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestlog"
 )
 
@@ -357,7 +358,7 @@ func TestProxyRequestRoutesOpencodeGoModel(t *testing.T) {
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4096},
 		pool:    newPoolState([]*Account{acc}, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			NewCodexProvider(codexBase, codexBase, nil),
 			NewClaudeProvider(claudeBase),
@@ -495,7 +496,7 @@ func TestProxyRequestStampsOpencodeGoSession(t *testing.T) {
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4096},
 		pool:    newPoolState([]*Account{acc}, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			NewCodexProvider(codexBase, codexBase, nil),
 			NewClaudeProvider(claudeBase),
@@ -541,7 +542,7 @@ func TestOpencodeGoAdminAddValidatesAndSavesAccount(t *testing.T) {
 		cfg:     &config{poolDir: poolDir, opencodeGoBase: goBase},
 		pool:    newPoolState(nil, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			&CodexProvider{},
 			&ClaudeProvider{},
@@ -598,7 +599,7 @@ func TestOpencodeGoAdminRejectsKeyWithoutSubscription(t *testing.T) {
 		cfg:     &config{poolDir: poolDir, opencodeGoBase: goBase},
 		pool:    newPoolState(nil, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			&CodexProvider{},
 			&ClaudeProvider{},
@@ -699,7 +700,7 @@ func TestOpencodeGoLiveProbe(t *testing.T) {
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 1 << 20},
 		pool:    newPoolState([]*Account{acc}, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			NewCodexProvider(base, base, nil),
 			NewClaudeProvider(base),
