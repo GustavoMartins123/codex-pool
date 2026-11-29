@@ -9,7 +9,7 @@ import (
 
 func (h *proxyHandler) handlePolicyEditor(w http.ResponseWriter, r *http.Request, principalID string, preview bool) {
 	noStore(w)
-	actor, session, ok := h.requireOperator(w, r)
+	actor, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}
@@ -19,7 +19,7 @@ func (h *proxyHandler) handlePolicyEditor(w http.ResponseWriter, r *http.Request
 			http.Error(w, "method not allowed", 405)
 			return
 		}
-		if !h.passportCSRF(r, session) {
+		if !passportCSRF(r, session) {
 			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}

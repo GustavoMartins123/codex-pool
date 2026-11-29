@@ -77,8 +77,7 @@ type proxyHandler struct {
 	aliases              *modelalias.Aliases
 	effortCap            *effortcap.Cap
 	bruteForce           *bruteforce.Tracker
-	accountLocks         *bruteforce.Tracker
-	passkeyIssues        issueLimiter
+	signIn               *passportSignIn
 	metrics              *metrics
 	routeTraces          *routeTraceStore
 	experiments          *experimentTracker

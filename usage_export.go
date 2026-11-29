@@ -27,7 +27,7 @@ var usageExportColumns = []string{
 // GET /api/console/usage-export - operator exports the whole ledger or one principal.
 func (h *proxyHandler) handleConsoleUsageExport(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	operator, _, ok := h.requireOperator(w, r)
+	operator, _, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

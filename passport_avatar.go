@@ -122,7 +122,7 @@ func (h *proxyHandler) handlePassportProfile(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if !h.passportCSRF(r, s) {
+	if !passportCSRF(r, s) {
 		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
@@ -150,7 +150,7 @@ func (h *proxyHandler) handlePassportAvatarUpload(w http.ResponseWriter, r *http
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if !h.passportCSRF(r, s) {
+	if !passportCSRF(r, s) {
 		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}

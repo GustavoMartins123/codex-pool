@@ -503,11 +503,11 @@ func (p *PassportStore) bootstrapOperator(username, email, displayName, password
 
 func (h *proxyHandler) handleConsoleMembers(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	operator, session, ok := h.requireOperator(w, r)
+	operator, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}
-	if r.Method != http.MethodPost || !h.passportCSRF(r, session) {
+	if r.Method != http.MethodPost || !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}

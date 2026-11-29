@@ -162,7 +162,7 @@ func TestInvalidSetupOriginDoesNotConsumeCredentials(t *testing.T) {
 	if passport.peekConfigDownloadNonce(nonce) == nil {
 		t.Fatal("invalid origin revoked the previous valid setup link")
 	}
-	if _, err := h.webAuthnForRequest(req); err == nil {
+	if _, err := withSignIn(h).signIn.webAuthnForRequest(req); err == nil {
 		t.Fatal("passkeys accepted an invalid origin")
 	}
 	if _, err := antigravityOAuthTargetOrigin(req, h); err == nil {

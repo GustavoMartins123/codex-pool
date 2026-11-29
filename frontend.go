@@ -94,8 +94,15 @@ func (h *proxyHandler) serveHeroImage(w http.ResponseWriter, r *http.Request) {
 var errInvalidPublicHost = errors.New("invalid request Host; configure PUBLIC_URL or send a valid Host header")
 
 func (h *proxyHandler) getEffectivePublicURL(r *http.Request) (string, error) {
-	if u := h.passportConfig.publicURL; u != "" {
-		return u, nil
+	return effectivePublicURL(h.passportConfig.publicURL, r)
+}
+
+// effectivePublicURL returns the configured public URL, or the origin of r
+// when none is configured. An inferred host must be safe to put in a setup
+// script.
+func effectivePublicURL(configured string, r *http.Request) (string, error) {
+	if configured != "" {
+		return configured, nil
 	}
 	// Infer from request
 	scheme := "http"

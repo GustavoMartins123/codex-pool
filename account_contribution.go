@@ -226,11 +226,11 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
-	operator, session, ok := h.requireOperator(w, r)
+	operator, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}

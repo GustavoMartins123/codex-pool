@@ -37,7 +37,7 @@ func (h *proxyHandler) handleOperatorAccounts(w http.ResponseWriter, r *http.Req
 		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
-	actor, _, ok := h.requireOperator(w, r)
+	actor, _, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}
@@ -101,7 +101,7 @@ func (h *proxyHandler) handleOperatorAccountAccess(w http.ResponseWriter, r *htt
 			httpwire.RespondJSONError(w, 403, "operator access required")
 			return
 		}
-		if !h.passportCSRF(r, session) {
+		if !passportCSRF(r, session) {
 			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}

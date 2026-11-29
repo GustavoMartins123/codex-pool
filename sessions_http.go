@@ -45,7 +45,7 @@ func (h *proxyHandler) handleMyRunners(w http.ResponseWriter, r *http.Request) {
 		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
-	if r.Method != http.MethodGet && session != nil && !h.passportCSRF(r, session) {
+	if r.Method != http.MethodGet && session != nil && !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
@@ -142,7 +142,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
-	if r.Method != http.MethodGet && session != nil && !h.passportCSRF(r, session) {
+	if r.Method != http.MethodGet && session != nil && !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}

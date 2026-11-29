@@ -116,7 +116,7 @@ func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if r.Method != http.MethodGet {
-		if !h.passportCSRF(r, session) {
+		if !passportCSRF(r, session) {
 			httpwire.RespondJSONError(w, http.StatusForbidden, "invalid CSRF token")
 			return
 		}

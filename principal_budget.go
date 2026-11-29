@@ -252,7 +252,7 @@ func (p *PassportStore) migratePrincipalPolicyUsage() error {
 }
 
 func (h *proxyHandler) handlePrincipalBudget(w http.ResponseWriter, r *http.Request) {
-	operator, session, ok := h.requireOperator(w, r)
+	operator, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}
@@ -260,7 +260,7 @@ func (h *proxyHandler) handlePrincipalBudget(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}
