@@ -121,10 +121,10 @@ func (h *proxyHandler) proxyRequestWebSocket(
 	}()
 
 	refreshFailed := false
-	if !h.cfg.disableRefresh && h.needsRefresh(acc) {
-		if err := h.refreshAccount(r.Context(), acc); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
+		if err := h.refresher().refresh(r.Context(), acc); err != nil {
 			if errclass.IsRateLimit(err) {
-				h.applyRateLimit(acc, nil)
+				acc.applyRateLimit(nil, h.cfg.debug.Load())
 			} else {
 				refreshFailed = true
 			}
@@ -299,7 +299,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 func (h *proxyHandler) applyWebSocketStatusEffects(reqID string, acc *Account, userID, conversationID string, cyberPinned, refreshFailed bool, statusCode int) {
 	switch {
 	case statusCode == http.StatusTooManyRequests:
-		h.applyRateLimit(acc, nil)
+		acc.applyRateLimit(nil, h.cfg.debug.Load())
 		acc.mu.Lock()
 		acc.Penalty += 1.0
 		acc.mu.Unlock()

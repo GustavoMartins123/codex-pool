@@ -69,7 +69,7 @@ func (h *proxyHandler) consumeAccountResetCredit(w http.ResponseWriter, r *http.
 		}
 	}
 
-	result, err := h.consumeEarliestCodexResetCredit(target)
+	result, err := h.usagePoller().consumeEarliestCodexResetCredit(target)
 	switch {
 	case errors.Is(err, errResetCreditUnavailable), errors.Is(err, errResetCreditInProgress):
 		httpwire.RespondJSONError(w, http.StatusConflict, err.Error())

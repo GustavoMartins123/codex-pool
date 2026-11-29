@@ -368,7 +368,7 @@ func TestNativeContextRefreshWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	result := make(chan error, 1)
-	go func() { result <- h.refreshAccount(ctx, a) }()
+	go func() { result <- h.refresher().refresh(ctx, a) }()
 	select {
 	case err := <-result:
 		close(pending.done)

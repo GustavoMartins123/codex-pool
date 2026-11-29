@@ -88,10 +88,10 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		bodyBytes = rewrite(bodyBytes, requestedModel)
 	}
 
-	if !h.cfg.disableRefresh && h.needsRefresh(acc) {
-		if err := h.refreshAccount(ctx, acc); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
+		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if errclass.IsRateLimit(err) {
-				h.applyRateLimit(acc, nil)
+				acc.applyRateLimit(nil, h.cfg.debug.Load())
 			}
 			if h.cfg.debug.Load() {
 				log.Printf("[%s] refresh %s failed: %v (continuing with existing token)", reqID, acc.ID, err)
@@ -418,7 +418,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 	// If we got a 401/403, try to refresh and retry on the *same* account once.
 	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && !h.cfg.disableRefresh {
 		if provider.WireFormat() == WireResponses && upstreamTokenRevoked(resp) {
-			h.disableAccountPermanently(acc, reqID, "upstream token revoked")
+			h.pool.disableAccountPermanently(acc, reqID, "upstream token revoked")
 			refreshFailed = true
 		}
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
@@ -433,7 +433,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		hasRefresh := acc.RefreshToken != ""
 		acc.mu.Unlock()
 		if hasRefresh {
-			if err := h.refreshAccountAfterAuthFailure(ctx, acc); err == nil {
+			if err := h.refresher().refreshAfterAuthFailure(ctx, acc); err == nil {
 				outReq, err = buildReq()
 				if err != nil {
 					if provider.Type() == AccountTypeClaude && h.cfg.claudeTraceEnabled() {
@@ -475,7 +475,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 			} else {
 				errStr := err.Error()
 				if errclass.IsRateLimit(err) {
-					h.applyRateLimit(acc, nil)
+					acc.applyRateLimit(nil, h.cfg.debug.Load())
 				} else if isPermanentRefreshTokenError(err) {
 					if retireAfterRefreshFail(acc, err, time.Now()) {
 						persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")

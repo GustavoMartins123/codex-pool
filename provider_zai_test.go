@@ -151,7 +151,7 @@ func TestSyncZAIUsageDoesNotInventCodingPlanWindows(t *testing.T) {
 		},
 	}
 
-	if err := h.syncZAIUsage(time.Now(), acc); err != nil {
+	if err := h.usagePoller().syncZAIUsage(time.Now(), acc); err != nil {
 		t.Fatalf("syncZAIUsage failed: %v", err)
 	}
 
@@ -302,7 +302,7 @@ func TestSyncZAIUsageMockServer(t *testing.T) {
 	}
 
 	now := time.Now()
-	err := h.syncZAIUsage(now, acc)
+	err := h.usagePoller().syncZAIUsage(now, acc)
 	if err != nil {
 		t.Fatalf("syncZAIUsage failed: %v", err)
 	}

@@ -104,7 +104,10 @@ func backoffDuration(level int) time.Duration {
 	return d
 }
 
-func (h *proxyHandler) applyRateLimit(a *Account, hdr http.Header) time.Duration {
+// applyRateLimit puts a in cooldown after a rate-limited response and returns
+// the wait. The wait comes from the reset headers in hdr, then Retry-After,
+// then an exponential backoff on a's backoff level. debug logs the backoff.
+func (a *Account) applyRateLimit(hdr http.Header, debug bool) time.Duration {
 	if a == nil {
 		return 0
 	}
@@ -178,7 +181,7 @@ func (h *proxyHandler) applyRateLimit(a *Account, hdr http.Header) time.Duration
 		a.RateLimitUntil = until
 	}
 	a.mu.Unlock()
-	if h.cfg.debug.Load() {
+	if debug {
 		log.Printf("rate-limit backoff: account=%s level=%d wait=%s precise=%v", a.ID, a.BackoffLevel, wait, gotPreciseReset)
 	}
 	return wait

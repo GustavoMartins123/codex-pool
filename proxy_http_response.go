@@ -89,7 +89,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 	// Prepare response headers.
 	httpwire.CopyHeader(w.Header(), resp.Header)
 	httpwire.RemoveHopByHopHeaders(w.Header())
-	h.replaceUsageHeaders(w.Header())
+	h.pool.replaceUsageHeaders(w.Header())
 
 	// Complete the catalog and set the order used by the Codex picker.
 	if strings.Contains(r.URL.Path, "codex/models") && resp.StatusCode == 200 {

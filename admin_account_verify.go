@@ -96,7 +96,7 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 		if !hasRefreshToken {
 			return fail("error", "access token expired and no refresh token is stored; relogin required")
 		}
-		if err := h.refreshAccount(ctx, acc); err != nil {
+		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if isPermanentRefreshTokenError(err) {
 				persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")
 				return fail("revoked", err.Error())
@@ -218,22 +218,22 @@ func (h *proxyHandler) verifyAccountAccess(ctx context.Context, acc *Account) ac
 func (h *proxyHandler) probeAccountAccess(ctx context.Context, acc *Account, now time.Time) error {
 	switch acc.Type {
 	case AccountTypeCodex:
-		return h.fetchUsage(now, acc)
+		return h.usagePoller().fetchUsage(now, acc)
 	case AccountTypeClaude:
 		acc.mu.Lock()
 		oauth := strings.HasPrefix(acc.AccessToken, "sk-ant-oat")
 		acc.mu.Unlock()
 		if oauth {
-			return h.fetchClaudeUsage(now, acc)
+			return h.usagePoller().fetchClaudeUsage(now, acc)
 		}
 	case AccountTypeGrok:
-		return h.fetchGrokUsage(now, acc)
+		return h.usagePoller().fetchGrokUsage(now, acc)
 	case AccountTypeKimi:
-		return h.fetchKimiUsage(now, acc)
+		return h.usagePoller().fetchKimiUsage(now, acc)
 	case AccountTypeZAI:
-		return h.syncZAIUsage(now, acc)
+		return h.usagePoller().syncZAIUsage(now, acc)
 	case AccountTypeOpencodeGo:
-		return h.fetchOpencodeGoUsage(now, acc)
+		return h.usagePoller().fetchOpencodeGoUsage(now, acc)
 	case AccountTypeGemini:
 		return h.verifyGeminiToken(ctx, acc, now)
 	}
@@ -247,7 +247,7 @@ func (h *proxyHandler) verifyGeminiToken(ctx context.Context, acc *Account, now 
 	if live {
 		return nil
 	}
-	err := h.refreshAccount(ctx, acc)
+	err := h.refresher().refresh(ctx, acc)
 	if err != nil && isPermanentRefreshTokenError(err) {
 		persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")
 	}

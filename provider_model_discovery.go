@@ -385,8 +385,8 @@ func (h *proxyHandler) startProviderModelPoller(ctx context.Context) {
 				continue
 			}
 			checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			if h.needsRefresh(account) {
-				_ = h.refreshAccount(checkCtx, account)
+			if accountNeedsRefresh(account) {
+				_ = h.refresher().refresh(checkCtx, account)
 			}
 			_ = syncProviderModels(checkCtx, h.pool.antigravity, h.transport, h.registry, account)
 			cancel()

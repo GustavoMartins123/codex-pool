@@ -160,7 +160,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 		if err != nil {
 			if upstreamResp != nil {
 				if upstreamTokenRevoked(upstreamResp) {
-					h.disableAccountPermanently(opts.InitialAccount, opts.ReqID, "upstream token revoked")
+					h.pool.disableAccountPermanently(opts.InitialAccount, opts.ReqID, "upstream token revoked")
 				}
 				// Withhold the upstream 401: a websocket upgrade rejected for
 				// account reasons must not read as a pool credential failure.
@@ -1108,7 +1108,7 @@ func (h *proxyHandler) markQuotaExhausted(a *Account) {
 	if a == nil || h == nil {
 		return
 	}
-	h.applyRateLimit(a, nil)
+	a.applyRateLimit(nil, h.cfg.debug.Load())
 	a.mu.Lock()
 	primary := a.Usage.PrimaryUsedPercent
 	if primary == 0 {
@@ -1262,8 +1262,8 @@ func (h *proxyHandler) dialSwappedUpstream(
 	if err := h.checkAccountUse(opts.UserID, acc); err != nil {
 		return nil, nil, nil, err
 	}
-	if !h.cfg.disableRefresh && h.needsRefresh(acc) {
-		if err := h.refreshAccount(ctx, acc); err != nil {
+	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
+		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if h.cfg.debug.Load() {
 				log.Printf("[%s] swap account %s refresh failed: %v", opts.ReqID, acc.ID, err)
 			}

@@ -247,7 +247,7 @@ func TestMemberQuotaUsesReportedProviderData(t *testing.T) {
 	h.transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
 	})
-	if err := h.fetchClaudeUsage(time.Now().UTC(), a); err != nil {
+	if err := h.usagePoller().fetchClaudeUsage(time.Now().UTC(), a); err != nil {
 		t.Fatal(err)
 	}
 	rows := quotaHTTP(t, h, session)
@@ -256,7 +256,7 @@ func TestMemberQuotaUsesReportedProviderData(t *testing.T) {
 	}
 	// An empty refresh must not re-label old utilization as newly reported.
 	body = `{}`
-	if err := h.fetchClaudeUsage(time.Now().UTC(), a); err != nil {
+	if err := h.usagePoller().fetchClaudeUsage(time.Now().UTC(), a); err != nil {
 		t.Fatal(err)
 	}
 	rows = quotaHTTP(t, h, session)

@@ -160,7 +160,7 @@ func TestGenericProviderUsagePollerLeavesAccountAlive(t *testing.T) {
 			return nil, nil
 		}),
 	}
-	h.pollUpstreamUsage()
+	h.usagePoller().poll()
 	if account.Dead || account.Penalty != 0 {
 		t.Fatalf("generic account was penalized by the usage poller: dead=%v penalty=%v", account.Dead, account.Penalty)
 	}

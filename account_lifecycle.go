@@ -206,7 +206,7 @@ func restoreValidatedAccount(rt *antigravityRuntime, a *Account, validation stri
 
 // disableAccountPermanently marks an account as permanently unavailable for
 // routing and persists that state to disk.
-func (h *proxyHandler) disableAccountPermanently(a *Account, reqID string, reason string) {
+func (p *poolState) disableAccountPermanently(a *Account, reqID string, reason string) {
 	if a == nil {
 		return
 	}
@@ -235,7 +235,7 @@ func (h *proxyHandler) disableAccountPermanently(a *Account, reqID string, reaso
 		log.Printf("%sdisabling account %s permanently: %s", prefix, accountID, reason)
 	}
 
-	if err := saveAccount(h.pool.antigravity, a); err != nil {
+	if err := saveAccount(p.antigravity, a); err != nil {
 		log.Printf("%swarning: failed to persist disabled account %s: %v", prefix, accountID, err)
 	}
 }

@@ -81,7 +81,7 @@ func TestConsumeEarliestResetCreditSpendsSoonestExpiringFreshCredit(t *testing.T
 	// A stale polled snapshot must not decide which credit is spent.
 	account.codex.RateLimitResetCredits = []RateLimitResetCredit{{ID: "credit-stale", ExpiresAt: time.Now().Add(time.Minute)}}
 
-	result, err := h.consumeEarliestCodexResetCredit(account)
+	result, err := h.usagePoller().consumeEarliestCodexResetCredit(account)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestConsumeEarliestResetCreditSkipsExpiredAndUnavailableCredits(t *testing.
 		return nil
 	}
 	account := codexAccountWithResets()
-	_, err := resetCreditHandler(upstream).consumeEarliestCodexResetCredit(account)
+	_, err := resetCreditHandler(upstream).usagePoller().consumeEarliestCodexResetCredit(account)
 	if !errors.Is(err, errResetCreditUnavailable) {
 		t.Fatalf("err = %v, want %v", err, errResetCreditUnavailable)
 	}
@@ -124,7 +124,7 @@ func TestConsumeEarliestResetCreditRefusesConcurrentConsumeWithoutUpstreamCalls(
 	upstream := &resetCreditUpstream{t: t}
 	account := codexAccountWithResets()
 	account.codex.ResetCreditRedeeming = true
-	_, err := resetCreditHandler(upstream).consumeEarliestCodexResetCredit(account)
+	_, err := resetCreditHandler(upstream).usagePoller().consumeEarliestCodexResetCredit(account)
 	if !errors.Is(err, errResetCreditInProgress) {
 		t.Fatalf("err = %v, want %v", err, errResetCreditInProgress)
 	}
@@ -145,7 +145,7 @@ func TestConsumeEarliestResetCreditReportsUpstreamRejectionAndReleasesGuard(t *t
 		return response
 	}
 	account := codexAccountWithResets()
-	if _, err := resetCreditHandler(upstream).consumeEarliestCodexResetCredit(account); err == nil || !strings.Contains(err.Error(), "400") {
+	if _, err := resetCreditHandler(upstream).usagePoller().consumeEarliestCodexResetCredit(account); err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("err = %v", err)
 	}
 	if account.codex.ResetCreditRedeeming {
@@ -160,7 +160,7 @@ func TestConsumeEarliestResetCreditRejectsNonCodexAccounts(t *testing.T) {
 	upstream := &resetCreditUpstream{t: t}
 	account := codexAccountWithResets()
 	account.Type = AccountTypeClaude
-	if _, err := resetCreditHandler(upstream).consumeEarliestCodexResetCredit(account); err == nil {
+	if _, err := resetCreditHandler(upstream).usagePoller().consumeEarliestCodexResetCredit(account); err == nil {
 		t.Fatal("consumed a reset on a non-Codex account")
 	}
 	if len(upstream.requests) != 0 {

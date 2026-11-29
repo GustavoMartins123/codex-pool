@@ -321,7 +321,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				}
 			}
 			if acc.Type == AccountTypeClaude && errclass.IsClaudeOrganizationDisabled(errBody) {
-				h.disableAccountPermanently(acc, reqID, logredact.SafeText(errBody))
+				h.pool.disableAccountPermanently(acc, reqID, logredact.SafeText(errBody))
 				lastErr = fmt.Errorf("claude organization disabled for account %s", acc.ID)
 				h.recent.Add(lastErr.Error())
 				continue
@@ -359,7 +359,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 
 			switch errClass {
 			case errclass.RateLimit:
-				h.applyRateLimitResponse(acc, resp.Header, errBody)
+				acc.applyRateLimitResponse(resp.Header, errBody, h.cfg.debug.Load())
 				acc.mu.Lock()
 				acc.Penalty += 0.2
 				acc.mu.Unlock()

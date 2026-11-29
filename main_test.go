@@ -119,7 +119,7 @@ func TestFetchCodexResetCreditsStoresAvailableExpirations(t *testing.T) {
 		codex:       codexAccountState{AccountID: "account-id"},
 	}
 
-	if err := h.fetchCodexResetCredits(account); err != nil {
+	if err := h.usagePoller().fetchCodexResetCredits(account); err != nil {
 		t.Fatal(err)
 	}
 	if account.codex.ResetCreditsAvailable != 3 {
@@ -1239,7 +1239,7 @@ func TestReplaceUsageHeadersEmitsWeeklyOnlyPoolInPrimarySlot(t *testing.T) {
 		"X-Codex-Secondary-Window-Minutes": "0",
 	})
 
-	h.replaceUsageHeaders(headers)
+	h.pool.replaceUsageHeaders(headers)
 
 	if got := headers.Get("X-Codex-Primary-Used-Percent"); got != "82.0" {
 		t.Fatalf("primary used header = %q", got)
