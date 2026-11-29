@@ -110,8 +110,7 @@ type proxyHandler struct {
 
 	turnStates codexTurnStates
 
-	fanoutTokenMu sync.Mutex
-	fanoutToken   string
+	fanoutToken fanoutToken
 }
 
 const largeReplayBodyThreshold = 8 * 1024 * 1024
