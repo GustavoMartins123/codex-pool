@@ -25,6 +25,7 @@ import (
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/requesttimeout"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
@@ -91,7 +92,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 
 	// For streamed-body requests we can't inspect the body, so pass nil.
 	// clientOrDefaultTimeout will still check X-Stainless-Timeout header.
-	timeout := clientOrDefaultTimeout(r, h.cfg.requestTimeout, h.cfg.streamTimeout, nil)
+	timeout := requesttimeout.FromBody(r, h.cfg.requestTimeout, h.cfg.streamTimeout, nil)
 
 	ctx := r.Context()
 	var cancel context.CancelFunc
@@ -576,7 +577,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.Request, reqID string, providerType AccountType, provider ProviderDriver, targetBase *url.URL, start time.Time, rt requestlog.Runtime) {
-	timeout := clientOrDefaultTimeout(r, h.cfg.requestTimeout, h.cfg.streamTimeout, nil)
+	timeout := requesttimeout.FromBody(r, h.cfg.requestTimeout, h.cfg.streamTimeout, nil)
 
 	ctx := r.Context()
 	var cancel context.CancelFunc

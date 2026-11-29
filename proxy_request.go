@@ -25,6 +25,7 @@ import (
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/requesttimeout"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -355,7 +356,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	originalModel, _ := originalObject["model"].(string)
 	originalModel = strings.TrimSpace(originalModel)
 	originalStream, _ := originalObject["stream"].(bool)
-	intent := requestIntent{stream: originalStream, image: requestjson.HasImageGenerationTool(originalObject)}
+	intent := requesttimeout.Intent{Stream: originalStream, Image: requestjson.HasImageGenerationTool(originalObject)}
 	conversationID := requestjson.ConversationIDFromObject(originalObject)
 	if conversationID == "" {
 		conversationID = extractConversationIDFromHeaders(r.Header)
@@ -807,7 +808,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 
 	// Determine timeout: honour X-Stainless-Timeout from the Anthropic SDK when present,
 	// otherwise fall back to streaming vs non-streaming defaults.
-	timeout := timeoutForRequestIntent(r, h.cfg.requestTimeout, h.cfg.streamTimeout, intent)
+	timeout := requesttimeout.For(r, h.cfg.requestTimeout, h.cfg.streamTimeout, intent)
 
 	ctx := r.Context()
 	var cancel context.CancelFunc
