@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
@@ -17,53 +16,6 @@ import (
 )
 
 // Claude account admin handlers - JSON API only
-
-// In-memory store for pending OAuth sessions
-type claudeOAuthSessions struct {
-	sync.RWMutex
-	sessions map[string]*ClaudeOAuthSession
-}
-
-// claudeOAuthSessionTTL bounds how long a started login can be completed.
-const claudeOAuthSessionTTL = 10 * time.Minute
-
-func (s *claudeOAuthSessions) put(verifier string, session *ClaudeOAuthSession) {
-	s.Lock()
-	if s.sessions == nil {
-		s.sessions = make(map[string]*ClaudeOAuthSession)
-	}
-	s.sessions[verifier] = session
-	s.Unlock()
-}
-
-// claim returns the session for verifier and removes it when actorID
-// started it. Another actor sees the session but cannot consume it.
-func (s *claudeOAuthSessions) claim(verifier, actorID string) (*ClaudeOAuthSession, bool) {
-	s.Lock()
-	session, ok := s.sessions[verifier]
-	if ok && session.ActorID == actorID {
-		delete(s.sessions, verifier)
-	}
-	s.Unlock()
-	return session, ok
-}
-
-func (s *claudeOAuthSessions) remove(verifier string) {
-	s.Lock()
-	delete(s.sessions, verifier)
-	s.Unlock()
-}
-
-// sweep drops sessions older than claudeOAuthSessionTTL.
-func (s *claudeOAuthSessions) sweep(now time.Time) {
-	s.Lock()
-	defer s.Unlock()
-	for verifier, session := range s.sessions {
-		if now.Sub(session.CreatedAt) > claudeOAuthSessionTTL {
-			delete(s.sessions, verifier)
-		}
-	}
-}
 
 // serveClaudeAdmin routes Claude admin requests (auth already checked by router)
 func (h *proxyHandler) serveClaudeAdmin(w http.ResponseWriter, r *http.Request) {
@@ -484,7 +436,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	// Look up session
 	session, ok := h.claudeOAuth.claim(verifier, providerContributionActor(r))
 
-	if !ok || time.Since(session.CreatedAt) > claudeOAuthSessionTTL {
+	if !ok || time.Since(session.CreatedAt) > oauthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired session")
 		return
 	}

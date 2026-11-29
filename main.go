@@ -60,8 +60,8 @@ type proxyHandler struct {
 	antigravityOAuth    antigravityOAuthSessionStore
 	antigravityLoopback antigravityLoopbackListeners
 	antigravityReplay   antigravityReplayCache
-	claudeOAuth         claudeOAuthSessions
-	codexOAuth          codexOAuthSessions
+	claudeOAuth         oauthSessionStore[*ClaudeOAuthSession]
+	codexOAuth          oauthSessionStore[*CodexOAuthSession]
 	zaiLogin            zaiLoginSessions
 	claudeIdentity      claudecode.Identity
 	verificationRuntime verificationRuntimeCache
