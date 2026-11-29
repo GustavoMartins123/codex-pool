@@ -167,7 +167,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 		}
 		if err := writeQwenResponsesResponse(w, resp, opts.qwen, h.cfg.streamIdleTimeout, cancel, payload); err != nil {
 			if ctx.Err() == nil {
-				h.recent.add(err.Error())
+				h.recent.Add(err.Error())
 				h.metrics.inc("error", acc.ID)
 			}
 			return false
@@ -346,7 +346,7 @@ func copyBufferedProxySSE(dst io.Writer, body io.ReadCloser) error {
 }
 
 func (h *proxyHandler) writeProxyHTTPReadError(w http.ResponseWriter, acc *Account, err error) {
-	h.recent.add(err.Error())
+	h.recent.Add(err.Error())
 	h.metrics.inc("error", acc.ID)
 	w.Header().Del("Content-Encoding")
 	httpwire.RespondJSONError(w, http.StatusBadGateway, "could not read upstream response")
@@ -623,7 +623,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 	if copyErr != nil {
 		if ctx.Err() == nil {
 			// Only record as error if client didn't disconnect.
-			h.recent.add(copyErr.Error())
+			h.recent.Add(copyErr.Error())
 			h.metrics.inc("error", acc.ID)
 		}
 		if idleReader != nil {

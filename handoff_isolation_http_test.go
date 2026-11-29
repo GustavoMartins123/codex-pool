@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // Exercise authentication, routing, upstream payloads and assistant recording
@@ -28,7 +30,7 @@ func TestAuthenticatedHTTPHandoffPrincipalIsolation(t *testing.T) {
 		}, false),
 		registry: NewProviderRegistry(NewCodexProvider(codexBase, codexBase, nil), NewClaudeProvider(claudeBase), nil),
 		metrics:  newMetrics(),
-		recent:   newRecentErrors(5),
+		recent:   recenterrors.New(5),
 		transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {

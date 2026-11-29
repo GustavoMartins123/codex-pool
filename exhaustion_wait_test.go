@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/modelalias"
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func exhaustedCodexAccount(id string, primary float64, resetIn time.Duration) *Account {
@@ -223,7 +224,7 @@ func newExhaustedCodexHandler(t *testing.T, codexAccounts ...*Account) *proxyHan
 			NewAntigravityProvider(antiDaily, antiProd),
 		),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 	}
 }
 

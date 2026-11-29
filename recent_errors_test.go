@@ -5,14 +5,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func TestRecentErrorsEndpointReturnsNewestFirst(t *testing.T) {
 	h, operator, _ := adminOperationsAuditFixture(t)
-	h.recent = newRecentErrors(2)
-	h.recent.add("first failure")
-	h.recent.add("second failure")
-	h.recent.add("third failure")
+	h.recent = recenterrors.New(2)
+	h.recent.Add("first failure")
+	h.recent.Add("second failure")
+	h.recent.Add("third failure")
 
 	response := httptest.NewRecorder()
 	h.ServeHTTP(response, authorityRequest(http.MethodGet, "/api/pool/recent-errors", operator, ""))
@@ -20,7 +22,7 @@ func TestRecentErrorsEndpointReturnsNewestFirst(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", response.Code, response.Body.String())
 	}
 	var payload struct {
-		Errors []recentError `json:"errors"`
+		Errors []recenterrors.Entry `json:"errors"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
@@ -52,7 +54,7 @@ func TestRecentErrorsEndpointReturnsEmptyArray(t *testing.T) {
 
 func TestRecentErrorsEndpointRequiresOperator(t *testing.T) {
 	h, _, member := adminOperationsAuditFixture(t)
-	h.recent.add("provider failure")
+	h.recent.Add("provider failure")
 
 	memberResponse := httptest.NewRecorder()
 	h.ServeHTTP(memberResponse, authorityRequest(http.MethodGet, "/api/pool/recent-errors", member, ""))

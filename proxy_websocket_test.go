@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/recenterrors"
 	"github.com/coder/websocket"
 )
 
@@ -83,7 +84,7 @@ func TestRealtimeCallAndSidebandUseSamePooledAccount(t *testing.T) {
 		pool:      newPoolState(accounts, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
 	defer proxy.Close()
@@ -194,7 +195,7 @@ func TestProxyWebSocketPoolRewritesAuthAndPinsSession(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -271,7 +272,7 @@ func TestProxyWebSocketUsesPinnedAccountBeforeCyberPolicy(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -321,7 +322,7 @@ func TestProxyWebSocketPassthroughPreservesAuthorization(t *testing.T) {
 		pool:      newPoolState(nil, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -380,7 +381,7 @@ func TestProxyWebSocketPinsMaxPlanWhen1MHeaderPresent(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -436,7 +437,7 @@ func TestProxyWebSocketForwardsTurnStateBothWays(t *testing.T) {
 		pool:      newPoolState([]*Account{acc}, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -512,7 +513,7 @@ func TestProxyWebSocketRelaysFrameLargerThanOld64MiBLimit(t *testing.T) {
 		pool:      newPoolState(nil, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
@@ -589,7 +590,7 @@ func TestProxyWebSocketKeepsCodexConnectionAliveDuringSilentUpstream(t *testing.
 		pool:      newPoolState(nil, false),
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))

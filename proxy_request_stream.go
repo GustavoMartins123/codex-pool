@@ -232,7 +232,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		acc.mu.Lock()
 		acc.Penalty += 0.2
 		acc.mu.Unlock()
-		h.recent.add(err.Error())
+		h.recent.Add(err.Error())
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -528,7 +528,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 
 	if copyErr != nil {
 		if ctx.Err() == nil {
-			h.recent.add(copyErr.Error())
+			h.recent.Add(copyErr.Error())
 			h.metrics.inc("error", acc.ID)
 		}
 		if idleReader != nil {
@@ -643,7 +643,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 			}
 			h.writeClaudeTrace(reqID, "passthrough_streamed", "", clientip.OriginID(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, nil, wire.TranslateNone, nil, err.Error())
 		}
-		h.recent.add(err.Error())
+		h.recent.Add(err.Error())
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -708,7 +708,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 		}
 	}
 	if copyErr != nil {
-		h.recent.add(copyErr.Error())
+		h.recent.Add(copyErr.Error())
 		h.metrics.inc("error", "passthrough")
 		if idleReader != nil {
 			log.Printf("[%s] passthrough streamed SSE error: %v", reqID, copyErr)

@@ -25,6 +25,7 @@ import (
 	"codex-pool-proxy/internal/pacing"
 	"codex-pool-proxy/internal/pooltoken"
 	"codex-pool-proxy/internal/pricing"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/secrethash"
 	"codex-pool-proxy/internal/sse"
@@ -89,7 +90,7 @@ type proxyHandler struct {
 	experiments          *experimentTracker
 	trafficShadow        *trafficShadowRuntime
 	poolAuto             *PoolAutoOrchestrator
-	recent               *recentErrors
+	recent               *recenterrors.Ring
 	inflight             int64
 	startTime            time.Time
 	pacer                *pacing.Pacer // Per-session request pacing

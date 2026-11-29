@@ -441,7 +441,7 @@ func TestQuotaErrorOnUnreplayableChainAsksClientToReconnect(t *testing.T) {
 	if pinned != "fresh" {
 		t.Fatalf("conversation pin = %q, want fresh", pinned)
 	}
-	if got := fx.handler.recent.snapshot(); len(got) != 0 {
+	if got := fx.handler.recent.Snapshot(); len(got) != 0 {
 		t.Fatalf("handoff logged tunnel errors: %v", got)
 	}
 	waitForZeroInflight(t, fx.handler, []*Account{drain, fresh})

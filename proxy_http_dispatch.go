@@ -262,7 +262,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 					slog.String("error", ctx.Err().Error()))
 				break
 			}
-			h.recent.add(err.Error())
+			h.recent.Add(err.Error())
 			if h.cfg.debug.Load() {
 				log.Printf("[%s] attempt %d/%d account=%s failed: %v", reqID, attempt, attempts, acc.ID, err)
 			}
@@ -303,7 +303,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 			if provider.WireFormat() == WireResponses && errclass.IsCyberPolicy(errBody) && !acc.codex.CyberAccess {
 				cyberAccessRetry = true
 				lastErr = fmt.Errorf("upstream %s from non-cyber-access account %s: %s", resp.Status, acc.ID, logredact.SafeText(errBody))
-				h.recent.add(lastErr.Error())
+				h.recent.Add(lastErr.Error())
 				if h.metrics != nil {
 					h.metrics.incCyberPolicy(acc.ID, "retry_4xx")
 				}
@@ -323,7 +323,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 			if acc.Type == AccountTypeClaude && errclass.IsClaudeOrganizationDisabled(errBody) {
 				h.disableAccountPermanently(acc, reqID, logredact.SafeText(errBody))
 				lastErr = fmt.Errorf("claude organization disabled for account %s", acc.ID)
-				h.recent.add(lastErr.Error())
+				h.recent.Add(lastErr.Error())
 				continue
 			}
 
@@ -353,7 +353,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 					log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
 				}
 				lastErr = fmt.Errorf("account deactivated: %s", logredact.SafeText(errBody))
-				h.recent.add(lastErr.Error())
+				h.recent.Add(lastErr.Error())
 				continue
 			}
 
@@ -405,7 +405,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				} else {
 					lastErr = fmt.Errorf("upstream %s", resp.Status)
 				}
-				h.recent.add(lastErr.Error())
+				h.recent.Add(lastErr.Error())
 				if h.cfg.debug.Load() {
 					log.Printf("[%s] attempt %d/%d account=%s status=%d class=%s refreshFailed=%v",
 						reqID, attempt, attempts, acc.ID, resp.StatusCode, errClass, refreshFailed)

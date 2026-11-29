@@ -22,6 +22,7 @@ import (
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/pacing"
 	"codex-pool-proxy/internal/pricing"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/transport"
 	"golang.org/x/net/http2"
@@ -424,7 +425,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		poolAuto:             newPoolAutoOrchestrator(nil),
 		experiments:          experiments,
 		trafficShadow:        trafficShadow,
-		recent:               newRecentErrors(50),
+		recent:               recenterrors.New(50),
 		startTime:            time.Now(),
 		pacer:                pacer,
 		largeReplayBodies:    make(chan struct{}, 1),

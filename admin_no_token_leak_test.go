@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // CP-02 requires that upstream credentials never reach the browser after an
@@ -92,7 +94,7 @@ func TestAntigravityVerifySurfacesNeverLeakUpstreamCredentials(t *testing.T) {
 		registry:  NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base), NewAntigravityProvider(agURL, agURL)),
 		transport: http.DefaultTransport,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(8),
+		recent:    recenterrors.New(8),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(h.ServeHTTP))
 	t.Cleanup(srv.Close)

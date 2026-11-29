@@ -210,7 +210,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 		if providerType == AccountTypeClaude && h.cfg.claudeTraceEnabled() {
 			h.writeClaudeTrace(reqID, "passthrough", "", clientip.OriginID(r, h.originHashSalt()), nil, r, bodyBytes, outReq, bodyBytes, nil, wire.TranslateNone, nil, err.Error())
 		}
-		h.recent.add(err.Error())
+		h.recent.Add(err.Error())
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -340,7 +340,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 	if copyErr != nil {
 		if r.Context().Err() == nil {
-			h.recent.add(copyErr.Error())
+			h.recent.Add(copyErr.Error())
 			h.metrics.inc("error", "passthrough")
 		}
 		if idleReader != nil {

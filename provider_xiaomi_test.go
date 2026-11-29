@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestjson"
 )
 
@@ -173,7 +174,7 @@ func TestProxyRequestStreamsLargeXiaomiBodyAfterModelPeek(t *testing.T) {
 				cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 16 * 1024 * 1024},
 				pool:    newPoolState([]*Account{acc}, false),
 				metrics: newMetrics(),
-				recent:  newRecentErrors(5),
+				recent:  recenterrors.New(5),
 				registry: NewProviderRegistry(
 					NewCodexProvider(codexBase, codexBase, nil),
 					NewClaudeProvider(claudeBase),
@@ -256,7 +257,7 @@ func TestProxyRequestRoutesXiaomiModelsToSingaporeLongContext(t *testing.T) {
 				cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4096},
 				pool:    newPoolState([]*Account{acc}, false),
 				metrics: newMetrics(),
-				recent:  newRecentErrors(5),
+				recent:  recenterrors.New(5),
 				registry: NewProviderRegistry(
 					NewCodexProvider(codexBase, codexBase, nil),
 					NewClaudeProvider(claudeBase),
@@ -398,7 +399,7 @@ func TestXiaomiAdminAddValidatesAndSavesAccount(t *testing.T) {
 		cfg:     &config{poolDir: poolDir, xiaomiBase: xiaomiBase},
 		pool:    newPoolState(nil, false),
 		metrics: newMetrics(),
-		recent:  newRecentErrors(5),
+		recent:  recenterrors.New(5),
 		registry: NewProviderRegistry(
 			&CodexProvider{},
 			&ClaudeProvider{},

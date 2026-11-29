@@ -17,6 +17,7 @@ import (
 
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/jsonvalue"
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 // Real HTTP/WS sockets, Passport credentials and provider adapters exercise
@@ -127,7 +128,7 @@ func testAuthenticatedTransportIsolation(t *testing.T, recovering bool) {
 		}, false),
 		registry:  NewProviderRegistry(NewCodexProviderWithRealtime(base, base, base, base), NewClaudeProvider(base), nil, NewAntigravityProvider(base, base)),
 		transport: http.DefaultTransport, antigravityTransport: http.DefaultTransport,
-		metrics: newMetrics(), recent: newRecentErrors(5),
+		metrics: newMetrics(), recent: recenterrors.New(5),
 	}
 	rt := newAntigravityRuntime()
 	registerTestAntigravityModels(rt, "anti", "gemini-3.8-flash-high")

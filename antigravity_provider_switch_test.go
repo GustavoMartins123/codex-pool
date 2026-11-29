@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/recenterrors"
 )
 
 func TestConversationSwitchCodexToAntigravity(t *testing.T) {
@@ -94,7 +96,7 @@ func TestConversationSwitchCodexToAntigravity(t *testing.T) {
 		pool:      pool,
 		registry:  registry,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 	}
 
 	token := generateClaudePoolToken("test-secret", "user-1")

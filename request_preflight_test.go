@@ -14,6 +14,7 @@ import (
 
 	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/modelalias"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestlog"
 )
 
@@ -25,7 +26,7 @@ func preflightHandler(transport http.RoundTripper) *proxyHandler {
 	return &proxyHandler{
 		cfg:     &config{maxAttempts: 1, maxInMemoryBodyBytes: 4 << 20, requestTimeout: 37 * time.Second, streamTimeout: 3 * time.Minute},
 		pool:    newPoolState([]*Account{{Type: AccountTypeCodex, ID: "codex", AccessToken: "upstream-token", codex: codexAccountState{AccountID: "acct"}, PlanType: "pro"}}, false),
-		metrics: newMetrics(), recent: newRecentErrors(5),
+		metrics: newMetrics(), recent: recenterrors.New(5),
 		registry:  NewProviderRegistry(NewCodexProvider(base, base, nil), NewClaudeProvider(claude), NewGeminiProvider(base, base)),
 		transport: transport,
 	}

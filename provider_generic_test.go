@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/modelalias"
+	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/routing"
 )
 
@@ -113,7 +114,7 @@ func TestGenericProviderParticipatesInProxyRouting(t *testing.T) {
 		registry:  NewProviderRegistry(NewCodexProvider(base, base, nil), NewClaudeProvider(base), NewGeminiProvider(base, base), provider),
 		transport: transport,
 		metrics:   newMetrics(),
-		recent:    newRecentErrors(5),
+		recent:    recenterrors.New(5),
 		aliases:   modelalias.New(nil),
 	}
 	handler.pool.registry = handler.registry

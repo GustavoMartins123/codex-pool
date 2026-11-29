@@ -230,7 +230,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 		duration := rt.Now().Sub(start)
 		h.recordWebSocketTermination(reqID, finalAcc.ID, termination, duration)
 		if swap.err != nil {
-			h.recent.add(swap.err.Error())
+			h.recent.Add(swap.err.Error())
 			h.metrics.inc("error", finalAcc.ID)
 			if h.cfg.debug.Load() {
 				log.Printf("[%s] websocket tunnel error (account=%s): %v", reqID, finalAcc.ID, swap.err)
@@ -270,7 +270,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 	h.recordWebSocketTermination(reqID, acc.ID, relay.termination, duration)
 
 	if err != nil {
-		h.recent.add(err.Error())
+		h.recent.Add(err.Error())
 		h.metrics.inc("error", acc.ID)
 		if h.cfg.debug.Load() {
 			log.Printf("[%s] websocket tunnel error (account=%s): %v", reqID, acc.ID, err)
@@ -400,7 +400,7 @@ func (h *proxyHandler) proxyPassthroughWebSocket(
 	h.recordWebSocketTermination(reqID, "passthrough", relay.termination, duration)
 
 	if err != nil {
-		h.recent.add(err.Error())
+		h.recent.Add(err.Error())
 		h.metrics.inc("error", "passthrough")
 		if h.cfg.debug.Load() {
 			log.Printf("[%s] passthrough websocket tunnel error: %v", reqID, err)
