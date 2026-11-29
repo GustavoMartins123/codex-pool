@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/logredact"
 )
 
 // ClaudeAuth provides OAuth functionality for Anthropic Claude accounts.
@@ -167,7 +168,7 @@ func ClaudeExchange(code, verifier, state string, transport http.RoundTripper) (
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("exchange failed: %s: %s", resp.Status, safeText(respBody))
+		return nil, fmt.Errorf("exchange failed: %s: %s", resp.Status, logredact.SafeText(respBody))
 	}
 
 	var result ClaudeTokenResponse
@@ -213,7 +214,7 @@ func ClaudeRefresh(ctx context.Context, refreshToken string, transport http.Roun
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("refresh failed: %s: %s", resp.Status, safeText(respBody))
+		return nil, fmt.Errorf("refresh failed: %s: %s", resp.Status, logredact.SafeText(respBody))
 	}
 
 	var result ClaudeTokenResponse
@@ -264,7 +265,7 @@ func FetchClaudeProfile(ctx context.Context, accessToken string, transport http.
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("profile status=%s body=%s", resp.Status, safeText(body))
+		return nil, fmt.Errorf("profile status=%s body=%s", resp.Status, logredact.SafeText(body))
 	}
 
 	var payload map[string]any
@@ -338,7 +339,7 @@ func FetchClaudeAccountUUID(ctx context.Context, accessToken string, transport h
 		return "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("profile status=%s body=%s", resp.Status, safeText(body))
+		return "", fmt.Errorf("profile status=%s body=%s", resp.Status, logredact.SafeText(body))
 	}
 
 	var payload map[string]any

@@ -7,17 +7,6 @@ import (
 	"time"
 )
 
-func TestSafeTextRedactsSecrets(t *testing.T) {
-	body := []byte(`{"model":"gpt-5","api_key":"sk-abcdef1234567890abcdef"}`)
-	got := safeText(body)
-	if strings.Contains(got, "sk-abcdef") {
-		t.Fatalf("safeText leaked secret: %s", got)
-	}
-	if !strings.Contains(got, "gpt-5") {
-		t.Fatalf("safeText dropped benign content: %s", got)
-	}
-}
-
 func TestWithHashWindow(t *testing.T) {
 	// Fixed times avoid hour-boundary flakiness with time.Now().
 	base := time.Date(2026, 9, 27, 10, 0, 0, 0, time.UTC)

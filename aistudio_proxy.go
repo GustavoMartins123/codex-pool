@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/jsonvalue"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
 )
@@ -203,7 +204,7 @@ func (h *proxyHandler) handleAIStudioProxy(w http.ResponseWriter, r *http.Reques
 				continue
 			case aistudioRejectedKey(resp.StatusCode, errBody):
 				account.mu.Lock()
-				account.HealthError = "AI Studio rejected this API key: " + safeText(errBody)
+				account.HealthError = "AI Studio rejected this API key: " + logredact.SafeText(errBody)
 				account.mu.Unlock()
 				lastStatus, lastBody = resp.StatusCode, errBody
 				lastError = fmt.Errorf("AI Studio key %s was rejected", account.ID)

@@ -19,6 +19,7 @@ import (
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/wire"
 )
@@ -301,7 +302,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 
 			if provider.WireFormat() == WireResponses && errclass.IsCyberPolicy(errBody) && !acc.codex.CyberAccess {
 				cyberAccessRetry = true
-				lastErr = fmt.Errorf("upstream %s from non-cyber-access account %s: %s", resp.Status, acc.ID, safeText(errBody))
+				lastErr = fmt.Errorf("upstream %s from non-cyber-access account %s: %s", resp.Status, acc.ID, logredact.SafeText(errBody))
 				h.recent.add(lastErr.Error())
 				if h.metrics != nil {
 					h.metrics.incCyberPolicy(acc.ID, "retry_4xx")
@@ -320,7 +321,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				}
 			}
 			if acc.Type == AccountTypeClaude && errclass.IsClaudeOrganizationDisabled(errBody) {
-				h.disableAccountPermanently(acc, reqID, safeText(errBody))
+				h.disableAccountPermanently(acc, reqID, logredact.SafeText(errBody))
 				lastErr = fmt.Errorf("claude organization disabled for account %s", acc.ID)
 				h.recent.add(lastErr.Error())
 				continue
@@ -347,11 +348,11 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				acc.Dead = true
 				acc.Penalty += 100.0
 				acc.mu.Unlock()
-				log.Printf("[%s] marking account %s as DEAD: %s", reqID, acc.ID, safeText(errBody))
+				log.Printf("[%s] marking account %s as DEAD: %s", reqID, acc.ID, logredact.SafeText(errBody))
 				if err := saveAccount(h.pool.antigravity, acc); err != nil {
 					log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
 				}
-				lastErr = fmt.Errorf("account deactivated: %s", safeText(errBody))
+				lastErr = fmt.Errorf("account deactivated: %s", logredact.SafeText(errBody))
 				h.recent.add(lastErr.Error())
 				continue
 			}
@@ -366,7 +367,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 			case errclass.Auth:
 				markedDead, penaltyNow := applyProxyAuthFailure(acc, refreshFailed, h.registry)
 				if markedDead {
-					log.Printf("[%s] account %s DEAD: %d refresh failed, body=%s", reqID, acc.ID, resp.StatusCode, safeText(errBody))
+					log.Printf("[%s] account %s DEAD: %d refresh failed, body=%s", reqID, acc.ID, resp.StatusCode, logredact.SafeText(errBody))
 					if err := saveAccount(h.pool.antigravity, acc); err != nil {
 						log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
 					}
@@ -376,7 +377,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 					// of dumping them: the response may carry Set-Cookie or
 					// provider token headers that must never reach the log.
 					log.Printf("[%s] account %s got %d, penalty now %.1f, body=%s, resp_headers=%v",
-						reqID, acc.ID, resp.StatusCode, penaltyNow, safeText(errBody), httpwire.DebugHeaderSummary(resp.Header))
+						reqID, acc.ID, resp.StatusCode, penaltyNow, logredact.SafeText(errBody), httpwire.DebugHeaderSummary(resp.Header))
 				}
 
 			case errclass.Payment:
@@ -400,7 +401,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 				if len(errBody) > 0 {
 					// lastErr reaches h.recent and the client-facing error, so
 					// the upstream body must be redacted here as well as in logs.
-					lastErr = fmt.Errorf("upstream %s: %s", resp.Status, safeText(errBody))
+					lastErr = fmt.Errorf("upstream %s: %s", resp.Status, logredact.SafeText(errBody))
 				} else {
 					lastErr = fmt.Errorf("upstream %s", resp.Status)
 				}

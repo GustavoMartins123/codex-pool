@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/routing"
 )
 
@@ -580,7 +581,7 @@ func fetchAntigravityModelsWithQuota(ctx context.Context, rt *antigravityRuntime
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("fetchAvailableModels failed: %s: %s", resp.Status, safeText(responseBody))
+			lastErr = fmt.Errorf("fetchAvailableModels failed: %s: %s", resp.Status, logredact.SafeText(responseBody))
 			continue
 		}
 		snapshot, err := parseAntigravityModelSnapshot(responseBody, time.Now())
@@ -607,7 +608,7 @@ type antigravityForbiddenError struct {
 }
 
 func (e *antigravityForbiddenError) Error() string {
-	return "retrieveUserQuotaSummary forbidden: " + safeText(e.body)
+	return "retrieveUserQuotaSummary forbidden: " + logredact.SafeText(e.body)
 }
 
 func parseAntigravityQuotaSummary(body []byte, fetchedAt time.Time) (AntigravityQuotaSummary, error) {
@@ -708,7 +709,7 @@ func fetchAntigravityQuotaSummary(ctx context.Context, rt *antigravityRuntime, t
 			return AntigravityQuotaSummary{}, &antigravityForbiddenError{body: responseBody}
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("retrieveUserQuotaSummary failed: %s: %s", resp.Status, safeText(responseBody))
+			lastErr = fmt.Errorf("retrieveUserQuotaSummary failed: %s: %s", resp.Status, logredact.SafeText(responseBody))
 			continue
 		}
 		return parseAntigravityQuotaSummary(responseBody, time.Now())

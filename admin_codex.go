@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codex-pool-proxy/internal/logredact"
 )
 
 // Codex OAuth constants (from codex-rs/login/src/server.rs)
@@ -486,7 +488,7 @@ func codexExchangeCodeWithClient(code, verifier string, client *http.Client) (*C
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token exchange failed: %s: %s", resp.Status, safeText(body))
+		return nil, fmt.Errorf("token exchange failed: %s: %s", resp.Status, logredact.SafeText(body))
 	}
 
 	var tokens CodexTokenResponse

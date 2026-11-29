@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codex-pool-proxy/internal/logredact"
 )
 
 const antigravityOAuthTokenURL = "https://oauth2.googleapis.com/token"
@@ -182,7 +184,7 @@ func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, tr
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("antigravity token refresh failed: %s: %s", resp.Status, safeText(body))
+		return fmt.Errorf("antigravity token refresh failed: %s: %s", resp.Status, logredact.SafeText(body))
 	}
 	var token struct {
 		AccessToken  string `json:"access_token"`

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codex-pool-proxy/internal/logredact"
 )
 
 type FederationNodeConfig struct {
@@ -159,7 +161,7 @@ func (p *FederatedProvider) syncModels(ctx context.Context, transport http.Round
 		return err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("federation catalog returned %s: %s", response.Status, safeText(body))
+		return fmt.Errorf("federation catalog returned %s: %s", response.Status, logredact.SafeText(body))
 	}
 	var catalog struct {
 		Models []poolModelDescriptor `json:"models"`

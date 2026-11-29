@@ -20,6 +20,7 @@ import (
 	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
@@ -152,7 +153,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 				logSample = logSample[:h.cfg.bodyLogLimit]
 			}
 		}
-		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, len(logSample), safeText(logSample))
+		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, len(logSample), logredact.SafeText(logSample))
 	}
 
 	timeout := clientOrDefaultTimeout(r, h.cfg.requestTimeout, h.cfg.streamTimeout, bodyBytes)

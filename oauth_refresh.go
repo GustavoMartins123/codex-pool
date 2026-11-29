@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"codex-pool-proxy/internal/logredact"
 )
 
 // newTokenRefreshRequest builds the POST that exchanges a refresh token at an
@@ -27,7 +29,7 @@ func newTokenRefreshRequest(ctx context.Context, endpoint, contentType, userAgen
 func tokenRefreshFailure(resp *http.Response, label string) error {
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
 	if len(bytes.TrimSpace(msg)) > 0 {
-		return fmt.Errorf("%s: %s: %s", label, resp.Status, safeText(msg))
+		return fmt.Errorf("%s: %s: %s", label, resp.Status, logredact.SafeText(msg))
 	}
 	return fmt.Errorf("%s: %s", label, resp.Status)
 }

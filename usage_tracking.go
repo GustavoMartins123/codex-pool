@@ -20,6 +20,7 @@ import (
 	"codex-pool-proxy/internal/claudecode"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
 )
 
@@ -800,7 +801,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		inspected := httpwire.BodyForInspection(nil, errBody)
 		if errclass.IsClaudeOrganizationDisabled(inspected) {
-			h.disableAccountPermanently(a, "", safeText(inspected))
+			h.disableAccountPermanently(a, "", logredact.SafeText(inspected))
 			return fmt.Errorf("claude organization disabled")
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))

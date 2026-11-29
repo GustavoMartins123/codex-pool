@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -89,7 +90,7 @@ func (h *proxyHandler) handleImagesGenerationFanout(w http.ResponseWriter, r *ht
 					case readErr != nil:
 						results[i].err = readErr
 					case resp.StatusCode < 200 || resp.StatusCode >= 300:
-						results[i].err = fmt.Errorf("image fanout request %d failed: %s: %s", i+1, resp.Status, safeText(respBody))
+						results[i].err = fmt.Errorf("image fanout request %d failed: %s: %s", i+1, resp.Status, logredact.SafeText(respBody))
 					default:
 						var data []any
 						data, results[i].created, err = wire.AppendImagesGenerationData(nil, respBody, "b64_json")

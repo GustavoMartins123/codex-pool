@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/logredact"
 )
 
 const (
@@ -264,7 +266,7 @@ func fetchProviderModels(ctx context.Context, transport http.RoundTripper, provi
 		return providerModelSnapshot{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return providerModelSnapshot{}, &providerModelHTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: safeText(body)}
+		return providerModelSnapshot{}, &providerModelHTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: logredact.SafeText(body)}
 	}
 	var models map[string]DiscoveredModel
 	if provider.Type() == AccountTypeAIStudio {

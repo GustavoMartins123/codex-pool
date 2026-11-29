@@ -58,7 +58,7 @@ func TestInvariantNoCredentialsReachTheLog(t *testing.T) {
 	// the unconditional log in the proxy retry loop.
 	upstreamBody := []byte(`{"error":{"message":"account disabled","access_token":"` + accessMarker +
 		`","refresh_token":"` + refreshMarker + `"}}`)
-	_ = safeText(upstreamBody) // documents intent: the call sites use this
+	_ = logredact.SafeText(upstreamBody) // documents intent: the call sites use this
 
 	// 2. Response headers summarized on the proxy-auth failure path. The old
 	// code dumped resp.Header verbatim.
