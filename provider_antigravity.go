@@ -294,5 +294,5 @@ func saveAntigravityAccount(rt *antigravityRuntime, acc *Account) error {
 	if err := os.MkdirAll(filepath.Dir(acc.File), 0o700); err != nil {
 		return err
 	}
-	return acc.vault.AtomicWriteJSON(acc.File, root)
+	return acc.vault.PersistJSON(acc.File, root)
 }

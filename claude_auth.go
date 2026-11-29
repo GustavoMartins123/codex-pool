@@ -471,7 +471,7 @@ func saveClaudeAccount(a *Account) error {
 		root["account_uuid"] = accountUUID
 	}
 
-	return a.vault.AtomicWriteJSON(file, root)
+	return a.vault.PersistJSON(file, root)
 }
 
 // RefreshClaudeAccountTokens refreshes tokens for a Claude account and updates it.

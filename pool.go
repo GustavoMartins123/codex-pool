@@ -1191,7 +1191,7 @@ func saveCodexAccount(a *Account) error {
 		delete(root, "disabled")
 	}
 
-	return a.vault.AtomicWriteJSON(a.File, root)
+	return a.vault.PersistJSON(a.File, root)
 }
 
 func saveGeminiAccount(a *Account) error {
@@ -1230,7 +1230,7 @@ func saveGeminiAccount(a *Account) error {
 		delete(root, "disabled")
 	}
 
-	return a.vault.AtomicWriteJSON(a.File, root)
+	return a.vault.PersistJSON(a.File, root)
 }
 
 // saveAPIKeyAccount saves an API-key-based account (kimi, minimax, etc.)
@@ -1274,7 +1274,7 @@ func saveAPIKeyAccount(a *Account) error {
 	} else {
 		delete(root, "disabled")
 	}
-	return a.vault.AtomicWriteJSON(a.File, root)
+	return a.vault.PersistJSON(a.File, root)
 }
 
 func saveGrokAccount(a *Account) error {
@@ -1290,12 +1290,12 @@ func saveGrokAccount(a *Account) error {
 
 	if _, ok := root["access"]; ok {
 		applyGrokTokenFields(root, a, "access", "refresh", "expires", "tokenEndpoint", true)
-		return a.vault.AtomicWriteJSON(a.File, root)
+		return a.vault.PersistJSON(a.File, root)
 	}
 
 	if _, ok := root["access_token"]; ok {
 		applyGrokTokenFields(root, a, "access_token", "refresh_token", "expires_at", "token_endpoint", false)
-		return a.vault.AtomicWriteJSON(a.File, root)
+		return a.vault.PersistJSON(a.File, root)
 	}
 
 	for key, value := range root {
@@ -1310,7 +1310,7 @@ func saveGrokAccount(a *Account) error {
 		}
 		applyGrokTokenFields(entry, a, "key", "refresh_token", "expires_at", "", false)
 		root[key] = entry
-		return a.vault.AtomicWriteJSON(a.File, root)
+		return a.vault.PersistJSON(a.File, root)
 	}
 
 	return fmt.Errorf("grok account %s has no recognized token entry", a.ID)

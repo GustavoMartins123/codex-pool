@@ -16,6 +16,10 @@ import (
 type Vault struct {
 	Store  Store
 	Writer atomicfile.Writer
+	// OnPersist, when set, receives the path and at-rest bytes of every
+	// PersistJSON write just before they are written, so a file watcher
+	// never sees the new file before it knows the bytes.
+	OnPersist func(path string, atRest []byte)
 }
 
 // KeyedStoreFromEnv requires a master key and accepts an explicitly configured rotation key.
@@ -65,12 +69,21 @@ func (v Vault) ReadAccountFile(path string) ([]byte, error) {
 // credential file must go through this (or AtomicWriteJSON) so the vault
 // cannot be bypassed by a handler that forgets to encode.
 func (v Vault) WriteAccountFile(path string, plaintext []byte) error {
+	return v.writeAccountFile(path, plaintext, nil)
+}
+
+// writeAccountFile hands the encoded bytes to beforeWrite, when set, before
+// replacing the file.
+func (v Vault) writeAccountFile(path string, plaintext []byte, beforeWrite func(path string, atRest []byte)) error {
 	if v.Store == nil {
 		return fmt.Errorf("credential store is not initialized")
 	}
 	payload, err := v.Store.Encode(plaintext)
 	if err != nil {
 		return fmt.Errorf("encode credential file %s: %w", path, err)
+	}
+	if beforeWrite != nil {
+		beforeWrite(path, payload)
 	}
 	return v.Writer.WriteFile(path, payload)
 }
@@ -81,6 +94,18 @@ func (v Vault) AtomicWriteJSON(path string, data any) error {
 		return err
 	}
 	return v.WriteAccountFile(path, updated)
+}
+
+// PersistJSON writes an account's in-memory state back to its file, like
+// AtomicWriteJSON, and reports the at-rest bytes to OnPersist. Use it only
+// when memory already holds what the file will say, so a watcher can skip
+// reloading a file the process wrote itself.
+func (v Vault) PersistJSON(path string, data any) error {
+	updated, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
+	return v.writeAccountFile(path, updated, v.OnPersist)
 }
 
 // MigrateFiles brings every account file in the pool directory to

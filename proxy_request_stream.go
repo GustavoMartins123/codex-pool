@@ -663,16 +663,20 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, reqSample.Len(), logredact.SafeText(reqSample.Bytes()))
 	}
 
+	respContentType := resp.Header.Get("Content-Type")
+	isSSE := provider.DetectsSSE(r.URL.Path, respContentType)
+
 	// Write response to client
 	httpwire.CopyHeader(w.Header(), resp.Header)
 	httpwire.RemoveHopByHopHeaders(w.Header())
 	h.logRateLimitResponseHeaders(reqID, providerType, resp.Header)
 	h.replaceUsageHeaders(w.Header())
+	if isSSE {
+		labelEventStream(w.Header())
+	}
 	w.WriteHeader(resp.StatusCode)
 
 	flusher, _ := w.(http.Flusher)
-	respContentType := resp.Header.Get("Content-Type")
-	isSSE := provider.DetectsSSE(r.URL.Path, respContentType)
 
 	var writer io.Writer = w
 	var fw *sse.FlushWriter

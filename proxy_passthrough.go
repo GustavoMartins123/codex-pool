@@ -297,6 +297,8 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	if isSSE && passthroughTranslateDir != wire.TranslateNone {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Del("Content-Length")
+	} else if isSSE {
+		labelEventStream(w.Header())
 	}
 	w.WriteHeader(resp.StatusCode)
 
