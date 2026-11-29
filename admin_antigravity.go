@@ -87,10 +87,80 @@ type antigravityOAuthSession struct {
 	TargetOrigin     string
 }
 
+const antigravityOAuthSessionTTL = 30 * time.Minute
+
 type antigravityOAuthSessionStore struct {
 	mu      sync.Mutex
 	byID    map[string]*antigravityOAuthSession
 	byState map[string]*antigravityOAuthSession
+}
+
+// add stores a new login under its ID and state and drops expired logins.
+func (s *antigravityOAuthSessionStore) add(session *antigravityOAuthSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byID == nil {
+		s.byID = make(map[string]*antigravityOAuthSession)
+		s.byState = make(map[string]*antigravityOAuthSession)
+	}
+	s.byID[session.ID] = session
+	s.byState[session.State] = session
+	for id, candidate := range s.byID {
+		if time.Since(candidate.CreatedAt) > antigravityOAuthSessionTTL {
+			delete(s.byID, id)
+			delete(s.byState, candidate.State)
+		}
+	}
+}
+
+func (s *antigravityOAuthSessionStore) lookup(id string) *antigravityOAuthSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byID[id]
+}
+
+func (s *antigravityOAuthSessionStore) lookupState(state string) *antigravityOAuthSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byState[state]
+}
+
+// progress returns the login's current status, account and error.
+func (s *antigravityOAuthSessionStore) progress(id string) (session *antigravityOAuthSession, status, accountID, sessionError string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session = s.byID[id]
+	if session != nil {
+		status, accountID, sessionError = session.Status, session.AccountID, session.Error
+	}
+	return session, status, accountID, sessionError
+}
+
+// begin claims a pending login for the code exchange. A login that already
+// completed reports its account with done set.
+func (s *antigravityOAuthSessionStore) begin(session *antigravityOAuthSession) (accountID string, done bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if session.Status == "complete" {
+		return session.AccountID, true, nil
+	}
+	if session.Status != "pending" || time.Since(session.CreatedAt) > antigravityOAuthSessionTTL {
+		return "", false, errors.New("OAuth session is already being exchanged")
+	}
+	session.Status = "exchanging"
+	return "", false, nil
+}
+
+func (s *antigravityOAuthSessionStore) fail(session *antigravityOAuthSession, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session.Status, session.Error = "error", message
+}
+
+func (s *antigravityOAuthSessionStore) complete(session *antigravityOAuthSession, accountID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session.Status, session.AccountID, session.Error = "complete", accountID, ""
 }
 
 func newAntigravityOAuthSession() (*antigravityOAuthSession, error) {
@@ -171,21 +241,7 @@ func (h *proxyHandler) startAntigravityOAuth(w http.ResponseWriter, r *http.Requ
 	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
 	query.Set("code_challenge_method", "S256")
 	u.RawQuery = query.Encode()
-	sessions := &h.antigravityOAuth
-	sessions.mu.Lock()
-	if sessions.byID == nil {
-		sessions.byID = make(map[string]*antigravityOAuthSession)
-		sessions.byState = make(map[string]*antigravityOAuthSession)
-	}
-	sessions.byID[session.ID] = session
-	sessions.byState[session.State] = session
-	for id, candidate := range sessions.byID {
-		if time.Since(candidate.CreatedAt) > 30*time.Minute {
-			delete(sessions.byID, id)
-			delete(sessions.byState, candidate.State)
-		}
-	}
-	sessions.mu.Unlock()
+	h.antigravityOAuth.add(session)
 	callbackMode := "public"
 	if isAntigravityLoopbackRedirect(redirectURI) {
 		callbackMode = "manual"
@@ -244,14 +300,8 @@ func (h *proxyHandler) handleAntigravityStatus(w http.ResponseWriter, r *http.Re
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	h.antigravityOAuth.mu.Lock()
-	session := h.antigravityOAuth.byID[input.SessionID]
-	var status, accountID, sessionError string
-	if session != nil {
-		status, accountID, sessionError = session.Status, session.AccountID, session.Error
-	}
-	h.antigravityOAuth.mu.Unlock()
-	if session == nil || time.Since(session.CreatedAt) > 30*time.Minute {
+	session, status, accountID, sessionError := h.antigravityOAuth.progress(input.SessionID)
+	if session == nil || time.Since(session.CreatedAt) > antigravityOAuthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusNotFound, "OAuth session expired")
 		return
 	}
@@ -273,10 +323,8 @@ func (h *proxyHandler) handleAntigravityExchange(w http.ResponseWriter, r *http.
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	h.antigravityOAuth.mu.Lock()
-	session := h.antigravityOAuth.byID[input.SessionID]
-	h.antigravityOAuth.mu.Unlock()
-	if session == nil || time.Since(session.CreatedAt) > 30*time.Minute {
+	session := h.antigravityOAuth.lookup(input.SessionID)
+	if session == nil || time.Since(session.CreatedAt) > antigravityOAuthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired OAuth session")
 		return
 	}
@@ -318,17 +366,13 @@ func (h *proxyHandler) handleAntigravityCallback(w http.ResponseWriter, r *http.
 		return
 	}
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
-	h.antigravityOAuth.mu.Lock()
-	session := h.antigravityOAuth.byState[state]
-	h.antigravityOAuth.mu.Unlock()
-	if session == nil || time.Since(session.CreatedAt) > 30*time.Minute {
+	session := h.antigravityOAuth.lookupState(state)
+	if session == nil || time.Since(session.CreatedAt) > antigravityOAuthSessionTTL {
 		h.renderAntigravityCallback(w, nil, "error", "", "invalid or expired OAuth state")
 		return
 	}
 	if upstreamError := strings.TrimSpace(r.URL.Query().Get("error")); upstreamError != "" {
-		h.antigravityOAuth.mu.Lock()
-		session.Status, session.Error = "error", upstreamError
-		h.antigravityOAuth.mu.Unlock()
+		h.antigravityOAuth.fail(session, upstreamError)
 		h.renderAntigravityCallback(w, session, "error", "", upstreamError)
 		return
 	}
@@ -514,23 +558,12 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 	if code == "" {
 		return "", errors.New("Google callback did not contain an authorization code")
 	}
-	h.antigravityOAuth.mu.Lock()
-	if session.Status == "complete" {
-		accountID := session.AccountID
-		h.antigravityOAuth.mu.Unlock()
-		return accountID, nil
+	if accountID, done, err := h.antigravityOAuth.begin(session); done || err != nil {
+		return accountID, err
 	}
-	if session.Status != "pending" || time.Since(session.CreatedAt) > 30*time.Minute {
-		h.antigravityOAuth.mu.Unlock()
-		return "", errors.New("OAuth session is already being exchanged")
-	}
-	session.Status = "exchanging"
-	h.antigravityOAuth.mu.Unlock()
 
 	fail := func(err error) (string, error) {
-		h.antigravityOAuth.mu.Lock()
-		session.Status, session.Error = "error", err.Error()
-		h.antigravityOAuth.mu.Unlock()
+		h.antigravityOAuth.fail(session, err.Error())
 		return "", err
 	}
 	token, err := h.exchangeAntigravityCode(ctx, code, session.Verifier, session.RedirectURI)
@@ -596,9 +629,7 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 				log.Printf("record provider relogin audit: %v", err)
 			}
 		}
-		h.antigravityOAuth.mu.Lock()
-		session.Status, session.AccountID, session.Error = "complete", target.ID, ""
-		h.antigravityOAuth.mu.Unlock()
+		h.antigravityOAuth.complete(session, target.ID)
 		return target.ID, nil
 	}
 	accountID, err = h.persistContribution(session.ActorID, AccountTypeAntigravity, contributionIdentity{Value: email}, func(path string) error {
@@ -611,9 +642,7 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 		return fail(err)
 	}
 
-	h.antigravityOAuth.mu.Lock()
-	session.Status, session.AccountID, session.Error = "complete", accountID, ""
-	h.antigravityOAuth.mu.Unlock()
+	h.antigravityOAuth.complete(session, accountID)
 	return accountID, nil
 }
 
