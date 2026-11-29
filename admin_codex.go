@@ -159,7 +159,7 @@ func (h *proxyHandler) startCodexOAuthSession(actor, reloginAccountID string) (o
 		CreatedAt:        time.Now(),
 	}
 
-	h.codexOAuth.put(verifier, session)
+	h.logins.codex.put(verifier, session)
 
 	// Clean up old sessions
 	go h.cleanupOldCodexSessions()
@@ -272,7 +272,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Look up session
-	session, ok := h.codexOAuth.claim(verifier, providerContributionActor(r))
+	session, ok := h.logins.codex.claim(verifier, providerContributionActor(r))
 
 	if !ok || time.Since(session.CreatedAt) > oauthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired session")
@@ -297,7 +297,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 			httpwire.RespondJSONError(w, http.StatusForbidden, "relogin failed: "+err.Error())
 			return
 		}
-		h.codexOAuth.remove(verifier)
+		h.logins.codex.remove(verifier)
 		h.reloadAccounts()
 		h.auditProviderContribution(r, "codex-relogin", session.ReloginAccountID)
 		httpwire.RespondJSON(w, map[string]any{
@@ -315,7 +315,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Remove session
-	h.codexOAuth.remove(verifier)
+	h.logins.codex.remove(verifier)
 
 	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
@@ -485,5 +485,5 @@ func codexExchangeCodeWithClient(code, verifier string, client *http.Client) (*C
 }
 
 func (h *proxyHandler) cleanupOldCodexSessions() {
-	h.codexOAuth.sweep(time.Now())
+	h.logins.codex.sweep(time.Now())
 }

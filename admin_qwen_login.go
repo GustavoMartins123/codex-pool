@@ -221,7 +221,7 @@ func (h *proxyHandler) handleQwenLoginInit(w http.ResponseWriter, r *http.Reques
 	}
 	now := time.Now()
 	session := &qwenLoginSession{actor: actor, state: state, verifier: verifier, accountID: input.AccountID, status: "pending", expiresAt: now.Add(qwenLoginTTL)}
-	if err := h.qwenLogin.start(id, session, now); err != nil {
+	if err := h.logins.qwen.start(id, session, now); err != nil {
 		respondQwenLoginError(w, err)
 		return
 	}
@@ -262,7 +262,7 @@ func (h *proxyHandler) handleQwenLoginAuthorize(w http.ResponseWriter, r *http.R
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id and callback_url are required")
 		return
 	}
-	session, code, verifier, err := h.qwenLogin.beginAuthorize(input.SessionID, providerContributionActor(r), input.CallbackURL, time.Now())
+	session, code, verifier, err := h.logins.qwen.beginAuthorize(input.SessionID, providerContributionActor(r), input.CallbackURL, time.Now())
 	if err != nil {
 		respondQwenLoginError(w, err)
 		return
@@ -272,7 +272,7 @@ func (h *proxyHandler) handleQwenLoginAuthorize(w http.ResponseWriter, r *http.R
 	tokens, err := h.fetchQwenOAuthTokens(ctx, url.Values{
 		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {qwenOAuthRedirectURI}, "code_verifier": {verifier},
 	}, time.Now())
-	if view := h.qwenLogin.authorized(session, tokens, err); view != nil {
+	if view := h.logins.qwen.authorized(session, tokens, err); view != nil {
 		httpwire.RespondJSON(w, view)
 		return
 	}
@@ -293,7 +293,7 @@ func (h *proxyHandler) handleQwenLoginComplete(w http.ResponseWriter, r *http.Re
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id and the existing Token Plan api_key are required")
 		return
 	}
-	session, err := h.qwenLogin.beginComplete(input.SessionID, providerContributionActor(r), time.Now())
+	session, err := h.logins.qwen.beginComplete(input.SessionID, providerContributionActor(r), time.Now())
 	if err != nil {
 		respondQwenLoginError(w, err)
 		return
@@ -327,7 +327,7 @@ func (h *proxyHandler) finishQwenLogin(w http.ResponseWriter, r *http.Request, s
 	} else if err == nil {
 		err = h.linkQwenCloudSession(providerContributionActor(r), accountID, plan, credits)
 	}
-	httpwire.RespondJSON(w, h.qwenLogin.finish(session, accountID, err))
+	httpwire.RespondJSON(w, h.logins.qwen.finish(session, accountID, err))
 }
 
 func (h *proxyHandler) linkQwenCloudSession(actor, id string, plan *QwenTokenPlanConfig, credits *QwenCreditSnapshot) error {

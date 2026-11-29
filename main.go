@@ -56,13 +56,8 @@ type proxyHandler struct {
 	passportConfig      passportConfig
 	ipAccess            clientip.Policy
 	qwenCloudTokens     qwenCloudTokenCache
-	qwenLogin           qwenLoginSessions
-	antigravityOAuth    antigravityOAuthSessionStore
-	antigravityLoopback antigravityLoopbackListeners
+	logins              providerLogins
 	antigravityReplay   antigravityReplayCache
-	claudeOAuth         oauthSessionStore[*ClaudeOAuthSession]
-	codexOAuth          oauthSessionStore[*CodexOAuthSession]
-	zaiLogin            zaiLoginSessions
 	claudeIdentity      claudecode.Identity
 	verificationRuntime verificationRuntimeCache
 

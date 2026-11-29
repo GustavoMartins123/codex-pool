@@ -241,7 +241,7 @@ func (h *proxyHandler) startAntigravityOAuth(w http.ResponseWriter, r *http.Requ
 	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(challenge[:]))
 	query.Set("code_challenge_method", "S256")
 	u.RawQuery = query.Encode()
-	h.antigravityOAuth.add(session)
+	h.logins.antigravity.add(session)
 	callbackMode := "public"
 	if isAntigravityLoopbackRedirect(redirectURI) {
 		callbackMode = "manual"
@@ -300,7 +300,7 @@ func (h *proxyHandler) handleAntigravityStatus(w http.ResponseWriter, r *http.Re
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	session, status, accountID, sessionError := h.antigravityOAuth.progress(input.SessionID)
+	session, status, accountID, sessionError := h.logins.antigravity.progress(input.SessionID)
 	if session == nil || time.Since(session.CreatedAt) > antigravityOAuthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusNotFound, "OAuth session expired")
 		return
@@ -323,7 +323,7 @@ func (h *proxyHandler) handleAntigravityExchange(w http.ResponseWriter, r *http.
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	session := h.antigravityOAuth.lookup(input.SessionID)
+	session := h.logins.antigravity.lookup(input.SessionID)
 	if session == nil || time.Since(session.CreatedAt) > antigravityOAuthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired OAuth session")
 		return
@@ -366,13 +366,13 @@ func (h *proxyHandler) handleAntigravityCallback(w http.ResponseWriter, r *http.
 		return
 	}
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
-	session := h.antigravityOAuth.lookupState(state)
+	session := h.logins.antigravity.lookupState(state)
 	if session == nil || time.Since(session.CreatedAt) > antigravityOAuthSessionTTL {
 		h.renderAntigravityCallback(w, nil, "error", "", "invalid or expired OAuth state")
 		return
 	}
 	if upstreamError := strings.TrimSpace(r.URL.Query().Get("error")); upstreamError != "" {
-		h.antigravityOAuth.fail(session, upstreamError)
+		h.logins.antigravity.fail(session, upstreamError)
 		h.renderAntigravityCallback(w, session, "error", "", upstreamError)
 		return
 	}
@@ -445,7 +445,7 @@ func ensureAntigravityLoopbackListener(h *proxyHandler, rawRedirect string) erro
 		return errors.New("Antigravity OAuth redirect is not a loopback URL with a port")
 	}
 	key := parsed.Host
-	loopback := &h.antigravityLoopback
+	loopback := &h.logins.antigravityLoopback
 	loopback.mu.Lock()
 	defer loopback.mu.Unlock()
 	if loopback.listeners == nil {
@@ -558,12 +558,12 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 	if code == "" {
 		return "", errors.New("Google callback did not contain an authorization code")
 	}
-	if accountID, done, err := h.antigravityOAuth.begin(session); done || err != nil {
+	if accountID, done, err := h.logins.antigravity.begin(session); done || err != nil {
 		return accountID, err
 	}
 
 	fail := func(err error) (string, error) {
-		h.antigravityOAuth.fail(session, err.Error())
+		h.logins.antigravity.fail(session, err.Error())
 		return "", err
 	}
 	token, err := h.exchangeAntigravityCode(ctx, code, session.Verifier, session.RedirectURI)
@@ -629,7 +629,7 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 				log.Printf("record provider relogin audit: %v", err)
 			}
 		}
-		h.antigravityOAuth.complete(session, target.ID)
+		h.logins.antigravity.complete(session, target.ID)
 		return target.ID, nil
 	}
 	accountID, err = h.persistContribution(session.ActorID, AccountTypeAntigravity, contributionIdentity{Value: email}, func(path string) error {
@@ -642,7 +642,7 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 		return fail(err)
 	}
 
-	h.antigravityOAuth.complete(session, accountID)
+	h.logins.antigravity.complete(session, accountID)
 	return accountID, nil
 }
 

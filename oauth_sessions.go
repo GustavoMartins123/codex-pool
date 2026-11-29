@@ -9,6 +9,16 @@ import (
 // completed.
 const oauthSessionTTL = 10 * time.Minute
 
+// providerLogins holds the provider sign-ins that are in flight.
+type providerLogins struct {
+	claude              oauthSessionStore[*ClaudeOAuthSession]
+	codex               oauthSessionStore[*CodexOAuthSession]
+	zai                 zaiLoginSessions
+	qwen                qwenLoginSessions
+	antigravity         antigravityOAuthSessionStore
+	antigravityLoopback antigravityLoopbackListeners
+}
+
 // oauthSession is a pending login keyed by its PKCE verifier.
 type oauthSession interface {
 	oauthActorID() string
