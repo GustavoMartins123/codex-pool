@@ -157,6 +157,7 @@ func (a *Account) applyRateLimit(hdr http.Header, debug bool) time.Duration {
 	// Always bump backoff level so repeated rate limits get longer fallbacks.
 	a.mu.Lock()
 	a.BackoffLevel++
+	level := a.BackoffLevel
 	a.mu.Unlock()
 
 	// Also parse full rate limit utilization from the 429 response headers.
@@ -182,7 +183,7 @@ func (a *Account) applyRateLimit(hdr http.Header, debug bool) time.Duration {
 	}
 	a.mu.Unlock()
 	if debug {
-		log.Printf("rate-limit backoff: account=%s level=%d wait=%s precise=%v", a.ID, a.BackoffLevel, wait, gotPreciseReset)
+		logger.Info("rate-limit backoff", "account", a.ID, "level", level, "wait", wait, "precise", gotPreciseReset)
 	}
 	return wait
 }

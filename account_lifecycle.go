@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -86,9 +84,9 @@ func markAccountNeedsLogin(rt *antigravityRuntime, a *Account, reason string) {
 	accountID := a.ID
 	a.mu.Unlock()
 
-	log.Printf("account %s needs relogin: %s", accountID, reason)
+	logger.Info("account needs relogin", "account", accountID, "reason", reason)
 	if err := saveAccount(rt, a); err != nil {
-		log.Printf("warning: failed to save needs-login state for account %s: %v", accountID, err)
+		logger.Warn("failed to save needs-login state", "account", accountID, "error", err)
 	}
 }
 
@@ -128,9 +126,9 @@ func persistDeadAccount(rt *antigravityRuntime, a *Account, reason string) {
 		return
 	}
 
-	log.Printf("marking account %s as dead: %s", accountID, reason)
+	logger.Info("marking account as dead", "account", accountID, "reason", reason)
 	if err := saveAccount(rt, a); err != nil {
-		log.Printf("warning: failed to save dead account %s: %v", accountID, err)
+		logger.Warn("failed to save dead account", "account", accountID, "error", err)
 	}
 }
 
@@ -193,14 +191,14 @@ func restoreValidatedAccount(rt *antigravityRuntime, a *Account, validation stri
 	if !wasDead {
 		return
 	}
-	log.Printf("restored account %s after successful %s validation", accountID, validation)
+	logger.Info("restored account after successful validation", "account", accountID, "validation", validation)
 	// Config-defined providers have no credential file; their state is rebuilt
 	// from config on every start.
 	if strings.TrimSpace(a.File) == "" {
 		return
 	}
 	if err := saveAccount(rt, a); err != nil {
-		log.Printf("warning: failed to persist restored account %s: %v", accountID, err)
+		logger.Warn("failed to persist restored account", "account", accountID, "error", err)
 	}
 }
 
@@ -225,17 +223,17 @@ func (p *poolState) disableAccountPermanently(a *Account, reqID string, reason s
 	accountID := a.ID
 	a.mu.Unlock()
 
-	prefix := ""
+	attrs := []any{"account", accountID}
 	if reqID != "" {
-		prefix = fmt.Sprintf("[%s] ", reqID)
+		attrs = append(attrs, "request_id", reqID)
 	}
 	if wasDisabled {
-		log.Printf("%saccount %s already disabled: %s", prefix, accountID, reason)
+		logger.Info("account already disabled", append(attrs, "reason", reason)...)
 	} else {
-		log.Printf("%sdisabling account %s permanently: %s", prefix, accountID, reason)
+		logger.Info("disabling account permanently", append(attrs, "reason", reason)...)
 	}
 
 	if err := saveAccount(p.antigravity, a); err != nil {
-		log.Printf("%swarning: failed to persist disabled account %s: %v", prefix, accountID, err)
+		logger.Warn("failed to persist disabled account", append(attrs, "error", err)...)
 	}
 }
