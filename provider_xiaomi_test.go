@@ -369,7 +369,7 @@ func TestXiaomiUsagePollerSkipsGenericFetch(t *testing.T) {
 		}),
 	}
 
-	h.pollUpstreamUsage()
+	h.usagePoller().poll()
 
 	if calls != 0 {
 		t.Fatalf("transport calls = %d, want 0", calls)

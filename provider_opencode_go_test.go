@@ -296,7 +296,7 @@ func TestFetchOpencodeGoUsage(t *testing.T) {
 	base, _ := url.Parse(server.URL)
 	acc := &Account{Type: AccountTypeOpencodeGo, ID: "go", AccessToken: "sk-go-test"}
 	h := &proxyHandler{cfg: &config{opencodeGoBase: base}, pool: newPoolState(nil, false), transport: http.DefaultTransport}
-	if err := h.fetchOpencodeGoUsage(now, acc); err != nil {
+	if err := h.usagePoller().fetchOpencodeGoUsage(now, acc); err != nil {
 		t.Fatal(err)
 	}
 	if gotAuth != "Bearer sk-go-test" {
@@ -328,7 +328,7 @@ func TestFetchOpencodeGoUsageUnauthorizedMarksDead(t *testing.T) {
 	base, _ := url.Parse(server.URL)
 	acc := &Account{Type: AccountTypeOpencodeGo, ID: "go", vault: plainTestVault(), File: accountFile, AccessToken: "sk-bad"}
 	h := &proxyHandler{cfg: &config{opencodeGoBase: base}, pool: newPoolState(nil, false), transport: http.DefaultTransport}
-	if err := h.fetchOpencodeGoUsage(time.Now(), acc); err == nil {
+	if err := h.usagePoller().fetchOpencodeGoUsage(time.Now(), acc); err == nil {
 		t.Fatal("expected error for 401 usage")
 	}
 	acc.mu.Lock()

@@ -250,11 +250,11 @@ func parseQwenTeamCredits(body []byte, seatID string, now time.Time) (*QwenCredi
 	return credits, nil
 }
 
-func (h *proxyHandler) fetchQwenCreditUsage(ctx context.Context, now time.Time, account *Account) error {
+func (u *usagePoller) fetchQwenCreditUsage(ctx context.Context, now time.Time, account *Account) error {
 	account.mu.Lock()
 	plan := account.qwen.TokenPlan
 	account.mu.Unlock()
-	credits, err := h.queryQwenCredits(ctx, plan, now)
+	credits, err := u.qwenCredits(ctx, plan, now)
 	account.mu.Lock()
 	defer account.mu.Unlock()
 	if account.qwen.TokenPlan != plan {
@@ -272,7 +272,7 @@ func (h *proxyHandler) fetchQwenCreditUsage(ctx context.Context, now time.Time, 
 	} else {
 		account.Usage = UsageSnapshot{Source: "qwen-token-plan", RetrievedAt: now, primarySet: true, secondarySet: true, creditsSet: true}
 	}
-	if saveErr := saveAccount(h.pool.antigravity, account); saveErr != nil {
+	if saveErr := saveAccount(u.pool.antigravity, account); saveErr != nil {
 		return errors.Join(err, saveErr)
 	}
 	return err

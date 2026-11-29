@@ -218,22 +218,22 @@ func (h *proxyHandler) verifyAccountAccess(ctx context.Context, acc *Account) ac
 func (h *proxyHandler) probeAccountAccess(ctx context.Context, acc *Account, now time.Time) error {
 	switch acc.Type {
 	case AccountTypeCodex:
-		return h.fetchUsage(now, acc)
+		return h.usagePoller().fetchUsage(now, acc)
 	case AccountTypeClaude:
 		acc.mu.Lock()
 		oauth := strings.HasPrefix(acc.AccessToken, "sk-ant-oat")
 		acc.mu.Unlock()
 		if oauth {
-			return h.fetchClaudeUsage(now, acc)
+			return h.usagePoller().fetchClaudeUsage(now, acc)
 		}
 	case AccountTypeGrok:
-		return h.fetchGrokUsage(now, acc)
+		return h.usagePoller().fetchGrokUsage(now, acc)
 	case AccountTypeKimi:
-		return h.fetchKimiUsage(now, acc)
+		return h.usagePoller().fetchKimiUsage(now, acc)
 	case AccountTypeZAI:
-		return h.syncZAIUsage(now, acc)
+		return h.usagePoller().syncZAIUsage(now, acc)
 	case AccountTypeOpencodeGo:
-		return h.fetchOpencodeGoUsage(now, acc)
+		return h.usagePoller().fetchOpencodeGoUsage(now, acc)
 	case AccountTypeGemini:
 		return h.verifyGeminiToken(ctx, acc, now)
 	}

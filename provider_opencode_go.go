@@ -406,21 +406,21 @@ func parseOpencodeGoUsage(body []byte, now time.Time) (opencodeGoQuotaState, err
 	return out, nil
 }
 
-func (h *proxyHandler) fetchOpencodeGoUsage(now time.Time, a *Account) error {
-	if h == nil || a == nil || h.cfg.opencodeGoBase == nil {
+func (u *usagePoller) fetchOpencodeGoUsage(now time.Time, a *Account) error {
+	if u == nil || a == nil || u.cfg.opencodeGoBase == nil {
 		return fmt.Errorf("opencode-go usage is not configured")
 	}
 	a.mu.Lock()
 	access := a.AccessToken
 	a.mu.Unlock()
 
-	usageURL := strings.TrimRight(h.cfg.opencodeGoBase.String(), "/") + "/usage"
+	usageURL := strings.TrimRight(u.cfg.opencodeGoBase.String(), "/") + "/usage"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
 	req.Header.Set("Authorization", "Bearer "+access)
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return err
 	}
@@ -432,13 +432,13 @@ func (h *proxyHandler) fetchOpencodeGoUsage(now time.Time, a *Account) error {
 		a.Penalty += 100.0
 		a.mu.Unlock()
 		log.Printf("marking opencode-go account %s as dead: usage returned %d", a.ID, resp.StatusCode)
-		if err := saveAccount(h.pool.antigravity, a); err != nil {
+		if err := saveAccount(u.pool.antigravity, a); err != nil {
 			log.Printf("warning: failed to save dead opencode-go account %s: %v", a.ID, err)
 		}
 		return fmt.Errorf("opencode-go usage unauthorized: %s", resp.Status)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
+		a.applyRateLimit(resp.Header, u.cfg.debug.Load())
 		return fmt.Errorf("opencode-go usage rate limited: %s", resp.Status)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -465,6 +465,6 @@ func (h *proxyHandler) fetchOpencodeGoUsage(now time.Time, a *Account) error {
 	log.Printf("opencode-go usage fetch %s: rolling=%.1f%% weekly=%.1f%% monthly=%.1f%% limited=%v",
 		a.ID, state.snapshot.PrimaryUsedPercent*100, state.snapshot.SecondaryUsedPercent*100,
 		state.monthlyPct*100, state.limited)
-	restoreValidatedAccount(h.pool.antigravity, a, "OpenCode Go usage API")
+	restoreValidatedAccount(u.pool.antigravity, a, "OpenCode Go usage API")
 	return nil
 }

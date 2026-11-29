@@ -38,7 +38,7 @@ func TestCodexUsagePersistsUpgradedPlan(t *testing.T) {
 	h := &proxyHandler{cfg: &config{whamBase: base, disableRefresh: true}, pool: newPoolState(nil, false), transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return jsonResponse(fmt.Sprintf(whamUsageWithPlan, "pro")), nil
 	})}
-	if err := h.fetchUsage(time.Now(), account); err != nil {
+	if err := h.usagePoller().fetchUsage(time.Now(), account); err != nil {
 		t.Fatal(err)
 	}
 	if account.PlanType != "pro" {
@@ -72,7 +72,7 @@ func TestClaudePlanCheckPersistsUpgradedPlan(t *testing.T) {
 		}
 		return jsonResponse(`{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}`), nil
 	})}
-	if err := h.checkClaudePlan(context.Background(), account); err != nil {
+	if err := h.usagePoller().checkClaudePlan(context.Background(), account); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := os.ReadFile(path)

@@ -415,7 +415,7 @@ func TestGrokUsagePollerDoesNotDeadMarkAccount(t *testing.T) {
 		}),
 	}
 
-	h.pollUpstreamUsage()
+	h.usagePoller().poll()
 
 	if calls != 0 {
 		t.Fatalf("transport calls = %d, want 0", calls)
@@ -528,7 +528,7 @@ func TestFetchGrokUsageFromBillingEndpoints(t *testing.T) {
 		transport: http.DefaultTransport,
 	}
 	account := &Account{Type: AccountTypeGrok, AccessToken: "access-token"}
-	if err := handler.fetchGrokUsage(time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC), account); err != nil {
+	if err := handler.usagePoller().fetchGrokUsage(time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC), account); err != nil {
 		t.Fatalf("fetchGrokUsage: %v", err)
 	}
 	if account.Usage.PrimaryUsedPercent != 0.4 || account.Usage.SecondaryUsedPercent != 0.25 {
@@ -578,7 +578,7 @@ func TestFetchGrokUsageClearsStaleWeeklyAfterReset(t *testing.T) {
 		pool:      newPoolState(nil, false),
 		transport: http.DefaultTransport,
 	}
-	if err := handler.fetchGrokUsage(now, account); err != nil {
+	if err := handler.usagePoller().fetchGrokUsage(now, account); err != nil {
 		t.Fatalf("fetchGrokUsage: %v", err)
 	}
 	if account.Usage.SecondaryUsedPercent != 0 {
@@ -622,7 +622,7 @@ func TestPollUpstreamUsageFetchesGrokWhileCoolingDown(t *testing.T) {
 		pool:      newPoolState([]*Account{account}, false),
 		transport: http.DefaultTransport,
 	}
-	handler.pollUpstreamUsage()
+	handler.usagePoller().poll()
 
 	if account.Usage.SecondaryUsedPercent != 0 {
 		t.Fatalf("cooldown skipped grok billing poll, usage=%+v", account.Usage)

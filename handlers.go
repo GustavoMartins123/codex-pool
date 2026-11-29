@@ -674,7 +674,7 @@ func (h *proxyHandler) handleClaudeProfile(w http.ResponseWriter, r *http.Reques
 
 // handleClaudeUsage returns blended usage from all Claude accounts
 func (h *proxyHandler) handleClaudeUsage(w http.ResponseWriter, r *http.Request) {
-	h.pollUpstreamUsage()
+	h.usagePoller().poll()
 
 	// Use time-weighted usage for accurate pool utilization
 	snap := h.pool.timeWeightedUsageByType(AccountTypeClaude)

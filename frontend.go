@@ -2929,7 +2929,7 @@ func (h *proxyHandler) handleDailyBreakdown(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 
-		data, err := h.fetchDailyBreakdownData(acc)
+		data, err := h.usagePoller().fetchDailyBreakdownData(acc)
 		if err != nil {
 			continue
 		}

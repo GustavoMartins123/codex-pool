@@ -140,7 +140,7 @@ func TestAIStudioUsagePollerLeavesKeysAlive(t *testing.T) {
 			return nil, nil
 		}),
 	}
-	h.pollUpstreamUsage()
+	h.usagePoller().poll()
 	if account.Dead {
 		t.Fatal("AI Studio key was retired by the usage poller")
 	}

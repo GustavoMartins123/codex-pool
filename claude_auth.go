@@ -541,14 +541,14 @@ func applyClaudeProfile(acc *Account, profile *ClaudeProfileInfo) bool {
 	return true
 }
 
-func (h *proxyHandler) checkClaudePlan(ctx context.Context, acc *Account) error {
+func (u *usagePoller) checkClaudePlan(ctx context.Context, acc *Account) error {
 	acc.mu.Lock()
 	accessToken := acc.AccessToken
 	acc.mu.Unlock()
 	if !strings.HasPrefix(accessToken, "sk-ant-oat") {
 		return nil
 	}
-	profile, err := FetchClaudeProfile(ctx, accessToken, h.transport, &h.claudeIdentity)
+	profile, err := FetchClaudeProfile(ctx, accessToken, u.transport, u.claude)
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"codex-pool-proxy/internal/account"
@@ -26,14 +27,42 @@ import (
 
 const resetCreditPollInterval = 5 * time.Minute
 
-func (h *proxyHandler) startUsagePoller(ctx context.Context) {
-	if h.cfg.usageRefresh <= 0 {
+// usagePoller reads account usage, rate limits and reset credits from the
+// upstream usage endpoints, and refreshes credentials that are due on the way.
+type usagePoller struct {
+	cfg         *config
+	pool        *poolState
+	registry    *ProviderRegistry
+	transport   http.RoundTripper
+	refresher   *accountRefresher
+	claude      *claudecode.Identity
+	qwenCredits func(context.Context, *QwenTokenPlanConfig, time.Time) (*QwenCreditSnapshot, error)
+	polling     *sync.Mutex // held while a poll runs, so polls never overlap
+}
+
+// usagePoller returns the handler's usage poller. Every poller it returns
+// shares the handler's poll lock and refresh coordinator.
+func (h *proxyHandler) usagePoller() *usagePoller {
+	return &usagePoller{
+		cfg:         h.cfg,
+		pool:        h.pool,
+		registry:    h.registry,
+		transport:   h.transport,
+		refresher:   h.refresher(),
+		claude:      &h.claudeIdentity,
+		qwenCredits: h.queryQwenCredits,
+		polling:     &h.usagePollMu,
+	}
+}
+
+func (u *usagePoller) start(ctx context.Context) {
+	if u.cfg.usageRefresh <= 0 {
 		return
 	}
 	// Fetch usage immediately on startup
-	go h.pollUpstreamUsage()
+	go u.poll()
 
-	pollInterval := h.cfg.usageRefresh
+	pollInterval := u.cfg.usageRefresh
 	if pollInterval > resetCreditPollInterval {
 		pollInterval = resetCreditPollInterval
 	}
@@ -45,21 +74,21 @@ func (h *proxyHandler) startUsagePoller(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				h.pollUpstreamUsage()
+				u.poll()
 			}
 		}
 	}()
 }
 
-func (h *proxyHandler) pollUpstreamUsage() {
-	if !h.usagePollMu.TryLock() {
+func (u *usagePoller) poll() {
+	if !u.polling.TryLock() {
 		return
 	}
-	defer h.usagePollMu.Unlock()
+	defer u.polling.Unlock()
 
 	now := time.Now()
-	defer h.pool.observeAccountStates(time.Now())
-	accs := h.pool.allAccounts()
+	defer u.pool.observeAccountStates(time.Now())
+	accs := u.pool.allAccounts()
 
 	for i, a := range accs {
 		// Stagger requests to avoid rate limiting
@@ -83,13 +112,13 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		// Codex accounts can carry stale dead state from an earlier transient
 		// refresh failure. Let the provider usage endpoint revalidate them; all
 		// other OAuth providers retain the existing dead-account skip behavior.
-		if !hasToken || (dead && !accountUsesStaticAPIKey(accType, h.registry) && accType != AccountTypeCodex) {
+		if !hasToken || (dead && !accountUsesStaticAPIKey(accType, u.registry) && accType != AccountTypeCodex) {
 			continue
 		}
 		if accType == AccountTypeCodex {
 			resetCreditsFresh := !resetCreditsRetrievedAt.IsZero() && now.Sub(resetCreditsRetrievedAt) < resetCreditPollInterval
 			if !resetCreditsFresh {
-				if err := h.fetchCodexResetCredits(a); err != nil && h.cfg.debug.Load() {
+				if err := u.fetchCodexResetCredits(a); err != nil && u.cfg.debug.Load() {
 					log.Printf("reset credit fetch %s failed: %v", a.ID, err)
 				}
 			}
@@ -99,18 +128,18 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		// while RateLimitUntil is set, otherwise weekly credit resets never
 		// clear the 99% hard-exclude until process restart.
 		if accType == AccountTypeGrok {
-			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
-				if err := h.refresher().refresh(context.Background(), a); err != nil {
+			if !u.cfg.disableRefresh && accountNeedsRefresh(a) {
+				if err := u.refresher.refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
-						a.applyRateLimit(nil, h.cfg.debug.Load())
+						a.applyRateLimit(nil, u.cfg.debug.Load())
 					}
-					if h.cfg.debug.Load() {
+					if u.cfg.debug.Load() {
 						log.Printf("grok refresh %s failed: %v", a.ID, err)
 					}
 				}
 			}
-			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= h.cfg.usageRefresh {
-				if err := h.fetchGrokUsage(now, a); err != nil && h.cfg.debug.Load() {
+			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
+				if err := u.fetchGrokUsage(now, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("grok usage fetch %s failed: %v", a.ID, err)
 				}
 			}
@@ -127,14 +156,14 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		// Configured generic providers have no quota endpoint; their own health
 		// poller validates the key. Falling through would probe the Codex usage
 		// API with a foreign key and retire the account on the resulting 401.
-		if h.registry.isGenericType(accType) {
+		if u.registry.isGenericType(accType) {
 			continue
 		}
 
 		if accType == AccountTypeQwen {
 			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= qwenCreditPollInterval {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				if err := h.fetchQwenCreditUsage(ctx, now, a); err != nil && h.cfg.debug.Load() {
+				if err := u.fetchQwenCreditUsage(ctx, now, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("qwen credit fetch %s failed: %v", a.ID, err)
 				}
 				cancel()
@@ -151,7 +180,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		// window resets clear hard excludes without waiting for restart.
 		if accType == AccountTypeOpencodeGo {
 			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= opencodeGoUsagePollInterval {
-				if err := h.fetchOpencodeGoUsage(now, a); err != nil && h.cfg.debug.Load() {
+				if err := u.fetchOpencodeGoUsage(now, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("opencode-go usage fetch %s failed: %v", a.ID, err)
 				}
 			}
@@ -160,14 +189,14 @@ func (h *proxyHandler) pollUpstreamUsage() {
 
 		// Gemini accounts don't have WHAM usage endpoint, but still need refresh
 		if accType == AccountTypeGemini || accType == AccountTypeAntigravity {
-			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
-				if err := h.refresher().refresh(context.Background(), a); err != nil {
+			if !u.cfg.disableRefresh && accountNeedsRefresh(a) {
+				if err := u.refresher.refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
-						a.applyRateLimit(nil, h.cfg.debug.Load())
+						a.applyRateLimit(nil, u.cfg.debug.Load())
 						continue
 					}
 					if isPermanentRefreshTokenError(err) {
-						markAccountNeedsLogin(h.pool.antigravity, a, err.Error())
+						markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
 					}
 					log.Printf("proactive refresh for %s failed: %v", a.ID, err)
 				} else {
@@ -182,7 +211,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 				}
 			}
 			if accType == AccountTypeAntigravity {
-				if snapshot, ok := h.pool.antigravity.models.AccountSnapshot(a.ID); ok {
+				if snapshot, ok := u.pool.antigravity.models.AccountSnapshot(a.ID); ok {
 					a.mu.Lock()
 					a.Usage = extractAntigravityAccountUsage(snapshot)
 					a.mu.Unlock()
@@ -196,7 +225,7 @@ func (h *proxyHandler) pollUpstreamUsage() {
 			// A dead static key must be revalidated; successful provider traffic is
 			// authoritative and clears stale retirement state.
 			if dead || retrievedAt.IsZero() {
-				if err := h.seedMinimaxUsage(now, a); err != nil && h.cfg.debug.Load() {
+				if err := u.seedMinimaxUsage(now, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("minimax usage seed %s failed: %v", a.ID, err)
 				}
 			}
@@ -204,8 +233,8 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		}
 
 		if accType == AccountTypeZAI {
-			if dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= h.cfg.usageRefresh {
-				if err := h.syncZAIUsage(now, a); err != nil && h.cfg.debug.Load() {
+			if dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
+				if err := u.syncZAIUsage(now, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("zai usage sync %s failed: %v", a.ID, err)
 				}
 			}
@@ -214,8 +243,8 @@ func (h *proxyHandler) pollUpstreamUsage() {
 
 		// Kimi has a dedicated usage endpoint
 		if accType == AccountTypeKimi {
-			if dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= h.cfg.usageRefresh {
-				if err := h.fetchKimiUsage(now, a); err != nil && h.cfg.debug.Load() {
+			if dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
+				if err := u.fetchKimiUsage(now, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("kimi usage fetch %s failed: %v", a.ID, err)
 				}
 			}
@@ -235,14 +264,14 @@ func (h *proxyHandler) pollUpstreamUsage() {
 		// Claude accounts have their own usage endpoint
 		if accType == AccountTypeClaude {
 			// Proactive refresh for OAuth tokens
-			if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
-				if err := h.refresher().refresh(context.Background(), a); err != nil {
+			if !u.cfg.disableRefresh && accountNeedsRefresh(a) {
+				if err := u.refresher.refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
-						a.applyRateLimit(nil, h.cfg.debug.Load())
+						a.applyRateLimit(nil, u.cfg.debug.Load())
 						continue
 					}
 					if isPermanentRefreshTokenError(err) {
-						markAccountNeedsLogin(h.pool.antigravity, a, err.Error())
+						markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
 					}
 					log.Printf("proactive refresh for %s failed: %v", a.ID, err)
 				} else {
@@ -253,43 +282,43 @@ func (h *proxyHandler) pollUpstreamUsage() {
 						a.Penalty = 0
 					}
 					a.mu.Unlock()
-					if h.cfg.debug.Load() {
+					if u.cfg.debug.Load() {
 						log.Printf("claude refresh %s: success", a.ID)
 					}
 				}
 			}
 			if accountPlanCheckDue(a, now) {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				if err := h.checkClaudePlan(ctx, a); err != nil && h.cfg.debug.Load() {
+				if err := u.checkClaudePlan(ctx, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("claude plan check %s failed: %v", a.ID, err)
 				}
 				cancel()
 			}
 			// Fetch Claude usage if stale
-			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= h.cfg.usageRefresh {
-				if err := h.fetchClaudeUsage(now, a); err != nil && h.cfg.debug.Load() {
+			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
+				if err := u.fetchClaudeUsage(now, a); err != nil && u.cfg.debug.Load() {
 					log.Printf("claude usage fetch %s failed: %v", a.ID, err)
 				}
 			}
 			continue
 		}
 
-		if !retrievedAt.IsZero() && now.Sub(retrievedAt) < h.cfg.usageRefresh {
+		if !retrievedAt.IsZero() && now.Sub(retrievedAt) < u.cfg.usageRefresh {
 			continue
 		}
-		if err := h.fetchUsage(now, a); err != nil && h.cfg.debug.Load() {
+		if err := u.fetchUsage(now, a); err != nil && u.cfg.debug.Load() {
 			log.Printf("usage fetch %s failed: %v", a.ID, err)
 		}
 	}
 }
 
-func (h *proxyHandler) fetchGrokUsage(now time.Time, a *Account) error {
-	if h == nil || a == nil || h.cfg.grokBase == nil {
+func (u *usagePoller) fetchGrokUsage(now time.Time, a *Account) error {
+	if u == nil || a == nil || u.cfg.grokBase == nil {
 		return fmt.Errorf("grok billing is not configured")
 	}
 
-	monthly, monthlyErr := h.fetchGrokBillingPart(a, false)
-	weekly, weeklyErr := h.fetchGrokBillingPart(a, true)
+	monthly, monthlyErr := u.fetchGrokBillingPart(a, false)
+	weekly, weeklyErr := u.fetchGrokBillingPart(a, true)
 	if monthlyErr != nil && weeklyErr != nil {
 		return fmt.Errorf("grok billing failed: monthly: %v; weekly: %v", monthlyErr, weeklyErr)
 	}
@@ -302,12 +331,12 @@ func (h *proxyHandler) fetchGrokUsage(now time.Time, a *Account) error {
 	a.Usage = mergeUsage(a.Usage, snap)
 	a.mu.Unlock()
 	log.Printf("grok usage fetch %s: monthly=%.1f%% weekly=%.1f%%", a.ID, usagePrimaryUsed(snap)*100, usageSecondaryUsed(snap)*100)
-	restoreValidatedAccount(h.pool.antigravity, a, "Grok billing API")
+	restoreValidatedAccount(u.pool.antigravity, a, "Grok billing API")
 	return nil
 }
 
-func (h *proxyHandler) fetchGrokBillingPart(a *Account, weekly bool) ([]byte, error) {
-	base := *h.cfg.grokBase
+func (u *usagePoller) fetchGrokBillingPart(a *Account, weekly bool) ([]byte, error) {
+	base := *u.cfg.grokBase
 	base.Path = singleJoin(base.Path, "/billing")
 	if weekly {
 		query := base.Query()
@@ -322,14 +351,14 @@ func (h *proxyHandler) fetchGrokBillingPart(a *Account, weekly bool) ([]byte, er
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	NewGrokProvider(h.cfg.grokBase).SetAuthHeaders(req, a)
-	resp, err := h.transport.RoundTrip(req)
+	NewGrokProvider(u.cfg.grokBase).SetAuthHeaders(req, a)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
+		a.applyRateLimit(resp.Header, u.cfg.debug.Load())
 		return nil, fmt.Errorf("billing rate limited: %s", resp.Status)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -338,28 +367,28 @@ func (h *proxyHandler) fetchGrokBillingPart(a *Account, weekly bool) ([]byte, er
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 
-func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
+func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 	// Refresh only when the access token is expired. Codex ID tokens die in
 	// about an hour; the access token is still valid for days.
-	if !h.cfg.disableRefresh && accountNeedsRefresh(a) {
-		if err := h.refresher().refresh(context.Background(), a); err != nil {
+	if !u.cfg.disableRefresh && accountNeedsRefresh(a) {
+		if err := u.refresher.refresh(context.Background(), a); err != nil {
 			errStr := err.Error()
-			if h.cfg.debug.Load() {
+			if u.cfg.debug.Load() {
 				log.Printf("proactive refresh for %s failed: %v", a.ID, errStr)
 			}
 			if errclass.IsRateLimit(err) {
-				a.applyRateLimit(nil, h.cfg.debug.Load())
+				a.applyRateLimit(nil, u.cfg.debug.Load())
 				return nil
 			}
 			if isPermanentRefreshTokenError(err) {
 				if retireAfterRefreshFail(a, err, now) {
-					persistDeadAccount(h.pool.antigravity, a, "refresh token revoked/invalid")
+					persistDeadAccount(u.pool.antigravity, a, "refresh token revoked/invalid")
 					return fmt.Errorf("refresh token invalid: %w", err)
 				}
 				a.mu.Lock()
 				a.RefreshBlocked = true
 				a.mu.Unlock()
-				markAccountNeedsLogin(h.pool.antigravity, a, errStr)
+				markAccountNeedsLogin(u.pool.antigravity, a, errStr)
 				log.Printf("codex refresh token invalid for %s; continuing with live access token", a.ID)
 			}
 			// If refresh was rate limited, skip this usage fetch cycle entirely.
@@ -378,7 +407,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 		}
 	}
 
-	usageURL := buildWhamUsageURL(h.cfg.whamBase)
+	usageURL := buildWhamUsageURL(u.cfg.whamBase)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	doReq := func() (*http.Response, error) {
@@ -396,7 +425,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 		if chatgptHeaderID != "" {
 			req.Header.Set("ChatGPT-Account-ID", chatgptHeaderID)
 		}
-		return h.transport.RoundTrip(req)
+		return u.transport.RoundTrip(req)
 	}
 
 	resp, err := doReq()
@@ -406,7 +435,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
+		a.applyRateLimit(resp.Header, u.cfg.debug.Load())
 		return nil
 	}
 
@@ -422,8 +451,8 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 		hasRefreshToken := a.RefreshToken != ""
 		a.mu.Unlock()
 
-		if !h.cfg.disableRefresh && hasRefreshToken {
-			if err := h.refresher().refresh(context.Background(), a); err == nil {
+		if !u.cfg.disableRefresh && hasRefreshToken {
+			if err := u.refresher.refresh(context.Background(), a); err == nil {
 				// Refresh succeeded - retry the usage fetch
 				resp.Body.Close()
 				resp, err = doReq()
@@ -432,7 +461,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 				}
 				defer resp.Body.Close()
 				if resp.StatusCode == http.StatusTooManyRequests {
-					a.applyRateLimit(resp.Header, h.cfg.debug.Load())
+					a.applyRateLimit(resp.Header, u.cfg.debug.Load())
 					return nil
 				}
 				// If still 401/403 after successful refresh, add penalty but don't mark dead
@@ -447,14 +476,14 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 			} else {
 				// Refresh failed - check if it's a permanent failure
 				if errclass.IsRateLimit(err) {
-					a.applyRateLimit(nil, h.cfg.debug.Load())
+					a.applyRateLimit(nil, u.cfg.debug.Load())
 					return nil
 				}
 				if isPermanentRefreshTokenError(err) {
 					if retireAfterRefreshFail(a, err, now) {
-						persistDeadAccount(h.pool.antigravity, a, "refresh token revoked")
+						persistDeadAccount(u.pool.antigravity, a, "refresh token revoked")
 					} else {
-						markAccountNeedsLogin(h.pool.antigravity, a, err.Error())
+						markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
 					}
 					return fmt.Errorf("refresh token invalid: %w", err)
 				}
@@ -466,7 +495,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 			}
 		} else {
 			// No refresh token - mark as dead
-			persistDeadAccount(h.pool.antigravity, a, "no refresh token and usage 401/403")
+			persistDeadAccount(u.pool.antigravity, a, "no refresh token and usage 401/403")
 			return fmt.Errorf("usage unauthorized, no refresh token: %s", resp.Status)
 		}
 	}
@@ -489,7 +518,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 		whamSnap.CreditsBalance, _ = readFloatFromMap(credits, "balance")
 	}
 	if planType, ok := payload["plan_type"].(string); ok && planType != "" {
-		updateAccountPlan(h.pool.antigravity, a, account.NormalizeCodexPlanType(planType))
+		updateAccountPlan(u.pool.antigravity, a, account.NormalizeCodexPlanType(planType))
 	}
 	log.Printf("usage fetch %s: 5hr=%.1f%% weekly=%.1f%%", a.ID, usagePrimaryUsed(whamSnap)*100, usageSecondaryUsed(whamSnap)*100)
 	a.mu.Lock()
@@ -497,7 +526,7 @@ func (h *proxyHandler) fetchUsage(now time.Time, a *Account) error {
 	a.mu.Unlock()
 	// A successful authenticated WHAM response is provider-authoritative
 	// evidence that stale dead state is wrong.
-	restoreValidatedAccount(h.pool.antigravity, a, "Codex WHAM usage")
+	restoreValidatedAccount(u.pool.antigravity, a, "Codex WHAM usage")
 	return nil
 }
 
@@ -517,10 +546,10 @@ func buildWhamResetCreditsURL(base *url.URL) string {
 	return copy.String()
 }
 
-func (h *proxyHandler) fetchCodexResetCredits(a *Account) error {
+func (u *usagePoller) fetchCodexResetCredits(a *Account) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildWhamResetCreditsURL(h.cfg.whamBase), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildWhamResetCreditsURL(u.cfg.whamBase), nil)
 	if err != nil {
 		return err
 	}
@@ -538,7 +567,7 @@ func (h *proxyHandler) fetchCodexResetCredits(a *Account) error {
 		req.Header.Set("ChatGPT-Account-ID", accountID)
 	}
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return err
 	}
@@ -605,7 +634,7 @@ type resetCreditConsumption struct {
 // a Codex account. This is irreversible, so the credit list is read fresh from
 // the upstream instead of trusting the polled snapshot, and the credit is
 // always chosen here rather than by the caller.
-func (h *proxyHandler) consumeEarliestCodexResetCredit(a *Account) (resetCreditConsumption, error) {
+func (u *usagePoller) consumeEarliestCodexResetCredit(a *Account) (resetCreditConsumption, error) {
 	if a.Type != AccountTypeCodex {
 		return resetCreditConsumption{}, errors.New("banked resets are only available on Codex accounts")
 	}
@@ -622,7 +651,7 @@ func (h *proxyHandler) consumeEarliestCodexResetCredit(a *Account) (resetCreditC
 		a.mu.Unlock()
 	}()
 
-	if err := h.fetchCodexResetCredits(a); err != nil {
+	if err := u.fetchCodexResetCredits(a); err != nil {
 		return resetCreditConsumption{}, fmt.Errorf("confirm available resets: %w", err)
 	}
 	now := time.Now()
@@ -640,7 +669,7 @@ func (h *proxyHandler) consumeEarliestCodexResetCredit(a *Account) (resetCreditC
 		return resetCreditConsumption{}, errResetCreditUnavailable
 	}
 
-	code, windowsReset, err := h.consumeCodexResetCredit(a, *credit)
+	code, windowsReset, err := u.consumeCodexResetCredit(a, *credit)
 	if err != nil {
 		return resetCreditConsumption{}, err
 	}
@@ -648,8 +677,8 @@ func (h *proxyHandler) consumeEarliestCodexResetCredit(a *Account) (resetCreditC
 	log.Printf("reset credit consumed %s: credit=%s expires_in=%s code=%s windows_reset=%d",
 		a.ID, credit.ID, formatDuration(credit.ExpiresAt.Sub(now)), code, windowsReset)
 
-	creditsErr := h.fetchCodexResetCredits(a)
-	usageErr := h.fetchUsage(time.Now(), a)
+	creditsErr := u.fetchCodexResetCredits(a)
+	usageErr := u.fetchUsage(time.Now(), a)
 	switch {
 	case creditsErr != nil && usageErr != nil:
 		result.RefreshError = fmt.Sprintf("refresh reset credits: %v; refresh usage: %v", creditsErr, usageErr)
@@ -669,7 +698,7 @@ func buildWhamConsumeResetCreditURL(base *url.URL) string {
 	return copy.String()
 }
 
-func (h *proxyHandler) consumeCodexResetCredit(a *Account, credit RateLimitResetCredit) (string, int, error) {
+func (u *usagePoller) consumeCodexResetCredit(a *Account, credit RateLimitResetCredit) (string, int, error) {
 	body, err := json.Marshal(map[string]string{
 		"redeem_request_id": "codex-pool:" + credit.ID,
 		"credit_id":         credit.ID,
@@ -680,7 +709,7 @@ func (h *proxyHandler) consumeCodexResetCredit(a *Account, credit RateLimitReset
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildWhamConsumeResetCreditURL(h.cfg.whamBase), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildWhamConsumeResetCreditURL(u.cfg.whamBase), bytes.NewReader(body))
 	if err != nil {
 		return "", 0, err
 	}
@@ -699,7 +728,7 @@ func (h *proxyHandler) consumeCodexResetCredit(a *Account, credit RateLimitReset
 		req.Header.Set("ChatGPT-Account-ID", accountID)
 	}
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return "", 0, err
 	}
@@ -755,7 +784,7 @@ func parseClaudeResetAt(value any) (time.Time, bool) {
 }
 
 // fetchClaudeUsage fetches usage data from Claude's /api/oauth/usage endpoint.
-func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
+func (u *usagePoller) fetchClaudeUsage(now time.Time, a *Account) error {
 	// Only OAuth tokens can use the usage endpoint
 	a.mu.Lock()
 	access := a.AccessToken
@@ -768,7 +797,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 		return nil
 	}
 
-	usageURL := h.cfg.claudeBase.String() + "/api/oauth/usage"
+	usageURL := u.cfg.claudeBase.String() + "/api/oauth/usage"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
@@ -779,19 +808,19 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 	req.Header.Set("anthropic-dangerous-direct-browser-access", "true")
 	req.Header.Set("anthropic-beta", claudecode.MinimalBetaHeader())
 	req.Header.Set("User-Agent", claudecode.ClaudeCodeUserAgent())
-	req.Header.Set("X-Claude-Code-Session-Id", h.claudeIdentity.AccountSessionID(a.ID))
+	req.Header.Set("X-Claude-Code-Session-Id", u.claude.AccountSessionID(a.ID))
 	req.Header.Set("X-App", "cli")
 	req.Header.Set("Accept", "application/json")
 	claudecode.StainlessHeaders(req.Header.Set)
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		a.applyRateLimit(resp.Header, h.cfg.debug.Load())
+		a.applyRateLimit(resp.Header, u.cfg.debug.Load())
 		return nil
 	}
 
@@ -799,7 +828,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		inspected := httpwire.BodyForInspection(nil, errBody)
 		if errclass.IsClaudeOrganizationDisabled(inspected) {
-			h.pool.disableAccountPermanently(a, "", logredact.SafeText(inspected))
+			u.pool.disableAccountPermanently(a, "", logredact.SafeText(inspected))
 			return fmt.Errorf("claude organization disabled")
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
@@ -810,14 +839,14 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 		refreshAttempted := false
 		refreshSucceeded := false
 		hasRefreshToken := false
-		if !h.cfg.disableRefresh {
+		if !u.cfg.disableRefresh {
 			a.mu.Lock()
 			hasRefreshToken = a.RefreshToken != ""
 			a.mu.Unlock()
 		}
-		if !h.cfg.disableRefresh && hasRefreshToken {
+		if !u.cfg.disableRefresh && hasRefreshToken {
 			refreshAttempted = true
-			if err := h.refresher().refresh(context.Background(), a); err == nil {
+			if err := u.refresher.refresh(context.Background(), a); err == nil {
 				refreshSucceeded = true
 				resp.Body.Close()
 				// Update token after refresh
@@ -825,13 +854,13 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 				access = a.AccessToken
 				a.mu.Unlock()
 				req.Header.Set("Authorization", "Bearer "+access)
-				resp, err = h.transport.RoundTrip(req)
+				resp, err = u.transport.RoundTrip(req)
 				if err != nil {
 					return err
 				}
 				defer resp.Body.Close()
 			} else if errclass.IsRateLimit(err) {
-				a.applyRateLimit(nil, h.cfg.debug.Load())
+				a.applyRateLimit(nil, u.cfg.debug.Load())
 				return nil
 			}
 		}
@@ -840,7 +869,7 @@ func (h *proxyHandler) fetchClaudeUsage(now time.Time, a *Account) error {
 			a.mu.Lock()
 			a.Penalty += 0.3
 			a.mu.Unlock()
-			if h.cfg.debug.Load() {
+			if u.cfg.debug.Load() {
 				if refreshAttempted && refreshSucceeded {
 					log.Printf("claude usage fetch %s got 401/403 even after refresh; keeping account alive and adding penalty", a.ID)
 				} else {
@@ -978,16 +1007,16 @@ type DailyBreakdownDay struct {
 }
 
 // fetchDailyBreakdownData fetches the daily token usage breakdown and returns structured data.
-func (h *proxyHandler) fetchDailyBreakdownData(a *Account) ([]DailyBreakdownDay, error) {
-	base := h.cfg.whamBase
+func (u *usagePoller) fetchDailyBreakdownData(a *Account) ([]DailyBreakdownDay, error) {
+	base := u.cfg.whamBase
 	joined := singleJoin(base.Path, "/wham/usage/daily-token-usage-breakdown")
-	u := *base
-	u.Path = joined
-	u.RawQuery = ""
+	endpoint := *base
+	endpoint.Path = joined
+	endpoint.RawQuery = ""
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	a.mu.Lock()
 	access := a.AccessToken
 	accountID := a.codex.AccountID
@@ -1002,7 +1031,7 @@ func (h *proxyHandler) fetchDailyBreakdownData(a *Account) ([]DailyBreakdownDay,
 		req.Header.Set("ChatGPT-Account-ID", chatgptHeaderID)
 	}
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1216,18 +1245,18 @@ func (p *poolState) replaceUsageHeaders(hdr http.Header) {
 }
 
 // fetchKimiUsage fetches usage data from Kimi's /v1/usages endpoint.
-func (h *proxyHandler) fetchKimiUsage(now time.Time, a *Account) error {
+func (u *usagePoller) fetchKimiUsage(now time.Time, a *Account) error {
 	a.mu.Lock()
 	access := a.AccessToken
 	a.mu.Unlock()
 
-	usageURL := h.cfg.kimiBase.String() + "/v1/usages"
+	usageURL := u.cfg.kimiBase.String() + "/v1/usages"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
 	req.Header.Set("Authorization", "Bearer "+access)
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return err
 	}
@@ -1239,7 +1268,7 @@ func (h *proxyHandler) fetchKimiUsage(now time.Time, a *Account) error {
 		a.Penalty += 100.0
 		a.mu.Unlock()
 		log.Printf("marking kimi account %s as dead: usage returned %d", a.ID, resp.StatusCode)
-		if err := saveAccount(h.pool.antigravity, a); err != nil {
+		if err := saveAccount(u.pool.antigravity, a); err != nil {
 			log.Printf("warning: failed to save dead kimi account %s: %v", a.ID, err)
 		}
 		return fmt.Errorf("kimi usage unauthorized: %s", resp.Status)
@@ -1316,17 +1345,17 @@ func (h *proxyHandler) fetchKimiUsage(now time.Time, a *Account) error {
 	a.mu.Lock()
 	a.Usage = mergeUsage(a.Usage, snap)
 	a.mu.Unlock()
-	restoreValidatedAccount(h.pool.antigravity, a, "Kimi usage API")
+	restoreValidatedAccount(u.pool.antigravity, a, "Kimi usage API")
 	return nil
 }
 
 // seedMinimaxUsage sends a minimal request to capture initial rate limit headers.
-func (h *proxyHandler) seedMinimaxUsage(now time.Time, a *Account) error {
+func (u *usagePoller) seedMinimaxUsage(now time.Time, a *Account) error {
 	a.mu.Lock()
 	access := a.AccessToken
 	a.mu.Unlock()
 
-	seedURL := h.cfg.minimaxBase.String() + "/v1/messages"
+	seedURL := u.cfg.minimaxBase.String() + "/v1/messages"
 	body := []byte(`{"model":"MiniMax-M3","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1336,7 +1365,7 @@ func (h *proxyHandler) seedMinimaxUsage(now time.Time, a *Account) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", claudecode.AnthropicVersion)
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return err
 	}
@@ -1351,7 +1380,7 @@ func (h *proxyHandler) seedMinimaxUsage(now time.Time, a *Account) error {
 		a.Penalty += 100.0
 		a.mu.Unlock()
 		log.Printf("marking minimax account %s as dead: seed returned %d", a.ID, resp.StatusCode)
-		if err := saveAccount(h.pool.antigravity, a); err != nil {
+		if err := saveAccount(u.pool.antigravity, a); err != nil {
 			log.Printf("warning: failed to save dead minimax account %s: %v", a.ID, err)
 		}
 		return fmt.Errorf("minimax seed unauthorized: %s", resp.Status)
@@ -1360,12 +1389,12 @@ func (h *proxyHandler) seedMinimaxUsage(now time.Time, a *Account) error {
 	// A successful model request proves the static credential is live, even when
 	// an older request-scoped 401 left a persisted dead flag behind.
 	applyMinimaxRateLimits(a, resp.Header, now)
-	restoreValidatedAccount(h.pool.antigravity, a, "MiniMax model")
+	restoreValidatedAccount(u.pool.antigravity, a, "MiniMax model")
 
 	return nil
 }
 
-func (h *proxyHandler) syncZAIUsage(now time.Time, a *Account) error {
+func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	a.mu.Lock()
 	access := a.AccessToken
 	a.mu.Unlock()
@@ -1373,7 +1402,7 @@ func (h *proxyHandler) syncZAIUsage(now time.Time, a *Account) error {
 	// Sync model discovery and validate the key. The /v1/models response may
 	// expose immediate request/token rate-limit headers, but those headers are
 	// not a substitute for Coding Plan's separate 5-hour and weekly quotas.
-	modelsURL := h.cfg.zaiBase.String() + "/v1/models"
+	modelsURL := u.cfg.zaiBase.String() + "/v1/models"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
@@ -1381,7 +1410,7 @@ func (h *proxyHandler) syncZAIUsage(now time.Time, a *Account) error {
 	req.Header.Set("Authorization", "Bearer "+access)
 	req.Header.Set("anthropic-version", claudecode.AnthropicVersion)
 
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := u.transport.RoundTrip(req)
 	if err != nil {
 		return err
 	}
@@ -1393,7 +1422,7 @@ func (h *proxyHandler) syncZAIUsage(now time.Time, a *Account) error {
 		a.Penalty += 100.0
 		a.mu.Unlock()
 		log.Printf("marking zai account %s as dead: models returned %d", a.ID, resp.StatusCode)
-		if err := saveAccount(h.pool.antigravity, a); err != nil {
+		if err := saveAccount(u.pool.antigravity, a); err != nil {
 			log.Printf("warning: failed to save dead zai account %s: %v", a.ID, err)
 		}
 		return fmt.Errorf("zai models unauthorized: %s", resp.Status)
@@ -1448,8 +1477,8 @@ func (h *proxyHandler) syncZAIUsage(now time.Time, a *Account) error {
 	}
 	a.mu.Unlock()
 
-	restoreValidatedAccount(h.pool.antigravity, a, "Z.ai model API")
-	_ = saveAccount(h.pool.antigravity, a)
+	restoreValidatedAccount(u.pool.antigravity, a, "Z.ai model API")
+	_ = saveAccount(u.pool.antigravity, a)
 	return nil
 }
 

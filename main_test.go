@@ -119,7 +119,7 @@ func TestFetchCodexResetCreditsStoresAvailableExpirations(t *testing.T) {
 		codex:       codexAccountState{AccountID: "account-id"},
 	}
 
-	if err := h.fetchCodexResetCredits(account); err != nil {
+	if err := h.usagePoller().fetchCodexResetCredits(account); err != nil {
 		t.Fatal(err)
 	}
 	if account.codex.ResetCreditsAvailable != 3 {

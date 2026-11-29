@@ -462,7 +462,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	if err := h.accountLocks.PersistBans(passportBanStore{passport: passport, namespace: "account"}, time.Now()); err != nil {
 		return nil, fmt.Errorf("restore account sign-in locks: %w", err)
 	}
-	h.startUsagePoller(shutdownCtx)
+	h.usagePoller().start(shutdownCtx)
 	if err := h.startSessionBroker(shutdownCtx); err != nil {
 		return nil, fmt.Errorf("failed to start session broker: %w", err)
 	}
