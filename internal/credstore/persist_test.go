@@ -29,14 +29,14 @@ func TestPersistJSONReportsTheBytesOnDisk(t *testing.T) {
 	}
 }
 
-func TestPersistJSONSkipsTheCallbackOnFailure(t *testing.T) {
+func TestPersistJSONSkipsTheCallbackWhenItCannotEncode(t *testing.T) {
 	called := false
 	vault := Vault{OnPersist: func(string, []byte) { called = true }}
 	if err := vault.PersistJSON(filepath.Join(t.TempDir(), "account.json"), map[string]any{}); err == nil {
 		t.Fatal("write without a store succeeded")
 	}
 	if called {
-		t.Fatal("OnPersist ran for a failed write")
+		t.Fatal("OnPersist ran without encoded bytes")
 	}
 }
 
