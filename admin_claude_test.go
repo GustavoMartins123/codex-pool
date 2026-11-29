@@ -103,7 +103,7 @@ func claudeReloginFixture(t *testing.T) (*proxyHandler, *Account, authoritySessi
 	h := &proxyHandler{cfg: &config{poolDir: t.TempDir(), adminToken: "synthetic-admin"}, registry: NewProviderRegistry(nil, NewClaudeProvider(base), nil)}
 	attachContributionFixture(t, h, "alice")
 	r := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/", nil), "alice")
-	_, err := h.saveContribution(r, AccountTypeClaude, "synthetic-account-uuid", map[string]any{
+	_, err := h.contributions().save(r, AccountTypeClaude, "synthetic-account-uuid", map[string]any{
 		"account_uuid": "synthetic-account-uuid", "added_at": "2026-01-01T00:00:00Z",
 		"disabled": true, "dead": true, "needs_login": true, "auth_error": "session expired",
 		"external_id": json.Number("9007199254740993"), "allowed_source_ips": []string{"192.0.2.1"},

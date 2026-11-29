@@ -74,7 +74,7 @@ func (h *proxyHandler) handleQwenAdd(w http.ResponseWriter, r *http.Request) {
 		httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	id, err := h.saveContribution(r, AccountTypeQwen, key, map[string]any{
+	id, err := h.contributions().save(r, AccountTypeQwen, key, map[string]any{
 		"api_key": key, "added_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"provider_model_snapshot": snapshot, "token_plan": input.TokenPlan, "token_plan_credits": credits,
 	})

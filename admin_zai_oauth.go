@@ -309,7 +309,7 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 		label = "Z.ai (" + email + ")"
 	}
 	linkedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	accountID, err := h.saveContribution(r, AccountTypeZAI, data.User.ID, ZAIAuthJSON{
+	accountID, err := h.contributions().save(r, AccountTypeZAI, data.User.ID, ZAIAuthJSON{
 		APIKey: apiKey, AuthType: "oauth", UserID: data.User.ID, Email: email,
 		Label: label, PlanType: "coding_plan", BusinessToken: business.AccessToken,
 		ZCodeJWT: data.Token, LinkedAt: linkedAt, AddedAt: linkedAt,

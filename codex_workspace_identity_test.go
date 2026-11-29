@@ -104,7 +104,7 @@ func TestCodexContributionHonorsWorkspaceOnlyRegistrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.persistContribution("alice", AccountTypeCodex, contributionIdentity{Value: testCodexWorkspace}, func(path string) error { return h.cfg.vault.WriteAccountFile(path, data) }); err != nil {
+	if _, err := h.contributions().persist("alice", AccountTypeCodex, contributionIdentity{Value: testCodexWorkspace}, func(path string) error { return h.cfg.vault.WriteAccountFile(path, data) }); err != nil {
 		t.Fatalf("legacy registration: %v", err)
 	}
 	if _, err := h.saveCodexContribution(r, codexTestTokens(t, testCodexWorkspace, "user-a", "a@example.com")); !isDuplicateContribution(err) {
@@ -126,7 +126,7 @@ func TestCodexContributionKeepsUnidentifiedRegistrationsExclusive(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.persistContribution("alice", AccountTypeCodex, contributionIdentity{Value: testCodexWorkspace}, func(path string) error { return h.cfg.vault.WriteAccountFile(path, data) }); err != nil {
+	if _, err := h.contributions().persist("alice", AccountTypeCodex, contributionIdentity{Value: testCodexWorkspace}, func(path string) error { return h.cfg.vault.WriteAccountFile(path, data) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.saveCodexContribution(r, codexTestTokens(t, testCodexWorkspace, "user-b", "b@example.com")); !isDuplicateContribution(err) {

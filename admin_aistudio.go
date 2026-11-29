@@ -61,7 +61,7 @@ func (h *proxyHandler) handleAIStudioAdd(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	id, err := h.saveContribution(r, AccountTypeAIStudio, key, map[string]any{
+	id, err := h.contributions().save(r, AccountTypeAIStudio, key, map[string]any{
 		"api_key": key, "added_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"provider_model_snapshot": snapshot,
 	})

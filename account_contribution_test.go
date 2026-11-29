@@ -96,7 +96,7 @@ func TestContributionPendingSurvivesFailureAndCanResume(t *testing.T) {
 	base, _ := url.Parse("https://provider.example")
 	h := &proxyHandler{cfg: &config{poolDir: t.TempDir()}, registry: NewProviderRegistry(nil, nil, nil, NewKimiProvider(base))}
 	attachContributionFixture(t, h, "alice")
-	_, err := h.persistContribution("alice", AccountTypeKimi, contributionIdentity{Value: "key"}, func(path string) error {
+	_, err := h.contributions().persist("alice", AccountTypeKimi, contributionIdentity{Value: "key"}, func(path string) error {
 		if err := h.cfg.vault.WriteAccountFile(path, []byte(`{"api_key":"key"}`)); err != nil {
 			return err
 		}
@@ -116,7 +116,7 @@ func TestContributionPendingSurvivesFailureAndCanResume(t *testing.T) {
 	h.passport = p
 	h.pool.accountAuthority = p
 	r := contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice")
-	id, err := h.saveContribution(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
+	id, err := h.contributions().save(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
 	if err != nil || id == "" {
 		t.Fatalf("resume: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestContributionPendingSurvivesFailureAndCanResume(t *testing.T) {
 	if err != nil || len(files) != 1 {
 		t.Fatalf("files=%d err=%v", len(files), err)
 	}
-	if _, err := h.saveContribution(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"}); err == nil {
+	if _, err := h.contributions().save(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"}); err == nil {
 		t.Fatal("duplicate accepted")
 	}
 }
@@ -138,7 +138,7 @@ func TestContributionConcurrentDuplicateAndInvalidSecret(t *testing.T) {
 	results := make(chan error, 8)
 	for range 8 {
 		wg.Go(func() {
-			_, err := h.saveContribution(r, AccountTypeKimi, "same-key", map[string]any{"api_key": "same-key"})
+			_, err := h.contributions().save(r, AccountTypeKimi, "same-key", map[string]any{"api_key": "same-key"})
 			results <- err
 		})
 	}
@@ -153,7 +153,7 @@ func TestContributionConcurrentDuplicateAndInvalidSecret(t *testing.T) {
 	if accepted != 1 {
 		t.Fatalf("accepted=%d", accepted)
 	}
-	if _, err := h.saveContribution(r, AccountTypeKimi, "invalid", map[string]any{}); err == nil {
+	if _, err := h.contributions().save(r, AccountTypeKimi, "invalid", map[string]any{}); err == nil {
 		t.Fatal("invalid credential activated")
 	}
 	if len(h.pool.visiblePool("alice").allAccounts()) != 1 {
@@ -175,7 +175,7 @@ func TestContributionReaddedAfterHardDelete(t *testing.T) {
 	attachContributionFixture(t, h, "alice")
 	session, csrf := addTestPassportOperator(t, h.passport, "alice")
 	r := contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice")
-	id, err := h.saveContribution(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
+	id, err := h.contributions().save(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestContributionReaddedAfterHardDelete(t *testing.T) {
 	if len(h.pool.allAccounts()) != 0 {
 		t.Fatal("deleted account still pooled")
 	}
-	again, err := h.saveContribution(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
+	again, err := h.contributions().save(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
 	if err != nil {
 		t.Fatalf("re-add after delete: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestContributionVaultAndOAuthSessionAreFailClosed(t *testing.T) {
 	r := contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice")
 	keyed := h.cfg.vault
 	h.cfg.vault = plainTestVault()
-	_, err := h.saveContribution(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
+	_, err := h.contributions().save(r, AccountTypeKimi, "key", map[string]any{"api_key": "key"})
 	h.cfg.vault = keyed
 	if err == nil {
 		t.Fatal("plaintext contribution accepted")

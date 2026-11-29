@@ -50,11 +50,37 @@ func contributionFingerprint(provider AccountType, identity string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func (h *proxyHandler) persistContribution(actor string, provider AccountType, ident contributionIdentity, write func(string) error) (string, error) {
-	if h.passport == nil || h.cfg == nil || !h.passport.contributionActorAllowed(actor) {
+// accountContributions registers the provider accounts that principals add to
+// the pool. It records a pending resource, writes the credentials through the
+// vault, checks that the provider can load them, activates the resource and
+// reloads the pool.
+type accountContributions struct {
+	passport *PassportStore
+	vault    credstore.Vault
+	poolDir  string
+	registry *ProviderRegistry
+	reload   func() error // nil when there is no pool to reload
+}
+
+// contributions returns the registration pipeline built from the handler's
+// dependencies, or nil when the handler has no account authority or
+// configuration. The nil pipeline refuses every contribution.
+func (h *proxyHandler) contributions() *accountContributions {
+	if h.passport == nil || h.cfg == nil {
+		return nil
+	}
+	c := &accountContributions{passport: h.passport, vault: h.cfg.vault, poolDir: h.cfg.poolDir, registry: h.registry}
+	if h.pool != nil {
+		c.reload = h.reloadAccounts
+	}
+	return c
+}
+
+func (c *accountContributions) persist(actor string, provider AccountType, ident contributionIdentity, write func(string) error) (string, error) {
+	if c == nil || !c.passport.contributionActorAllowed(actor) {
 		return "", errors.New("account contribution is not authorized")
 	}
-	if keyed, ok := h.cfg.vault.Store.(*credstore.KeyedStore); !ok || keyed == nil {
+	if keyed, ok := c.vault.Store.(*credstore.KeyedStore); !ok || keyed == nil {
 		return "", errors.New("encrypted credential vault is required")
 	}
 	dir, err := contributionDirectory(provider)
@@ -71,8 +97,8 @@ func (h *proxyHandler) persistContribution(actor string, provider AccountType, i
 	}
 	id := dir + "_" + fingerprint[:24]
 	ref := filepath.Join(dir, id+".json")
-	path := filepath.Join(h.cfg.poolDir, ref)
-	p := h.passport
+	path := filepath.Join(c.poolDir, ref)
+	p := c.passport
 	p.contributionMu.Lock()
 	defer p.contributionMu.Unlock()
 	if !p.contributionActorAllowed(actor) {
@@ -138,14 +164,14 @@ func (h *proxyHandler) persistContribution(actor string, provider AccountType, i
 	if err := write(path); err != nil {
 		return "", err
 	}
-	data, err := h.cfg.vault.ReadAccountFile(path)
+	data, err := c.vault.ReadAccountFile(path)
 	if err != nil {
 		return "", err
 	}
-	if h.registry == nil || h.registry.ForType(provider) == nil {
+	if c.registry == nil || c.registry.ForType(provider) == nil {
 		return "", errors.New("contribution provider is unavailable")
 	}
-	loaded, err := h.registry.ForType(provider).LoadAccount(filepath.Base(path), path, data)
+	loaded, err := c.registry.ForType(provider).LoadAccount(filepath.Base(path), path, data)
 	if err != nil {
 		return "", err
 	}
@@ -172,24 +198,26 @@ func (h *proxyHandler) persistContribution(actor string, provider AccountType, i
 	if err != nil {
 		return "", err
 	}
-	if h.pool != nil {
-		if err := h.reloadAccounts(); err != nil {
+	if c.reload != nil {
+		if err := c.reload(); err != nil {
 			return "", err
 		}
 	}
 	return id, nil
 }
 
-func (h *proxyHandler) saveContribution(r *http.Request, provider AccountType, identity string, payload any) (string, error) {
-	return h.saveContributionIdentity(r, provider, contributionIdentity{Value: identity}, payload)
+// save registers the request actor's account with the given identity and
+// stores payload as its credentials.
+func (c *accountContributions) save(r *http.Request, provider AccountType, identity string, payload any) (string, error) {
+	return c.saveIdentity(r, provider, contributionIdentity{Value: identity}, payload)
 }
 
-func (h *proxyHandler) saveContributionIdentity(r *http.Request, provider AccountType, ident contributionIdentity, payload any) (string, error) {
+func (c *accountContributions) saveIdentity(r *http.Request, provider AccountType, ident contributionIdentity, payload any) (string, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
-	return h.persistContribution(providerContributionActor(r), provider, ident, func(path string) error { return h.cfg.vault.WriteAccountFile(path, data) })
+	return c.persist(providerContributionActor(r), provider, ident, func(path string) error { return c.vault.WriteAccountFile(path, data) })
 }
 
 func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.Request) {

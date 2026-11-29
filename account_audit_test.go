@@ -18,7 +18,7 @@ func TestAccountActionsHaveAtomicSanitizedAudit(t *testing.T) {
 	attachContributionFixture(t, h, "alice")
 	alice, csrf := addTestPassportOperator(t, h.passport, "alice")
 	bob, bobCSRF := addTestPassportOperator(t, h.passport, "bob")
-	id, err := h.saveContribution(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice"), AccountTypeKimi, "secret-key", map[string]any{"api_key": "secret-key"})
+	id, err := h.contributions().save(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice"), AccountTypeKimi, "secret-key", map[string]any{"api_key": "secret-key"})
 	if err != nil {
 		t.Fatal(err)
 	}

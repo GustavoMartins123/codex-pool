@@ -326,7 +326,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 // saveCodexContribution registers a Codex login as one workspace member.
 func (h *proxyHandler) saveCodexContribution(r *http.Request, tokens *CodexTokenResponse) (string, error) {
 	claims := parseCodexClaims(tokens.IDToken)
-	return h.saveContributionIdentity(r, AccountTypeCodex, h.codexContributionIdentity(claims), map[string]any{"tokens": map[string]any{"id_token": tokens.IDToken, "access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "account_id": claims.ChatGPTAccountID}, "added_at": time.Now().UTC().Format(time.RFC3339Nano)})
+	return h.contributions().saveIdentity(r, AccountTypeCodex, h.codexContributionIdentity(claims), map[string]any{"tokens": map[string]any{"id_token": tokens.IDToken, "access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "account_id": claims.ChatGPTAccountID}, "added_at": time.Now().UTC().Format(time.RFC3339Nano)})
 }
 
 // codexContributionIdentity scopes a Codex login to its user within the

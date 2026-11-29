@@ -493,7 +493,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
-	accountID, err := h.saveContribution(r, AccountTypeClaude, uuid, map[string]any{"account_uuid": uuid, "added_at": time.Now().UTC().Format(time.RFC3339Nano), "claudeAiOauth": &ClaudeOAuthData{AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, ExpiresAt: time.Now().Add(time.Duration(tokens.ExpiresIn) * time.Second).UnixMilli(), Scopes: parseScopes(tokens.Scope)}})
+	accountID, err := h.contributions().save(r, AccountTypeClaude, uuid, map[string]any{"account_uuid": uuid, "added_at": time.Now().UTC().Format(time.RFC3339Nano), "claudeAiOauth": &ClaudeOAuthData{AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, ExpiresAt: time.Now().Add(time.Duration(tokens.ExpiresIn) * time.Second).UnixMilli(), Scopes: parseScopes(tokens.Scope)}})
 	if err != nil {
 		respondPolicyError(w, err)
 		return

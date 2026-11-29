@@ -91,7 +91,7 @@ func TestQwenCreditManagementIsOwnerScopedAndHidesCloudCredentials(t *testing.T)
 	}))
 	attachContributionFixture(t, h, "owner")
 	ownerSession, ownerCSRF := addTestPassportOperator(t, h.passport, "owner")
-	_, err := h.saveContribution(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "owner"), AccountTypeQwen, "synthetic-identity", map[string]any{"api_key": "sk-sp-test-management-key", "provider_model_snapshot": providerModelSnapshot{FetchedAt: time.Now(), Models: map[string]DiscoveredModel{"qwen3.8-max": {ID: "qwen3.8-max"}}}})
+	_, err := h.contributions().save(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "owner"), AccountTypeQwen, "synthetic-identity", map[string]any{"api_key": "sk-sp-test-management-key", "provider_model_snapshot": providerModelSnapshot{FetchedAt: time.Now(), Models: map[string]DiscoveredModel{"qwen3.8-max": {ID: "qwen3.8-max"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

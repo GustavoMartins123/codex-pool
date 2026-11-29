@@ -160,7 +160,7 @@ func (h *proxyHandler) handleAPIKeyRemove(w http.ResponseWriter, r *http.Request
 
 // saveAPIKeyAccountFile creates a new API key account file and reloads accounts.
 func (h *proxyHandler) saveAPIKeyAccountFile(w http.ResponseWriter, r *http.Request, acctType AccountType, subdir, apiKey string) {
-	accountID, err := h.saveContribution(r, acctType, apiKey, map[string]any{"api_key": apiKey, "added_at": time.Now().UTC().Format(time.RFC3339Nano)})
+	accountID, err := h.contributions().save(r, acctType, apiKey, map[string]any{"api_key": apiKey, "added_at": time.Now().UTC().Format(time.RFC3339Nano)})
 	if err != nil {
 		respondPolicyError(w, err)
 		return

@@ -117,7 +117,7 @@ func (h *proxyHandler) handleGrokImport(w http.ResponseWriter, r *http.Request) 
 		httpwire.RespondJSONError(w, 400, "Grok refresh token is required")
 		return
 	}
-	accountID, err = h.saveContribution(r, AccountTypeGrok, identity, root)
+	accountID, err = h.contributions().save(r, AccountTypeGrok, identity, root)
 	if err != nil {
 		respondPolicyError(w, err)
 		return
