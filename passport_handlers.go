@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/secrethash"
 	"github.com/coder/websocket"
 	"go.etcd.io/bbolt"
 )
@@ -245,7 +246,7 @@ func (h *proxyHandler) handlePassportLogout(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if cookie, err := r.Cookie("pool_session"); err == nil {
-		digest := hashToken(cookie.Value)
+		digest := secrethash.Sum(cookie.Value)
 		_ = h.passport.db.Update(func(tx *bbolt.Tx) error {
 			return tx.Bucket([]byte(bucketPassportSessions)).Delete(digest[:])
 		})
@@ -274,7 +275,7 @@ func (h *proxyHandler) passportCSRF(r *http.Request, s *passportSession) bool {
 	if got == "" || got != c.Value {
 		return false
 	}
-	x := hashToken(got)
+	x := secrethash.Sum(got)
 	return x == s.CSRFHash
 }
 func (h *proxyHandler) mintSetupURLs(r *http.Request, client *ClientCredential) (map[string]string, time.Time, error) {

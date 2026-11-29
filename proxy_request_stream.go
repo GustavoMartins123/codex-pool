@@ -22,6 +22,7 @@ import (
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/routing"
@@ -285,7 +286,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	}
 
 	if h.cfg.logBodies && reqSample != nil && reqSample.Len() > 0 {
-		log.Printf("[%s] request body sample (%d bytes): %s", reqID, reqSample.Len(), safeText(reqSample.Bytes()))
+		log.Printf("[%s] request body sample (%d bytes): %s", reqID, reqSample.Len(), logredact.SafeText(reqSample.Bytes()))
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -298,7 +299,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		// Log the error body for debugging
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		decompressed := httpwire.BodyForInspection(nil, errBody) // nil request - will auto-detect gzip
-		log.Printf("[%s] account %s got %d from %s, body=%s", reqID, acc.ID, resp.StatusCode, outReq.URL.Host, safeText(decompressed))
+		log.Printf("[%s] account %s got %d from %s, body=%s", reqID, acc.ID, resp.StatusCode, outReq.URL.Host, logredact.SafeText(decompressed))
 		// Replace body so client still gets the error
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
 
@@ -540,7 +541,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		if provider.WireFormat() == WireResponses {
 			respSample = hostedmcp.FilterResponseSample(respSample, isSSE)
 		}
-		log.Printf("[%s] response body sample (%d bytes): %s", reqID, len(respSample), safeText(respSample))
+		log.Printf("[%s] response body sample (%d bytes): %s", reqID, len(respSample), logredact.SafeText(respSample))
 	}
 	if !codexJSON && !isSSE && len(respSample) > 0 {
 		h.updateUsageFromBody(acc, respSample, userID, originID)
@@ -639,7 +640,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 			if reqSample != nil {
 				reqBody = reqSample.Bytes()
 			}
-			h.writeClaudeTrace(reqID, "passthrough_streamed", "", hashRequestOrigin(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, nil, wire.TranslateNone, nil, err.Error())
+			h.writeClaudeTrace(reqID, "passthrough_streamed", "", clientip.OriginID(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, nil, wire.TranslateNone, nil, err.Error())
 		}
 		h.recent.add(err.Error())
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -655,11 +656,11 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 		if h.cfg.logBodies && h.cfg.bodyLogLimit > 0 {
 			sampleLimit = h.claudeTraceSampleLimit(h.cfg.bodyLogLimit)
 		}
-		h.attachClaudeTrace(reqID, "passthrough_streamed", "", hashRequestOrigin(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, resp, wire.TranslateNone, &bytes.Buffer{}, sampleLimit)
+		h.attachClaudeTrace(reqID, "passthrough_streamed", "", clientip.OriginID(r, h.originHashSalt()), nil, r, reqBody, outReq, reqBody, resp, wire.TranslateNone, &bytes.Buffer{}, sampleLimit)
 	}
 
 	if h.cfg.logBodies && reqSample != nil && reqSample.Len() > 0 {
-		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, reqSample.Len(), safeText(reqSample.Bytes()))
+		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, reqSample.Len(), logredact.SafeText(reqSample.Bytes()))
 	}
 
 	respContentType := resp.Header.Get("Content-Type")

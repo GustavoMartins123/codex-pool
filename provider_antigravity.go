@@ -14,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codex-pool-proxy/internal/logredact"
+	"codex-pool-proxy/internal/tokenrefresh"
 )
 
 const antigravityOAuthTokenURL = "https://oauth2.googleapis.com/token"
@@ -146,7 +149,7 @@ func antigravityClientVersion(rt *antigravityRuntime) string {
 	if version != "" {
 		return version
 	}
-	return rt.versions.current(time.Now())
+	return rt.versions.Current(time.Now())
 }
 
 func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, transport http.RoundTripper) error {
@@ -168,7 +171,7 @@ func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, tr
 	if secret := antigravityOAuthClientSecret(); secret != "" {
 		form.Set("client_secret", secret)
 	}
-	req, err := newTokenRefreshRequest(ctx, antigravityOAuthTokenURL, "application/x-www-form-urlencoded", "Go-http-client/2.0", strings.NewReader(form.Encode()))
+	req, err := tokenrefresh.NewRequest(ctx, antigravityOAuthTokenURL, "application/x-www-form-urlencoded", "Go-http-client/2.0", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
@@ -182,7 +185,7 @@ func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, tr
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("antigravity token refresh failed: %s: %s", resp.Status, safeText(body))
+		return fmt.Errorf("antigravity token refresh failed: %s: %s", resp.Status, logredact.SafeText(body))
 	}
 	var token struct {
 		AccessToken  string `json:"access_token"`

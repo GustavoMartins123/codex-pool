@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/secrethash"
 )
 
 func (h *proxyHandler) checkMetricsAuth(w http.ResponseWriter, r *http.Request) bool {
@@ -22,7 +23,7 @@ func (h *proxyHandler) checkMetricsAuth(w http.ResponseWriter, r *http.Request) 
 			return false
 		}
 		token, ok := strings.CutPrefix(authorization, "Bearer ")
-		if !ok || h.cfg == nil || h.cfg.metricsToken == "" || !secureSecretEquals(token, h.cfg.metricsToken) {
+		if !ok || h.cfg == nil || h.cfg.metricsToken == "" || !secrethash.Equal(token, h.cfg.metricsToken) {
 			if h.bruteForce != nil {
 				h.bruteForce.RecordFailure(ip)
 			}

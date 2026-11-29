@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/secrethash"
 )
 
 const qwenLoginTTL = 15 * time.Minute
@@ -131,7 +133,7 @@ func parseQwenOAuthCallback(raw, state string) (string, error) {
 		return "", errors.New("paste the complete Alibaba Cloud authorization callback URL")
 	}
 	query, err := url.ParseQuery(callback.RawQuery)
-	if err != nil || len(query["state"]) != 1 || !secureSecretEquals(query.Get("state"), state) {
+	if err != nil || len(query["state"]) != 1 || !secrethash.Equal(query.Get("state"), state) {
 		return "", errors.New("Alibaba Cloud callback does not match this sign-in session")
 	}
 	if query.Has("error") {

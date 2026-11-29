@@ -25,6 +25,7 @@ import (
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/ids"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
 )
@@ -677,7 +678,7 @@ func (h *proxyHandler) exchangeAntigravityCode(ctx context.Context, code, verifi
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return antigravityTokenResponse{}, fmt.Errorf("Google token exchange failed: %s: %s", resp.Status, safeText(body))
+		return antigravityTokenResponse{}, fmt.Errorf("Google token exchange failed: %s: %s", resp.Status, logredact.SafeText(body))
 	}
 	var token antigravityTokenResponse
 	if err := json.Unmarshal(body, &token); err != nil {
@@ -763,7 +764,7 @@ func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken 
 	defer resp.Body.Close()
 	responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s failed: %s: %s", path, resp.Status, safeText(responseBody))
+		return nil, fmt.Errorf("%s failed: %s: %s", path, resp.Status, logredact.SafeText(responseBody))
 	}
 	var result map[string]any
 	if err := json.Unmarshal(responseBody, &result); err != nil {

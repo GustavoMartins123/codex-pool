@@ -18,6 +18,7 @@ import (
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/sse"
@@ -372,9 +373,16 @@ func (opts *proxyHTTPResponse) translatedSSEUsage(h *proxyHandler) func([]byte) 
 				if ru.SecondaryUsedPct == 0 && opts.secondaryUsedPct > 0 {
 					ru.SecondaryUsedPct = opts.secondaryUsedPct
 				}
+				ru.AccountID = acc.ID
 				ru.UserID = opts.userID
 				ru.OriginID = opts.originID
 				ru.AccountType = acc.Type
+				acc.mu.Lock()
+				ru.PlanType = acc.PlanType
+				acc.mu.Unlock()
+				if ru.Model == "" {
+					ru.Model = opts.model
+				}
 				h.recordUsage(acc, *ru, opts.admission)
 			}
 		}
@@ -632,7 +640,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 		if opts.provider.WireFormat() == WireResponses {
 			respSample = hostedmcp.FilterResponseSample(respSample, opts.isSSE)
 		}
-		log.Printf("[%s] response body sample (%d bytes): %s", opts.requestID, len(respSample), safeText(respSample))
+		log.Printf("[%s] response body sample (%d bytes): %s", opts.requestID, len(respSample), logredact.SafeText(respSample))
 	}
 	if !opts.codexJSON && !opts.isSSE && len(respSample) > 0 {
 		h.updateUsageFromBody(acc, respSample, opts.userID, opts.originID, opts.admission)

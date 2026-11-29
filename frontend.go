@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/pricing"
 	"codex-pool-proxy/internal/routing"
 )
@@ -2725,7 +2726,7 @@ func accountPlanForSubscription(planType string) string {
 func (h *proxyHandler) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	var userID string
 	var userType string
-	originID := hashRequestOrigin(r, h.originHashSalt())
+	originID := clientip.OriginID(r, h.originHashSalt())
 	if h.passport != nil {
 		identity, issuedAt, _, parsed := parsePoolCredentialRequest(r, h.passportConfig.jwtSecret)
 		if parsed {

@@ -208,14 +208,6 @@ func isPoolUserToken(secret, authHeader string) (bool, string, error) {
 	return ok, identity, nil
 }
 
-// hashUserIP creates a non-reversible ID from an IP address using SHA256.
-// The salt ensures IDs are unique to this pool instance.
-func hashUserIP(ip, salt string) string {
-	h := sha256.New()
-	h.Write([]byte(salt + "|" + ip))
-	return hex.EncodeToString(h.Sum(nil))[:16] // 16 char hex ID
-}
-
 // PoolUserGeminiAuth matches the Gemini oauth_creds.json format for pool users.
 // (Includes id_token which the base GeminiAuthJSON doesn't have)
 type PoolUserGeminiAuth struct {

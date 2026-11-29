@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/secrethash"
 	"go.etcd.io/bbolt"
 )
 
@@ -185,14 +186,14 @@ func (p *PassportStore) createGuest(actorID, note, displayName string, expires *
 	}
 	now := time.Now().UTC()
 	pr := &Principal{ID: id, Kind: PrincipalGuest, Status: PrincipalActive, Note: note, DisplayName: strings.TrimSpace(displayName), ExpiresAt: expires, CreatedBy: actorID, CreatedAt: now}
-	linkDigest := hashToken(token)
+	linkDigest := secrethash.Sum(token)
 	link := &JoinLink{ID: linkID, PrincipalID: id, CreatedBy: actorID, TokenDigest: hex.EncodeToString(linkDigest[:]), CreatedAt: now, ExpiresAt: expires}
 	link.TokenCiphertext, err = p.seal("join", link.ID, id, token)
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
 	client := &ClientCredential{ID: clientID, PrincipalID: id, Label: "DEFAULT", Status: "active", ExpiresAt: expires, DownloadToken: download, CreatedAt: now}
-	dd := hashToken(download)
+	dd := secrethash.Sum(download)
 	client.DownloadDigest = hex.EncodeToString(dd[:])
 	client.DownloadCiphertext, err = p.seal("client", client.ID, id, download)
 	if err != nil {
@@ -226,7 +227,7 @@ func (p *PassportStore) linkToken(link *JoinLink) (string, error) {
 	return p.open("join", link.ID, link.PrincipalID, link.TokenCiphertext)
 }
 func (p *PassportStore) linkByToken(token string) (*JoinLink, error) {
-	digest := hashToken(token)
+	digest := secrethash.Sum(token)
 	want := hex.EncodeToString(digest[:])
 	var found *JoinLink
 	err := p.db.View(func(tx *bbolt.Tx) error {

@@ -21,6 +21,7 @@ import (
 	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
@@ -155,7 +156,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			h.auditPolicyDecision(admission, "policy.request_admitted", nil)
 		}
 	}
-	originID := hashRequestOrigin(r, h.originHashSalt())
+	originID := clientip.OriginID(r, h.originHashSalt())
 	originIP := clientip.Get(r)
 	if h.store != nil && originID != "" && originIP != "" {
 		storedIP := originIP
@@ -801,7 +802,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 				logSample = logSample[:h.cfg.bodyLogLimit]
 			}
 		}
-		log.Printf("[%s] request body sample (%d bytes): %s", reqID, len(logSample), safeText(logSample))
+		log.Printf("[%s] request body sample (%d bytes): %s", reqID, len(logSample), logredact.SafeText(logSample))
 	}
 
 	// Determine timeout: honour X-Stainless-Timeout from the Anthropic SDK when present,

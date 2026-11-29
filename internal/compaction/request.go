@@ -22,11 +22,13 @@ const idleTimeout = 120 * time.Second
 
 // CollectHTTPResponse reads a successful compaction event stream and replaces
 // the response body with the final JSON object. Error responses pass through.
+// The Codex backend sends its event stream without a Content-Type, so only an
+// explicit non-stream type is rejected.
 func CollectHTTPResponse(resp *http.Response, cancel context.CancelFunc) error {
 	if resp.StatusCode >= http.StatusBadRequest {
 		return nil
 	}
-	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+	if contentType := strings.ToLower(resp.Header.Get("Content-Type")); contentType != "" && !strings.Contains(contentType, "text/event-stream") {
 		resp.Body.Close()
 		return errors.New("compaction upstream did not return an event stream")
 	}

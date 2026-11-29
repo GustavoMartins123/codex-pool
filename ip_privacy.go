@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"time"
+
+	"codex-pool-proxy/internal/clientip"
 )
 
 // withHashWindow derives a per-window salt so origin hashes stay stable
@@ -27,7 +29,7 @@ func (h *proxyHandler) traceClientIP(clientIP string) string {
 	if clientIP == "" {
 		return ""
 	}
-	return hashUserIP(clientIP, h.originHashSalt())
+	return clientip.HashIP(clientIP, h.originHashSalt())
 }
 
 // rawIPForAdmin hides stored raw IPs from admin responses in privacy mode.

@@ -1,4 +1,6 @@
-package main
+// Package antigravityversion tracks the Antigravity Hub client version that
+// requests advertise, refreshed from the Hub auto-updater manifest.
+package antigravityversion
 
 import (
 	"context"
@@ -13,15 +15,15 @@ import (
 )
 
 const (
-	antigravityFallbackClientVersion = "2.2.1"
-	antigravityVersionCacheTTL       = 6 * time.Hour
-	antigravityVersionFetchTimeout   = 10 * time.Second
-	antigravityVersionManifestURL    = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml"
+	FallbackClientVersion = "2.2.1"
+	CacheTTL              = 6 * time.Hour
+	fetchTimeout          = 10 * time.Second
+	hubManifestURL        = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml"
 )
 
-var antigravityManifestVersionPattern = regexp.MustCompile(`(?m)^\s*version:\s*["']?([0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?)`)
+var manifestVersionPattern = regexp.MustCompile(`(?m)^\s*version:\s*["']?([0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?)`)
 
-type antigravityVersionState struct {
+type State struct {
 	mu       sync.RWMutex
 	fallback string
 	ttl      time.Duration
@@ -29,11 +31,11 @@ type antigravityVersionState struct {
 	expires  time.Time
 }
 
-func newAntigravityVersionState(fallback string, ttl time.Duration) *antigravityVersionState {
-	return &antigravityVersionState{fallback: fallback, ttl: ttl}
+func NewState(fallback string, ttl time.Duration) *State {
+	return &State{fallback: fallback, ttl: ttl}
 }
 
-func (s *antigravityVersionState) current(now time.Time) string {
+func (s *State) Current(now time.Time) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.version != "" && now.Before(s.expires) {
@@ -42,7 +44,7 @@ func (s *antigravityVersionState) current(now time.Time) string {
 	return s.fallback
 }
 
-func (s *antigravityVersionState) refresh(ctx context.Context, client *http.Client, manifestURL string, now time.Time) error {
+func (s *State) Refresh(ctx context.Context, client *http.Client, manifestURL string, now time.Time) error {
 	if client == nil {
 		return errors.New("Antigravity version refresh requires an HTTP client")
 	}
@@ -64,7 +66,7 @@ func (s *antigravityVersionState) refresh(ctx context.Context, client *http.Clie
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("fetch Antigravity version manifest: %s", resp.Status)
 	}
-	match := antigravityManifestVersionPattern.FindSubmatch(body)
+	match := manifestVersionPattern.FindSubmatch(body)
 	if len(match) != 2 || strings.TrimSpace(string(match[1])) == "" {
 		return errors.New("Antigravity version manifest has no valid version")
 	}
@@ -75,16 +77,16 @@ func (s *antigravityVersionState) refresh(ctx context.Context, client *http.Clie
 	return nil
 }
 
-// startAntigravityVersionUpdater refreshes the Hub version independently from
+// StartUpdater refreshes the Hub version independently from
 // requests. The last valid value remains available until its six-hour TTL.
-func startAntigravityVersionUpdater(ctx context.Context, rt *antigravityRuntime) {
-	client := &http.Client{Timeout: antigravityVersionFetchTimeout}
+func StartUpdater(ctx context.Context, state *State) {
+	client := &http.Client{Timeout: fetchTimeout}
 	go func() {
 		refresh := func() {
-			_ = rt.versions.refresh(ctx, client, antigravityVersionManifestURL, time.Now())
+			_ = state.Refresh(ctx, client, hubManifestURL, time.Now())
 		}
 		refresh()
-		ticker := time.NewTicker(antigravityVersionCacheTTL / 2)
+		ticker := time.NewTicker(CacheTTL / 2)
 		defer ticker.Stop()
 		for {
 			select {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/ratelimit"
+	"codex-pool-proxy/internal/tokenrefresh"
 )
 
 const (
@@ -235,7 +236,7 @@ func (p *GrokProvider) RefreshToken(ctx context.Context, acc *Account, transport
 	form.Set("client_id", grokOAuthClientID)
 	form.Set("refresh_token", refreshTok)
 
-	req, err := newTokenRefreshRequest(ctx, tokenEndpoint, "application/x-www-form-urlencoded", "codex-pool-proxy", strings.NewReader(form.Encode()))
+	req, err := tokenrefresh.NewRequest(ctx, tokenEndpoint, "application/x-www-form-urlencoded", "codex-pool-proxy", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
@@ -247,7 +248,7 @@ func (p *GrokProvider) RefreshToken(ctx context.Context, acc *Account, transport
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return tokenRefreshFailure(resp, "grok refresh failed")
+		return tokenrefresh.Failure(resp, "grok refresh failed")
 	}
 
 	var payload struct {
