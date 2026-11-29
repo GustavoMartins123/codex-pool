@@ -162,12 +162,23 @@ func (h *proxyHandler) getFanoutToken() string {
 	if h == nil {
 		return ""
 	}
-	h.fanoutTokenMu.Lock()
-	defer h.fanoutTokenMu.Unlock()
-	if h.fanoutToken == "" {
-		h.fanoutToken = randomHex(16)
+	return h.fanoutToken.get()
+}
+
+// fanoutToken is the random secret the image fanout sends to the pool's own
+// loopback endpoint. It is created on first use and kept for the process.
+type fanoutToken struct {
+	mu    sync.Mutex
+	value string
+}
+
+func (t *fanoutToken) get() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.value == "" {
+		t.value = randomHex(16)
 	}
-	return h.fanoutToken
+	return t.value
 }
 
 func (h *proxyHandler) isValidImageFanout(r *http.Request) bool {

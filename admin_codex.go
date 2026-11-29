@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"codex-pool-proxy/internal/httpwire"
@@ -43,11 +42,6 @@ type CodexOAuthSession struct {
 }
 
 // In-memory store for pending Codex OAuth sessions
-type codexOAuthSessions struct {
-	sync.RWMutex
-	sessions map[string]*CodexOAuthSession
-}
-
 // CodexTokenResponse is the response from the token endpoint
 type CodexTokenResponse struct {
 	AccessToken  string `json:"access_token"`
@@ -165,12 +159,7 @@ func (h *proxyHandler) startCodexOAuthSession(actor, reloginAccountID string) (o
 		CreatedAt:        time.Now(),
 	}
 
-	h.codexOAuth.Lock()
-	if h.codexOAuth.sessions == nil {
-		h.codexOAuth.sessions = make(map[string]*CodexOAuthSession)
-	}
-	h.codexOAuth.sessions[verifier] = session
-	h.codexOAuth.Unlock()
+	h.codexOAuth.put(verifier, session)
 
 	// Clean up old sessions
 	go h.cleanupOldCodexSessions()
@@ -283,14 +272,9 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Look up session
-	h.codexOAuth.Lock()
-	session, ok := h.codexOAuth.sessions[verifier]
-	if ok && session.ActorID == providerContributionActor(r) {
-		delete(h.codexOAuth.sessions, verifier)
-	}
-	h.codexOAuth.Unlock()
+	session, ok := h.codexOAuth.claim(verifier, providerContributionActor(r))
 
-	if !ok || time.Since(session.CreatedAt) > 10*time.Minute {
+	if !ok || time.Since(session.CreatedAt) > oauthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired session")
 		return
 	}
@@ -313,9 +297,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 			httpwire.RespondJSONError(w, http.StatusForbidden, "relogin failed: "+err.Error())
 			return
 		}
-		h.codexOAuth.Lock()
-		delete(h.codexOAuth.sessions, verifier)
-		h.codexOAuth.Unlock()
+		h.codexOAuth.remove(verifier)
 		h.reloadAccounts()
 		h.auditProviderContribution(r, "codex-relogin", session.ReloginAccountID)
 		httpwire.RespondJSON(w, map[string]any{
@@ -333,9 +315,7 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Remove session
-	h.codexOAuth.Lock()
-	delete(h.codexOAuth.sessions, verifier)
-	h.codexOAuth.Unlock()
+	h.codexOAuth.remove(verifier)
 
 	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
@@ -505,13 +485,5 @@ func codexExchangeCodeWithClient(code, verifier string, client *http.Client) (*C
 }
 
 func (h *proxyHandler) cleanupOldCodexSessions() {
-	h.codexOAuth.Lock()
-	defer h.codexOAuth.Unlock()
-
-	now := time.Now()
-	for verifier, session := range h.codexOAuth.sessions {
-		if now.Sub(session.CreatedAt) > 10*time.Minute {
-			delete(h.codexOAuth.sessions, verifier)
-		}
-	}
+	h.codexOAuth.sweep(time.Now())
 }

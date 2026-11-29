@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
@@ -17,12 +16,6 @@ import (
 )
 
 // Claude account admin handlers - JSON API only
-
-// In-memory store for pending OAuth sessions
-type claudeOAuthSessions struct {
-	sync.RWMutex
-	sessions map[string]*ClaudeOAuthSession
-}
 
 // serveClaudeAdmin routes Claude admin requests (auth already checked by router)
 func (h *proxyHandler) serveClaudeAdmin(w http.ResponseWriter, r *http.Request) {
@@ -391,12 +384,7 @@ func (h *proxyHandler) startClaudeOAuth(w http.ResponseWriter, r *http.Request, 
 	session.ReloginAccountID = reloginAccountID
 
 	// Store session
-	h.claudeOAuth.Lock()
-	if h.claudeOAuth.sessions == nil {
-		h.claudeOAuth.sessions = make(map[string]*ClaudeOAuthSession)
-	}
-	h.claudeOAuth.sessions[session.PKCE.Verifier] = session
-	h.claudeOAuth.Unlock()
+	h.claudeOAuth.put(session.PKCE.Verifier, session)
 
 	// Clean up old sessions
 	go h.cleanupOldSessions()
@@ -446,14 +434,9 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Look up session
-	h.claudeOAuth.Lock()
-	session, ok := h.claudeOAuth.sessions[verifier]
-	if ok && session.ActorID == providerContributionActor(r) {
-		delete(h.claudeOAuth.sessions, verifier)
-	}
-	h.claudeOAuth.Unlock()
+	session, ok := h.claudeOAuth.claim(verifier, providerContributionActor(r))
 
-	if !ok || time.Since(session.CreatedAt) > 10*time.Minute {
+	if !ok || time.Since(session.CreatedAt) > oauthSessionTTL {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired session")
 		return
 	}
@@ -518,9 +501,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	session.AccountID = accountID
 
 	// Remove session
-	h.claudeOAuth.Lock()
-	delete(h.claudeOAuth.sessions, verifier)
-	h.claudeOAuth.Unlock()
+	h.claudeOAuth.remove(verifier)
 
 	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
@@ -623,13 +604,5 @@ func (h *proxyHandler) handleClaudeRefresh(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *proxyHandler) cleanupOldSessions() {
-	h.claudeOAuth.Lock()
-	defer h.claudeOAuth.Unlock()
-
-	now := time.Now()
-	for verifier, session := range h.claudeOAuth.sessions {
-		if now.Sub(session.CreatedAt) > 10*time.Minute {
-			delete(h.claudeOAuth.sessions, verifier)
-		}
-	}
+	h.claudeOAuth.sweep(time.Now())
 }

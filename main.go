@@ -60,8 +60,8 @@ type proxyHandler struct {
 	antigravityOAuth    antigravityOAuthSessionStore
 	antigravityLoopback antigravityLoopbackListeners
 	antigravityReplay   antigravityReplayCache
-	claudeOAuth         claudeOAuthSessions
-	codexOAuth          codexOAuthSessions
+	claudeOAuth         oauthSessionStore[*ClaudeOAuthSession]
+	codexOAuth          oauthSessionStore[*CodexOAuthSession]
 	zaiLogin            zaiLoginSessions
 	claudeIdentity      claudecode.Identity
 	verificationRuntime verificationRuntimeCache
@@ -84,8 +84,7 @@ type proxyHandler struct {
 	effortCap            *effortcap.Cap
 	bruteForce           *bruteforce.Tracker
 	accountLocks         *bruteforce.Tracker
-	passkeyIssueMu       sync.Mutex
-	passkeyIssues        map[string]passkeyIssueWindow
+	passkeyIssues        issueLimiter
 	metrics              *metrics
 	routeTraces          *routeTraceStore
 	experiments          *experimentTracker
@@ -105,21 +104,12 @@ type proxyHandler struct {
 
 	refreshCoordinator accountRefreshCoordinator
 
-	usagePollMu    sync.Mutex
-	quotaIntelMu   sync.RWMutex
-	quotaIntelBusy bool
-	quotaIntel     quotaIntelligenceSnapshot
+	usagePollMu sync.Mutex
+	quotaIntel  quotaIntelState
 
-	// turnStateOrigins tracks which Codex account minted the
-	// x-codex-turn-state blob each downstream session currently holds, so
-	// failover retries and hot-swaps can strip a known cross-account echo
-	// instead of replaying it to an account that did not mint it.
-	turnStateMu      sync.Mutex
-	turnStateOrigins map[string]codexTurnStateOrigin
-	turnStateWrites  uint64
+	turnStates codexTurnStates
 
-	fanoutTokenMu sync.Mutex
-	fanoutToken   string
+	fanoutToken fanoutToken
 }
 
 const largeReplayBodyThreshold = 8 * 1024 * 1024
