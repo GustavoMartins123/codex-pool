@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,6 +17,48 @@ type quotaIntelligenceSnapshot struct {
 	capacity        []QuotaCapacityPoint
 	modelEfficiency []ModelQuotaEfficiency
 	resetEvents     []ResetObservation
+}
+
+// quotaIntelState owns the latest quota intelligence snapshot and whether a
+// refresh is running.
+type quotaIntelState struct {
+	mu       sync.RWMutex
+	busy     bool
+	snapshot quotaIntelligenceSnapshot
+}
+
+// current returns a copy of the latest snapshot.
+func (q *quotaIntelState) current() quotaIntelligenceSnapshot {
+	q.mu.RLock()
+	snapshot := q.snapshot
+	snapshot.capacity = append([]QuotaCapacityPoint(nil), snapshot.capacity...)
+	snapshot.modelEfficiency = append([]ModelQuotaEfficiency(nil), snapshot.modelEfficiency...)
+	snapshot.resetEvents = append([]ResetObservation(nil), snapshot.resetEvents...)
+	q.mu.RUnlock()
+	return snapshot
+}
+
+// tryBegin marks a refresh as running, or reports false if one already is.
+func (q *quotaIntelState) tryBegin() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.busy {
+		return false
+	}
+	q.busy = true
+	return true
+}
+
+func (q *quotaIntelState) end() {
+	q.mu.Lock()
+	q.busy = false
+	q.mu.Unlock()
+}
+
+func (q *quotaIntelState) publish(snapshot quotaIntelligenceSnapshot) {
+	q.mu.Lock()
+	q.snapshot = snapshot
+	q.mu.Unlock()
 }
 
 func (h *proxyHandler) startQuotaIntelligenceRefresher(ctx context.Context) {
@@ -38,32 +81,18 @@ func (h *proxyHandler) quotaIntelligenceSnapshot() quotaIntelligenceSnapshot {
 	if h == nil {
 		return quotaIntelligenceSnapshot{}
 	}
-	h.quotaIntelMu.RLock()
-	snapshot := h.quotaIntel
-	snapshot.capacity = append([]QuotaCapacityPoint(nil), snapshot.capacity...)
-	snapshot.modelEfficiency = append([]ModelQuotaEfficiency(nil), snapshot.modelEfficiency...)
-	snapshot.resetEvents = append([]ResetObservation(nil), snapshot.resetEvents...)
-	h.quotaIntelMu.RUnlock()
-	return snapshot
+	return h.quotaIntel.current()
 }
 
 func (h *proxyHandler) refreshQuotaIntelligence() {
 	if h == nil || h.store == nil {
 		return
 	}
-	h.quotaIntelMu.Lock()
-	if h.quotaIntelBusy {
-		h.quotaIntelMu.Unlock()
+	if !h.quotaIntel.tryBegin() {
 		return
 	}
-	h.quotaIntelBusy = true
-	h.quotaIntelMu.Unlock()
 	started := time.Now()
-	defer func() {
-		h.quotaIntelMu.Lock()
-		h.quotaIntelBusy = false
-		h.quotaIntelMu.Unlock()
-	}()
+	defer h.quotaIntel.end()
 
 	requests, err := h.store.getRecentRequestUsage(30)
 	if err != nil {
@@ -85,14 +114,12 @@ func (h *proxyHandler) refreshQuotaIntelligence() {
 		costFor = h.pricing.CalculateCost
 	}
 	capacity, modelEfficiency, resetEvents := inferQuotaIntelligence(requests, metadata, costFor)
-	h.quotaIntelMu.Lock()
-	h.quotaIntel = quotaIntelligenceSnapshot{
+	h.quotaIntel.publish(quotaIntelligenceSnapshot{
 		updatedAt:       time.Now().UTC(),
 		capacity:        capacity,
 		modelEfficiency: modelEfficiency,
 		resetEvents:     resetEvents,
-	}
-	h.quotaIntelMu.Unlock()
+	})
 	log.Printf("quota intelligence refreshed: requests=%d capacity=%d models=%d resets=%d duration=%s", len(requests), len(capacity), len(modelEfficiency), len(resetEvents), time.Since(started).Round(time.Millisecond))
 }
 

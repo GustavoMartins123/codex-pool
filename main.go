@@ -105,10 +105,8 @@ type proxyHandler struct {
 
 	refreshCoordinator accountRefreshCoordinator
 
-	usagePollMu    sync.Mutex
-	quotaIntelMu   sync.RWMutex
-	quotaIntelBusy bool
-	quotaIntel     quotaIntelligenceSnapshot
+	usagePollMu sync.Mutex
+	quotaIntel  quotaIntelState
 
 	// turnStateOrigins tracks which Codex account minted the
 	// x-codex-turn-state blob each downstream session currently holds, so
