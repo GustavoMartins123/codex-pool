@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"codex-pool-proxy/internal/requestlog"
 )
 
 const RequestIDHeader = "X-Pool-Request-Id"
@@ -54,6 +56,7 @@ func (app *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		requestID = app.newRequestID()
 	}
 	w.Header().Set(RequestIDHeader, requestID)
+	r = r.WithContext(requestlog.WithRequestID(r.Context(), requestID))
 
 	if !strings.HasPrefix(r.URL.Path, "/") {
 		app.gateway(w, r)
