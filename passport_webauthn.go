@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"codex-pool-proxy/internal/bruteforce"
@@ -64,23 +65,34 @@ func (h *proxyHandler) allowPasskeyRegistration(principalID string) bool {
 }
 
 func (h *proxyHandler) allowPasskeyIssue(key string, limit int) bool {
-	h.passkeyIssueMu.Lock()
-	defer h.passkeyIssueMu.Unlock()
+	return h.passkeyIssues.allow(key, limit)
+}
+
+// issueLimiter counts issues per key in fixed windows and stops tracking new
+// keys once bruteforce.MaxTrackedClients live windows exist.
+type issueLimiter struct {
+	mu      sync.Mutex
+	windows map[string]passkeyIssueWindow
+}
+
+func (l *issueLimiter) allow(key string, limit int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	now := time.Now()
-	if h.passkeyIssues == nil {
-		h.passkeyIssues = make(map[string]passkeyIssueWindow)
+	if l.windows == nil {
+		l.windows = make(map[string]passkeyIssueWindow)
 	}
-	if _, exists := h.passkeyIssues[key]; !exists && len(h.passkeyIssues) >= bruteforce.MaxTrackedClients {
-		for key, window := range h.passkeyIssues {
+	if _, exists := l.windows[key]; !exists && len(l.windows) >= bruteforce.MaxTrackedClients {
+		for key, window := range l.windows {
 			if !now.Before(window.until) {
-				delete(h.passkeyIssues, key)
+				delete(l.windows, key)
 			}
 		}
-		if len(h.passkeyIssues) >= bruteforce.MaxTrackedClients {
+		if len(l.windows) >= bruteforce.MaxTrackedClients {
 			return false
 		}
 	}
-	window := h.passkeyIssues[key]
+	window := l.windows[key]
 	if !now.Before(window.until) {
 		window = passkeyIssueWindow{until: now.Add(passkeyIssueWindowDuration)}
 	}
@@ -88,7 +100,7 @@ func (h *proxyHandler) allowPasskeyIssue(key string, limit int) bool {
 		return false
 	}
 	window.count++
-	h.passkeyIssues[key] = window
+	l.windows[key] = window
 	return true
 }
 

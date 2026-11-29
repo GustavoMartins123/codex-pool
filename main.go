@@ -84,8 +84,7 @@ type proxyHandler struct {
 	effortCap            *effortcap.Cap
 	bruteForce           *bruteforce.Tracker
 	accountLocks         *bruteforce.Tracker
-	passkeyIssueMu       sync.Mutex
-	passkeyIssues        map[string]passkeyIssueWindow
+	passkeyIssues        issueLimiter
 	metrics              *metrics
 	routeTraces          *routeTraceStore
 	experiments          *experimentTracker

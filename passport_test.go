@@ -584,11 +584,11 @@ func TestPasskeyRegistrationChallengeBudget(t *testing.T) {
 	if status := begin(PrincipalOperator, `{"password":"correct horse battery"}`); status != http.StatusOK {
 		t.Fatalf("operator inherited member budget: %d", status)
 	}
-	h.passkeyIssueMu.Lock()
-	window := h.passkeyIssues["register:member-registration"]
+	h.passkeyIssues.mu.Lock()
+	window := h.passkeyIssues.windows["register:member-registration"]
 	window.until = time.Now().Add(-time.Second)
-	h.passkeyIssues["register:member-registration"] = window
-	h.passkeyIssueMu.Unlock()
+	h.passkeyIssues.windows["register:member-registration"] = window
+	h.passkeyIssues.mu.Unlock()
 	if status := begin(PrincipalMember, `{"password":"correct horse battery"}`); status != http.StatusOK {
 		t.Fatalf("member challenge after window expiry = %d", status)
 	}
