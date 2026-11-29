@@ -46,7 +46,7 @@ func TestInvariantNoCredentialFileBypassesTheVault(t *testing.T) {
 	base, _ := url.Parse("https://provider.example")
 	zaiHandler := &proxyHandler{cfg: &config{poolDir: dir}, registry: NewProviderRegistry(nil, nil, nil, NewZAIProvider(base)), pool: newPoolState(nil, false)}
 	attachContributionFixture(t, zaiHandler, "fixture")
-	if _, err := zaiHandler.saveContribution(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "fixture"), AccountTypeZAI, "user-1", ZAIAuthJSON{APIKey: "zai-api-key", ZCodeJWT: "zai-jwt", BusinessToken: "zai-business-token"}); err != nil {
+	if _, err := zaiHandler.contributions().save(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "fixture"), AccountTypeZAI, "user-1", ZAIAuthJSON{APIKey: "zai-api-key", ZCodeJWT: "zai-jwt", BusinessToken: "zai-business-token"}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(zaiDir)

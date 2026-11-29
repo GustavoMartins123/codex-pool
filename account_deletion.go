@@ -180,26 +180,10 @@ func (h *proxyHandler) handleAccountDelete(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	h.pool.mu.Lock()
-	accounts := make([]*Account, 0, len(h.pool.accounts))
-	for _, a := range h.pool.accounts {
-		if a != nil && a.ID == id {
-			continue
-		}
-		accounts = append(accounts, a)
-	}
-	h.pool.accounts = accounts
-	for conversation, pinned := range h.pool.convPin {
-		if pinned == id {
-			h.pool.unpinLocked(conversation)
-		}
-	}
-	h.pool.mu.Unlock()
+	h.pool.removeAccount(id)
 
 	if h.store != nil {
-		h.store.lastRateLimitsMu.Lock()
-		delete(h.store.lastRateLimits, id)
-		h.store.lastRateLimitsMu.Unlock()
+		h.store.forgetRateLimits(id)
 	}
 
 	if h.duckAnalytics != nil {

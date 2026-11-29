@@ -590,14 +590,7 @@ func parseScopes(scope string) []string {
 // probeClaudeAccountUUIDs iterates all Claude OAuth accounts and probes
 // Anthropic's OAuth profile endpoint for any that don't have an AccountUUID yet.
 func (h *proxyHandler) probeClaudeAccountUUIDs(ctx context.Context) {
-	h.pool.mu.RLock()
-	accounts := make([]*Account, 0, len(h.pool.accounts))
-	for _, acc := range h.pool.accounts {
-		if acc.Type == AccountTypeClaude {
-			accounts = append(accounts, acc)
-		}
-	}
-	h.pool.mu.RUnlock()
+	accounts := h.pool.accountsForType(AccountTypeClaude)
 
 	if len(accounts) == 0 {
 		return

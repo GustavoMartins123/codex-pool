@@ -260,6 +260,13 @@ func (s *usageStore) Close() error {
 	return s.db.Close()
 }
 
+// forgetRateLimits drops the last rate-limit snapshot of a deleted account.
+func (s *usageStore) forgetRateLimits(accountID string) {
+	s.lastRateLimitsMu.Lock()
+	defer s.lastRateLimitsMu.Unlock()
+	delete(s.lastRateLimits, accountID)
+}
+
 func (s *usageStore) record(u RequestUsage) error {
 	return s.recordWithCost(u, 0)
 }

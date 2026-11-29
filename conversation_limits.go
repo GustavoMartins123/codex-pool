@@ -151,9 +151,7 @@ func (h *proxyHandler) startConversationCleanup(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				h.pool.mu.Lock()
-				h.pool.evictOldestPinsLocked(now)
-				h.pool.mu.Unlock()
+				h.pool.evictExpiredPins(now)
 				store.mu.Lock()
 				store.pruneLocked(now)
 				store.mu.Unlock()

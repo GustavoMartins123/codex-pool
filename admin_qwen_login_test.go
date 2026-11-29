@@ -189,7 +189,7 @@ func TestQwenBrowserLoginIsActorScopedAndRequiresCSRF(t *testing.T) {
 func TestQwenBrowserLoginLinksExistingKeyAccountWithoutReplacingIt(t *testing.T) {
 	h := qwenBrowserTestHandler(t)
 	session, csrf := addTestPassportOperator(t, h.passport, "browser-owner")
-	accountID, err := h.saveContribution(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "browser-owner"), AccountTypeQwen, "sk-sp-browser-test-key", map[string]any{
+	accountID, err := h.contributions().save(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "browser-owner"), AccountTypeQwen, "sk-sp-browser-test-key", map[string]any{
 		"api_key": "sk-sp-browser-test-key", "provider_model_snapshot": providerModelSnapshot{FetchedAt: time.Now(), Models: map[string]DiscoveredModel{"qwen3.8-max": {ID: "qwen3.8-max"}}},
 	})
 	if err != nil {

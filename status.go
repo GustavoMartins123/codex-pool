@@ -88,15 +88,12 @@ func (h *proxyHandler) statusProviderVisibility(viewer *Principal) map[AccountTy
 	if h.cfg != nil {
 		configured = h.cfg.hotClientPolicies()
 	}
-	h.passport.mu.RLock()
 	clients := make([]*ClientCredential, 0, 4)
-	for _, client := range h.passport.clients {
-		if client.PrincipalID == viewer.ID && client.Status == "active" {
-			cp := *client
-			clients = append(clients, &cp)
+	for _, client := range h.passport.clientsOf(viewer.ID) {
+		if client.Status == "active" {
+			clients = append(clients, client)
 		}
 	}
-	h.passport.mu.RUnlock()
 
 	allowed := map[AccountType]bool{}
 	sawCredential := false

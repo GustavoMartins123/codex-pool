@@ -311,19 +311,15 @@ func (h *proxyHandler) handlePassportClients(w http.ResponseWriter, r *http.Requ
 	}
 	switch r.Method {
 	case http.MethodGet:
-		h.passport.mu.RLock()
 		out := make([]clientCredentialView, 0)
-		for _, c := range h.passport.clients {
-			if c.PrincipalID == pr.ID {
-				view := clientCredentialView{ID: c.ID, Label: c.Label, Status: c.Status, ExpiresAt: c.ExpiresAt, CreatedAt: c.CreatedAt, Policy: c.Policy}
-				if !c.LastSeenAt.IsZero() {
-					lastSeen := c.LastSeenAt
-					view.LastSeenAt = &lastSeen
-				}
-				out = append(out, view)
+		for _, c := range h.passport.clientsOf(pr.ID) {
+			view := clientCredentialView{ID: c.ID, Label: c.Label, Status: c.Status, ExpiresAt: c.ExpiresAt, CreatedAt: c.CreatedAt, Policy: c.Policy}
+			if !c.LastSeenAt.IsZero() {
+				lastSeen := c.LastSeenAt
+				view.LastSeenAt = &lastSeen
 			}
+			out = append(out, view)
 		}
-		h.passport.mu.RUnlock()
 		httpwire.RespondJSON(w, out)
 	case http.MethodPost:
 		if !h.passportCSRF(r, s) {

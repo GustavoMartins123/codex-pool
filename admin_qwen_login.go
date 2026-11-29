@@ -319,7 +319,7 @@ func (h *proxyHandler) finishQwenLogin(w http.ResponseWriter, r *http.Request, s
 			}
 		}
 		if err == nil {
-			accountID, err = h.saveContribution(r, AccountTypeQwen, key, map[string]any{
+			accountID, err = h.contributions().save(r, AccountTypeQwen, key, map[string]any{
 				"api_key": key, "added_at": time.Now().UTC().Format(time.RFC3339Nano),
 				"provider_model_snapshot": snapshot, "token_plan": plan, "token_plan_credits": credits,
 			})

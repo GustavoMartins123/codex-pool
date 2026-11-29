@@ -1049,6 +1049,51 @@ func (p *poolState) allAccounts() []*Account {
 	return out
 }
 
+// account returns the pool account with the given ID, or nil.
+func (p *poolState) account(id string) *Account {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.getLocked(id)
+}
+
+// unpinAccount drops every conversation pinned to the account.
+func (p *poolState) unpinAccount(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.unpinAccountLocked(id)
+}
+
+func (p *poolState) unpinAccountLocked(id string) {
+	for conversation, pinned := range p.convPin {
+		if pinned == id {
+			p.unpinLocked(conversation)
+		}
+	}
+}
+
+// removeAccount drops the account from the pool along with the
+// conversations pinned to it.
+func (p *poolState) removeAccount(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	accounts := make([]*Account, 0, len(p.accounts))
+	for _, a := range p.accounts {
+		if a != nil && a.ID == id {
+			continue
+		}
+		accounts = append(accounts, a)
+	}
+	p.accounts = accounts
+	p.unpinAccountLocked(id)
+}
+
+// evictExpiredPins drops conversation pins older than the pin TTL.
+func (p *poolState) evictExpiredPins(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.evictOldestPinsLocked(now)
+}
+
 // saveAccount persists the account back to its auth.json file.
 func saveAccount(rt *antigravityRuntime, a *Account) error {
 	if a == nil {
@@ -2100,6 +2145,13 @@ func decayPenaltyLocked(a *Account, now time.Time) {
 		a.Penalty = 0
 	}
 	a.LastPenalty = now
+}
+
+// setDebug turns the pool's routing debug log on or off.
+func (p *poolState) setDebug(enabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.debug = enabled
 }
 
 func (p *poolState) debugf(format string, args ...any) {

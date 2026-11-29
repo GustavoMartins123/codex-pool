@@ -15,7 +15,7 @@ func TestMyAccountsWithdrawalIsPrivateAndDurable(t *testing.T) {
 	attachContributionFixture(t, h, "alice")
 	alice, csrf := addTestPassportOperator(t, h.passport, "alice")
 	bob, bobCSRF := addTestPassportOperator(t, h.passport, "bob")
-	id, err := h.saveContribution(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice"), AccountTypeKimi, "key", map[string]any{"api_key": "key"})
+	id, err := h.contributions().save(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice"), AccountTypeKimi, "key", map[string]any{"api_key": "key"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestMyAccountsWithdrawalIsPrivateAndDurable(t *testing.T) {
 	if len(h.pool.visiblePool("alice").allAccounts()) != 0 {
 		t.Fatal("restart resurrected withdrawal")
 	}
-	if _, err := h.saveContribution(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice"), AccountTypeKimi, "key", map[string]any{"api_key": "key"}); err == nil {
+	if _, err := h.contributions().save(contributionRequestActor(httptest.NewRequest("POST", "/", nil), "alice"), AccountTypeKimi, "key", map[string]any{"api_key": "key"}); err == nil {
 		t.Fatal("withdrawn identity reactivated")
 	}
 	response := httptest.NewRecorder()
