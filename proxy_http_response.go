@@ -372,9 +372,16 @@ func (opts *proxyHTTPResponse) translatedSSEUsage(h *proxyHandler) func([]byte) 
 				if ru.SecondaryUsedPct == 0 && opts.secondaryUsedPct > 0 {
 					ru.SecondaryUsedPct = opts.secondaryUsedPct
 				}
+				ru.AccountID = acc.ID
 				ru.UserID = opts.userID
 				ru.OriginID = opts.originID
 				ru.AccountType = acc.Type
+				acc.mu.Lock()
+				ru.PlanType = acc.PlanType
+				acc.mu.Unlock()
+				if ru.Model == "" {
+					ru.Model = opts.model
+				}
 				h.recordUsage(acc, *ru, opts.admission)
 			}
 		}
