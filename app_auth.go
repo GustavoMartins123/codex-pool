@@ -180,7 +180,7 @@ func (h *proxyHandler) handleAppToken(w http.ResponseWriter, r *http.Request) {
 			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "app token signing unavailable")
 			return
 		}
-		principal := h.passwordLoginPrincipal(w, r)
+		principal := h.signIn.passwordLoginPrincipal(w, r)
 		if principal == nil {
 			return
 		}
@@ -193,7 +193,7 @@ func (h *proxyHandler) handleAppToken(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		h.passwordLoginSucceeded(r)
+		h.signIn.passwordLoginSucceeded(r)
 		httpwire.RespondJSON(w, result)
 	case http.MethodDelete:
 		principal, client := h.authenticateAppRequest(r)

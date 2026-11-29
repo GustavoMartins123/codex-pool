@@ -418,7 +418,6 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		aliases:              modelalias.New(cfg.modelAliases),
 		effortCap:            effortcap.New(cfg.maxReasoningEffortByUser, cfg.maxReasoningEffortByOrigin),
 		bruteForce:           bruteforce.New(),
-		accountLocks:         bruteforce.NewWithPolicy(accountLockMaxFailures, accountLockDuration),
 		metrics:              newMetrics(),
 		routeTraces:          newRouteTraceStore(2048),
 		contextHandoff:       newConversationHandoffStore(),
@@ -431,12 +430,13 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		pacer:                pacer,
 		largeReplayBodies:    make(chan struct{}, 1),
 	}
+	h.signIn = newPassportSignIn(passport, h.bruteForce, bruteforce.NewWithPolicy(accountLockMaxFailures, accountLockDuration), h.metrics, h.passportConfig.publicURL)
 	h.ipAccess.Install(cfg.ipAccess)
 	h.contextHandoff.registry = registry
 	h.poolAuto.registry = registry
 	claudeProvider.identity = &h.claudeIdentity
 	opencodeGoProvider.identity = &h.claudeIdentity
-	app.release = append(app.release, h.bruteForce.Stop, h.accountLocks.Stop)
+	app.release = append(app.release, h.bruteForce.Stop, h.signIn.accounts.Stop)
 	if passport != nil && h.effortCap != nil {
 		passport.mu.RLock()
 		for _, pr := range passport.principals {
@@ -459,7 +459,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	if err := h.bruteForce.PersistBans(passportBanStore{passport: passport, namespace: "ip"}, time.Now()); err != nil {
 		return nil, fmt.Errorf("restore brute-force bans: %w", err)
 	}
-	if err := h.accountLocks.PersistBans(passportBanStore{passport: passport, namespace: "account"}, time.Now()); err != nil {
+	if err := h.signIn.accounts.PersistBans(passportBanStore{passport: passport, namespace: "account"}, time.Now()); err != nil {
 		return nil, fmt.Errorf("restore account sign-in locks: %w", err)
 	}
 	h.usagePoller().start(shutdownCtx)

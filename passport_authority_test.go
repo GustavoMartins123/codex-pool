@@ -207,7 +207,7 @@ func TestPublicRouterSurfacesDoNotExposeAdminCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &proxyHandler{cfg: &config{adminToken: "unexposed-admin-secret"}, passport: passport, metrics: newMetrics(), pool: newPoolState([]*Account{{ID: "private-provider-account", Type: AccountTypeCodex}}, false), startTime: time.Now()}
+	h := withSignIn(&proxyHandler{cfg: &config{adminToken: "unexposed-admin-secret"}, passport: passport, metrics: newMetrics(), pool: newPoolState([]*Account{{ID: "private-provider-account", Type: AccountTypeCodex}}, false), startTime: time.Now()})
 	for _, path := range []string{"/healthz", "/livez", "/readyz", "/api/auth/config", "/api/pool/whoami", "/config/codex/invalid-nonce", "/oauth/token", "/api/auth/login", "/api/auth/join", "/api/auth/recover", "/admin/claude/callback", "/admin/antigravity/callback"} {
 		method := http.MethodGet
 		if path == "/oauth/token" || path == "/api/auth/login" || path == "/api/auth/join" || path == "/api/auth/recover" {
@@ -264,7 +264,7 @@ func TestAuthorityMatrix(t *testing.T) {
 		PrincipalMember:   addAuthorityPrincipal(t, passport, "member", PrincipalMember),
 		PrincipalOperator: addAuthorityPrincipal(t, passport, "operator", PrincipalOperator),
 	}
-	handler := &proxyHandler{cfg: &config{}, passport: passport, metrics: newMetrics(), pool: newPoolState(nil, false)}
+	handler := withSignIn(&proxyHandler{cfg: &config{}, passport: passport, metrics: newMetrics(), pool: newPoolState(nil, false)})
 
 	tests := []struct {
 		name    string

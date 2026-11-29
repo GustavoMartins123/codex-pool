@@ -528,9 +528,9 @@ func TestWebAuthnLoginBeginPostOnlyAndCapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &proxyHandler{cfg: &config{}, passport: passport, metrics: newMetrics()}
+	h := withSignIn(&proxyHandler{cfg: &config{}, passport: passport, metrics: newMetrics()})
 	get := httptest.NewRecorder()
-	h.handleWebAuthnLoginBegin(get, httptest.NewRequest(http.MethodGet, "/api/auth/passkey/begin", nil))
+	h.signIn.handleWebAuthnLoginBegin(get, httptest.NewRequest(http.MethodGet, "/api/auth/passkey/begin", nil))
 	if get.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET status = %d, want 405", get.Code)
 	}
@@ -557,16 +557,16 @@ func TestPasskeyRegistrationChallengeBudget(t *testing.T) {
 		passport.principals[id].PasswordHash = hash
 		passport.mu.Unlock()
 	}
-	h := &proxyHandler{cfg: &config{}, passport: passport, metrics: newMetrics()}
+	h := withSignIn(&proxyHandler{cfg: &config{}, passport: passport, metrics: newMetrics()})
 	begin := func(kind PrincipalKind, body string) int {
 		t.Helper()
 		r := authorityRequest(http.MethodPost, "/api/me/passkeys/register/begin", sessions[kind], body)
 		w := httptest.NewRecorder()
-		h.handleWebAuthnRegisterBegin(w, r)
+		h.signIn.handleWebAuthnRegisterBegin(w, r)
 		return w.Code
 	}
 	get := httptest.NewRecorder()
-	h.handleWebAuthnRegisterBegin(get, authorityRequest(http.MethodGet, "/api/me/passkeys/register/begin", sessions[PrincipalMember], ""))
+	h.signIn.handleWebAuthnRegisterBegin(get, authorityRequest(http.MethodGet, "/api/me/passkeys/register/begin", sessions[PrincipalMember], ""))
 	if get.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET registration begin = %d", get.Code)
 	}
@@ -584,11 +584,11 @@ func TestPasskeyRegistrationChallengeBudget(t *testing.T) {
 	if status := begin(PrincipalOperator, `{"password":"correct horse battery"}`); status != http.StatusOK {
 		t.Fatalf("operator inherited member budget: %d", status)
 	}
-	h.passkeyIssues.mu.Lock()
-	window := h.passkeyIssues.windows["register:member-registration"]
+	h.signIn.issues.mu.Lock()
+	window := h.signIn.issues.windows["register:member-registration"]
 	window.until = time.Now().Add(-time.Second)
-	h.passkeyIssues.windows["register:member-registration"] = window
-	h.passkeyIssues.mu.Unlock()
+	h.signIn.issues.windows["register:member-registration"] = window
+	h.signIn.issues.mu.Unlock()
 	if status := begin(PrincipalMember, `{"password":"correct horse battery"}`); status != http.StatusOK {
 		t.Fatalf("member challenge after window expiry = %d", status)
 	}
@@ -677,7 +677,14 @@ func newLoginBruteForceHandler(t *testing.T) *proxyHandler {
 	}
 	tracker := bruteforce.New()
 	t.Cleanup(tracker.Stop)
-	return &proxyHandler{cfg: &config{}, passport: passport, bruteForce: tracker}
+	return withSignIn(&proxyHandler{cfg: &config{}, passport: passport, bruteForce: tracker})
+}
+
+// withSignIn gives a test handler a sign-in component built from its own
+// passport, client tracker, metrics and public URL, without account locks.
+func withSignIn(h *proxyHandler) *proxyHandler {
+	h.signIn = newPassportSignIn(h.passport, h.bruteForce, nil, h.metrics, h.passportConfig.publicURL)
+	return h
 }
 
 func loginRequest(body string) *http.Request {
@@ -758,8 +765,8 @@ func TestLoginFloodIsThrottledBeforeArgon2(t *testing.T) {
 
 func TestLoginLocksAccountAcrossNetworks(t *testing.T) {
 	h := newLoginBruteForceHandler(t)
-	h.accountLocks = bruteforce.NewWithPolicy(accountLockMaxFailures, accountLockDuration)
-	t.Cleanup(h.accountLocks.Stop)
+	h.signIn.accounts = bruteforce.NewWithPolicy(accountLockMaxFailures, accountLockDuration)
+	t.Cleanup(h.signIn.accounts.Stop)
 	attempt := func(login, password string, network int) int {
 		request := loginRequest(fmt.Sprintf(`{"email":%q,"password":%q}`, login, password))
 		request.RemoteAddr = fmt.Sprintf("198.51.%d.1:4242", network)

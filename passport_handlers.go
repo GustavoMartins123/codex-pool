@@ -137,39 +137,39 @@ func (h *proxyHandler) handleAuthConfig(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func (h *proxyHandler) handlePassportLogin(w http.ResponseWriter, r *http.Request) {
-	pr := h.passwordLoginPrincipal(w, r)
+func (s *passportSignIn) handlePassportLogin(w http.ResponseWriter, r *http.Request) {
+	pr := s.passwordLoginPrincipal(w, r)
 	if pr == nil {
 		return
 	}
-	token, csrf, err := h.passport.createSession(pr.ID)
+	token, csrf, err := s.passport.createSession(pr.ID)
 	if err != nil {
-		h.passwordLoginFailed(w, r)
+		s.passwordLoginFailed(w, r)
 		return
 	}
-	h.passwordLoginSucceeded(r)
+	s.passwordLoginSucceeded(r)
 	setSessionCookies(w, token, csrf)
 	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
 }
 
-func (h *proxyHandler) passwordLoginPrincipal(w http.ResponseWriter, r *http.Request) *Principal {
+func (s *passportSignIn) passwordLoginPrincipal(w http.ResponseWriter, r *http.Request) *Principal {
 	noStore(w)
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
 		return nil
 	}
-	if h.passport == nil {
+	if s == nil || s.passport == nil {
 		httpwire.RespondJSONError(w, 503, "accounts unavailable")
 		return nil
 	}
 	ip := clientip.Get(r)
-	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-		h.metrics.incPassport("sign_in_outcomes", "banned")
+	if s.clients != nil && s.clients.IsBanned(ip) {
+		s.metrics.incPassport("sign_in_outcomes", "banned")
 		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return nil
 	}
-	if !h.allowPasswordAttempt(ip) {
-		h.metrics.incPassport("sign_in_outcomes", "throttled")
+	if !s.allowPasswordAttempt(ip) {
+		s.metrics.incPassport("sign_in_outcomes", "throttled")
 		w.Header().Set("Retry-After", strconv.Itoa(int(passkeyIssueWindowDuration/time.Second)))
 		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many sign-in attempts, try again later")
 		return nil
@@ -182,48 +182,48 @@ func (h *proxyHandler) passwordLoginPrincipal(w http.ResponseWriter, r *http.Req
 		httpwire.RespondJSONError(w, 400, "invalid json")
 		return nil
 	}
-	account := h.passport.loginThrottleKey(q.Email)
-	if h.accountLocks != nil && h.accountLocks.IsBanned(account) {
-		h.metrics.incPassport("sign_in_outcomes", "account_locked")
+	account := s.passport.loginThrottleKey(q.Email)
+	if s.accounts != nil && s.accounts.IsBanned(account) {
+		s.metrics.incPassport("sign_in_outcomes", "account_locked")
 		w.Header().Set("Retry-After", strconv.Itoa(int(accountLockDuration/time.Second)))
 		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts for this account; try again later or sign in with a passkey")
 		return nil
 	}
-	pr, err := h.passport.verifyLogin(q.Email, q.Password)
+	pr, err := s.passport.verifyLogin(q.Email, q.Password)
 	if errors.Is(err, errPasswordVerificationBusy) {
 		// Saturation says nothing about the password, so it must neither
 		// read as a wrong password nor count toward the caller's ban.
-		h.metrics.incPassport("sign_in_outcomes", "busy")
+		s.metrics.incPassport("sign_in_outcomes", "busy")
 		w.Header().Set("Retry-After", "1")
 		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "sign-in is busy, try again shortly")
 		return nil
 	}
 	if err != nil {
-		if h.accountLocks != nil {
-			h.accountLocks.RecordFailure(account)
+		if s.accounts != nil {
+			s.accounts.RecordFailure(account)
 		}
-		h.passwordLoginFailed(w, r)
+		s.passwordLoginFailed(w, r)
 		return nil
 	}
-	if h.accountLocks != nil {
-		h.accountLocks.RecordSuccess(account)
+	if s.accounts != nil {
+		s.accounts.RecordSuccess(account)
 	}
 	return pr
 }
 
-func (h *proxyHandler) passwordLoginFailed(w http.ResponseWriter, r *http.Request) {
-	if h.bruteForce != nil {
-		h.bruteForce.RecordFailure(clientip.Get(r))
+func (s *passportSignIn) passwordLoginFailed(w http.ResponseWriter, r *http.Request) {
+	if s.clients != nil {
+		s.clients.RecordFailure(clientip.Get(r))
 	}
-	h.metrics.incPassport("sign_in_outcomes", "failed")
+	s.metrics.incPassport("sign_in_outcomes", "failed")
 	httpwire.RespondJSONError(w, 401, "email or password is incorrect")
 }
 
-func (h *proxyHandler) passwordLoginSucceeded(r *http.Request) {
-	if h.bruteForce != nil {
-		h.bruteForce.RecordSuccess(clientip.Get(r))
+func (s *passportSignIn) passwordLoginSucceeded(r *http.Request) {
+	if s.clients != nil {
+		s.clients.RecordSuccess(clientip.Get(r))
 	}
-	h.metrics.incPassport("sign_in_outcomes", "succeeded")
+	s.metrics.incPassport("sign_in_outcomes", "succeeded")
 }
 func publicPrincipal(p *Principal) map[string]any {
 	avatarURL := ""

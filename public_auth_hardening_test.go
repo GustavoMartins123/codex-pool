@@ -16,7 +16,7 @@ func TestPasskeyIssuanceRateLimitAndMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &proxyHandler{cfg: &config{}, passport: passport}
+	h := withSignIn(&proxyHandler{cfg: &config{}, passport: passport})
 	for _, path := range []string{"/api/auth/passkey/begin", "/api/auth/passkey/finish", "/api/me/passkeys/register/begin", "/api/me/passkeys/register/finish"} {
 		response := httptest.NewRecorder()
 		h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
