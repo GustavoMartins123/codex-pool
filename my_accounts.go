@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type myAccountView struct {
@@ -52,12 +54,12 @@ func (p *PassportStore) ownedAccountResources(actor string) ([]accountResource, 
 func (h *proxyHandler) handleMyAccounts(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	principal, _ := h.passport.authenticate(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -66,7 +68,7 @@ func (h *proxyHandler) handleMyAccounts(w http.ResponseWriter, r *http.Request) 
 	}
 	resources, err := h.passport.ownedAccountResources(principal.ID)
 	if err != nil {
-		respondJSONError(w, 503, "could not load accounts")
+		httpwire.RespondJSONError(w, 503, "could not load accounts")
 		return
 	}
 	accounts := map[string]*Account{}
@@ -96,7 +98,7 @@ func (h *proxyHandler) handleMyAccounts(w http.ResponseWriter, r *http.Request) 
 		}
 		views = append(views, view)
 	}
-	respondJSON(w, views)
+	httpwire.RespondJSON(w, views)
 }
 
 func (p *PassportStore) withdrawAccount(actor string, provider AccountType, id string, revision uint64) error {
@@ -130,12 +132,12 @@ func (p *PassportStore) withdrawAccount(actor string, provider AccountType, id s
 func (h *proxyHandler) handleMyAccountItem(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	principal, session := h.passport.authenticate(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/me/accounts/"), "/")
@@ -144,14 +146,14 @@ func (h *proxyHandler) handleMyAccountItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "invalid CSRF token")
+		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}
 	var q struct {
 		Revision uint64 `json:"revision"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&q) != nil {
-		respondJSONError(w, 400, "invalid json")
+		httpwire.RespondJSONError(w, 400, "invalid json")
 		return
 	}
 	if err := h.passport.withdrawAccount(principal.ID, AccountType(parts[0]), parts[1], q.Revision); err != nil {
@@ -167,5 +169,5 @@ func (h *proxyHandler) handleMyAccountItem(w http.ResponseWriter, r *http.Reques
 		}
 		h.pool.mu.Unlock()
 	}
-	respondJSON(w, map[string]any{"id": parts[1], "status": "withdrawn"})
+	httpwire.RespondJSON(w, map[string]any{"id": parts[1], "status": "withdrawn"})
 }

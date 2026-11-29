@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"strings"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func (h *proxyHandler) handlePolicyEditor(w http.ResponseWriter, r *http.Request, principalID string, preview bool) {
@@ -18,11 +20,11 @@ func (h *proxyHandler) handlePolicyEditor(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if !h.passportCSRF(r, session) {
-			respondJSONError(w, 403, "invalid CSRF token")
+			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}
 		if decodeGovernanceJSON(w, r, &q) != nil || q.Policy == nil {
-			respondJSONError(w, 400, "invalid policy request")
+			httpwire.RespondJSONError(w, 400, "invalid policy request")
 			return
 		}
 	} else if preview {
@@ -45,7 +47,7 @@ func (h *proxyHandler) handlePolicyEditor(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	respondJSON(w, view)
+	httpwire.RespondJSON(w, view)
 }
 
 func policyEditorPath(path string) (string, bool, bool) {

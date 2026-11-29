@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"codex-pool-proxy/internal/errclass"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/jsonvalue"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
@@ -354,7 +355,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 	canonical := antigravityCanonicalModel(h.pool.antigravity, requestedModel)
 	provider, _ := h.registry.ForType(AccountTypeAntigravity).(*AntigravityProvider)
 	if provider == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Antigravity provider is not configured")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "Antigravity provider is not configured")
 		return true
 	}
 	exclude := make(map[string]bool)
@@ -427,7 +428,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		}
 		prepared, err := prepareAntigravityRequest(h.pool.antigravity, r.URL.Path, body, requestedModel, projectID, nativeSeed)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return true
 		}
 		var replayScope antigravityReplayScope

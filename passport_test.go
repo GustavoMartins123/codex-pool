@@ -16,6 +16,7 @@ import (
 
 	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/pooltoken"
 	"codex-pool-proxy/internal/secrethash"
 )
 
@@ -115,7 +116,7 @@ func TestRetirementRevokesOrphanLegacyClientsAndMarksWithoutFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsedIdentity, issuedAt, ok := parseClaudePoolCredential(secret, oldClaude.AccessToken)
+	parsedIdentity, issuedAt, ok := pooltoken.ParseClaudeToken(secret, oldClaude.AccessToken)
 	if !ok {
 		t.Fatal("pre-retirement credential did not parse")
 	}
@@ -1061,13 +1062,13 @@ func TestCredentialCutoffInvalidatesEveryEnvelope(t *testing.T) {
 			t.Fatalf("%s credential issued before cutoff was accepted", name)
 		}
 	}
-	id, at, ok := parsePoolUserToken("test-jwt-secret", "Bearer "+oldCodex.Tokens.AccessToken)
+	id, at, ok := pooltoken.ParseBearer("test-jwt-secret", "Bearer "+oldCodex.Tokens.AccessToken)
 	assertDenied("codex", id, at, ok)
-	id, at, ok = parseGeminiOAuthPoolToken("test-jwt-secret", oldGemini.AccessToken)
+	id, at, ok = pooltoken.ParseGeminiOAuthToken("test-jwt-secret", oldGemini.AccessToken)
 	assertDenied("gemini oauth", id, at, ok)
-	id, at, ok = parsePoolGeminiAPIKey("test-jwt-secret", oldGeminiKey)
+	id, at, ok = pooltoken.ParseGeminiAPIKey("test-jwt-secret", oldGeminiKey)
 	assertDenied("gemini api key", id, at, ok)
-	id, at, ok = parseClaudePoolCredential("test-jwt-secret", oldClaude.AccessToken)
+	id, at, ok = pooltoken.ParseClaudeToken("test-jwt-secret", oldClaude.AccessToken)
 	assertDenied("claude", id, at, ok)
 
 	pr, activeClient, ok := p.credentialState(identity)
@@ -1082,7 +1083,7 @@ func TestCredentialCutoffInvalidatesEveryEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, at, ok = parsePoolUserToken("test-jwt-secret", "Bearer "+newCodex.Tokens.AccessToken)
+	id, at, ok = pooltoken.ParseBearer("test-jwt-secret", "Bearer "+newCodex.Tokens.AccessToken)
 	if !ok {
 		t.Fatal("fresh credential did not parse")
 	}
@@ -1104,17 +1105,17 @@ func TestSignedRefreshCutoffsAndLegacyRefreshRejected(t *testing.T) {
 	}
 	identity := poolid.Join(principal.ID, client.ID)
 	legacy := "poolrt_" + identity + "_legacy"
-	if _, _, _, ok := parsePoolRefreshToken("test-jwt-secret", legacy); ok {
+	if _, _, _, ok := pooltoken.ParseRefreshToken("test-jwt-secret", legacy); ok {
 		t.Fatal("legacy unsigned refresh token was accepted")
 	}
-	old := generatePoolRefreshToken("test-jwt-secret", identity, time.Now().UTC())
+	old := pooltoken.NewRefreshToken("test-jwt-secret", identity, time.Now().UTC())
 	if _, err = p.setPrincipalStatus("operator", principal.ID, PrincipalSuspended); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = p.setPrincipalStatus("operator", principal.ID, PrincipalActive); err != nil {
 		t.Fatal(err)
 	}
-	parsedIdentity, issuedAt, signed, ok := parsePoolRefreshToken("test-jwt-secret", old)
+	parsedIdentity, issuedAt, signed, ok := pooltoken.ParseRefreshToken("test-jwt-secret", old)
 	if !ok || !signed {
 		t.Fatal("signed refresh token did not parse")
 	}

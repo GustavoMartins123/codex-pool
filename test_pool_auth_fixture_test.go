@@ -10,6 +10,7 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/poolid"
+	"codex-pool-proxy/internal/pooltoken"
 	"codex-pool-proxy/internal/requestlog"
 	"go.etcd.io/bbolt"
 )
@@ -194,4 +195,13 @@ func prepareTestPoolCredentialRequest(h *proxyHandler, r *http.Request) error {
 		return errors.New("unsupported test credential location")
 	}
 	return nil
+}
+
+// generateClaudePoolToken mints a pool Claude token issued now.
+func generateClaudePoolToken(secret, userID string) string {
+	return pooltoken.NewClaudeToken(secret, userID, time.Now().UTC())
+}
+
+func generateClaudePoolTokenAt(secret, userID string, issuedAt time.Time) string {
+	return pooltoken.NewClaudeToken(secret, userID, issuedAt)
 }

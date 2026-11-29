@@ -611,20 +611,3 @@ func TestSecurityUnauthenticatedPassthroughOpenProxy(t *testing.T) {
 		t.Fatalf("expected error message to require valid pool credential, got: %s", rrUnauth.Body.String())
 	}
 }
-
-// TestSecurityUnboundedStainlessTimeout demonstrates that clients supplying an
-// arbitrarily large X-Stainless-Timeout are clamped to 10 minutes to prevent resource exhaustion.
-func TestSecurityUnboundedStainlessTimeout(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	// Attacker requests 86400 seconds (24 hours) timeout
-	req.Header.Set("X-Stainless-Timeout", "86400")
-
-	configuredReqTimeout := 30 * time.Second
-	configuredStreamTimeout := 5 * time.Minute
-
-	timeout := timeoutForRequestIntent(req, configuredReqTimeout, configuredStreamTimeout, requestIntent{})
-	const expectedCap = 10 * time.Minute
-	if timeout != expectedCap {
-		t.Fatalf("expected X-Stainless-Timeout to be clamped to %v, got %v", expectedCap, timeout)
-	}
-}

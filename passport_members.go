@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/secrethash"
 	"go.etcd.io/bbolt"
 )
@@ -507,7 +508,7 @@ func (h *proxyHandler) handleConsoleMembers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if r.Method != http.MethodPost || !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	var input struct {
@@ -516,7 +517,7 @@ func (h *proxyHandler) handleConsoleMembers(w http.ResponseWriter, r *http.Reque
 		Purpose     string `json:"purpose"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&input) != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid JSON")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	if input.Purpose == "" {
@@ -524,15 +525,15 @@ func (h *proxyHandler) handleConsoleMembers(w http.ResponseWriter, r *http.Reque
 	}
 	base, err := h.getEffectivePublicURL(r)
 	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	result, err := h.passport.createMemberLink(operator.ID, input.Email, input.DisplayName, input.Purpose)
 	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"principal":  publicPrincipal(result.Principal),
 		"link":       strings.TrimRight(base, "/") + "/recover#" + result.Token,
 		"expires_at": result.ExpiresAt,
@@ -548,7 +549,7 @@ func (h *proxyHandler) handleMemberRecoveryStatus(w http.ResponseWriter, r *http
 	// Rate limit: banned IPs are refused, but status probes never count as
 	// failures themselves (a stale link must not lock its owner out).
 	if ip := clientip.Get(r); h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-		respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
 	var input struct {
@@ -557,14 +558,14 @@ func (h *proxyHandler) handleMemberRecoveryStatus(w http.ResponseWriter, r *http
 	// Malformed bodies collapse into the same invalid answer as unknown,
 	// expired, consumed, or replaced tokens: no informational difference.
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input) != nil {
-		respondJSON(w, map[string]any{"valid": false})
+		httpwire.RespondJSON(w, map[string]any{"valid": false})
 		return
 	}
 	// Read-only path: hash, indexed lookup, validity, answer. No write
 	// transactions and no bucket scans are reachable by anonymous callers.
 	link, ok := h.passport.memberLinkStatus(input.Token)
 	if !ok {
-		respondJSON(w, map[string]any{"valid": false})
+		httpwire.RespondJSON(w, map[string]any{"valid": false})
 		return
 	}
 	now := time.Now().UTC()
@@ -572,7 +573,7 @@ func (h *proxyHandler) handleMemberRecoveryStatus(w http.ResponseWriter, r *http
 	if remaining < 0 {
 		remaining = 0
 	}
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"valid":              true,
 		"expires_at":         link.ExpiresAt,
 		"expires_in_seconds": int64(remaining.Seconds()),
@@ -587,7 +588,7 @@ func (h *proxyHandler) handleMemberRecovery(w http.ResponseWriter, r *http.Reque
 	}
 	ip := clientip.Get(r)
 	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-		respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
 	var input struct {
@@ -595,28 +596,28 @@ func (h *proxyHandler) handleMemberRecovery(w http.ResponseWriter, r *http.Reque
 		Password string `json:"password"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input) != nil {
-		respondJSONError(w, http.StatusBadRequest, "This recovery link is unavailable.")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "This recovery link is unavailable.")
 		return
 	}
 	principal, sessionToken, csrf, err := h.passport.redeemMemberLink(input.Token, input.Password)
 	if err != nil {
 		if err.Error() == "password verification busy" {
-			respondJSONError(w, http.StatusServiceUnavailable, "password verification busy")
+			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "password verification busy")
 			return
 		}
 		if strings.Contains(err.Error(), "at least 12") {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if h.bruteForce != nil {
 			h.bruteForce.RecordFailure(ip)
 		}
-		respondJSONError(w, http.StatusBadRequest, "This recovery link is unavailable.")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "This recovery link is unavailable.")
 		return
 	}
 	if h.bruteForce != nil {
 		h.bruteForce.RecordSuccess(ip)
 	}
 	setSessionCookies(w, sessionToken, csrf)
-	respondJSON(w, map[string]any{"principal": publicPrincipal(principal)})
+	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(principal)})
 }

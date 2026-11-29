@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"codex-pool-proxy/internal/httpapi"
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func (h *proxyHandler) adminRoute(method string, handler http.HandlerFunc) http.HandlerFunc {
@@ -171,7 +172,7 @@ func (h *proxyRoutes) registerContributionRoutes(register httpRouteRegister) {
 
 func (h *proxyHandler) handleTransitionDiagnostics(w http.ResponseWriter, _ *http.Request) {
 	if h.contextHandoff == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "conversation handoff store is not initialized")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "conversation handoff store is not initialized")
 		return
 	}
 	events := h.contextHandoff.TransitionDiagnostics(conversationKey{})
@@ -179,29 +180,29 @@ func (h *proxyHandler) handleTransitionDiagnostics(w http.ResponseWriter, _ *htt
 	if len(events) > 100 {
 		events = events[:100]
 	}
-	respondJSON(w, events)
+	httpwire.RespondJSON(w, events)
 }
 
 func (h *proxyHandler) handleConversationDiagnostics(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/admin/debug/conversations/")
 	if id == "" || strings.Contains(id, "/") {
-		respondJSONError(w, http.StatusBadRequest, "invalid conversation id")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid conversation id")
 		return
 	}
 	if h.contextHandoff == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "conversation handoff store is not initialized")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "conversation handoff store is not initialized")
 		return
 	}
 	key, matches := h.contextHandoff.resolveConversationKey("", id)
 	if matches == 0 {
-		respondJSONError(w, http.StatusNotFound, "conversation not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "conversation not found")
 		return
 	}
 	if matches > 1 {
-		respondJSONError(w, http.StatusConflict, fmt.Sprintf("conversation id shared by %d owners", matches))
+		httpwire.RespondJSONError(w, http.StatusConflict, fmt.Sprintf("conversation id shared by %d owners", matches))
 		return
 	}
 	state, _ := h.contextHandoff.State(key)
-	respondJSON(w, map[string]any{"conversation_id": id, "owner": key.owner, "active_provider": state.ActiveProvider,
+	httpwire.RespondJSON(w, map[string]any{"conversation_id": id, "owner": key.owner, "active_provider": state.ActiveProvider,
 		"transition_epoch": state.TransitionEpoch, "transitions": h.contextHandoff.TransitionDiagnostics(key)})
 }

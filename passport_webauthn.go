@@ -15,6 +15,7 @@ import (
 
 	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
 	"github.com/go-webauthn/webauthn/protocol"
 	wa "github.com/go-webauthn/webauthn/webauthn"
 	"go.etcd.io/bbolt"
@@ -351,7 +352,7 @@ func (h *proxyHandler) handlePasskeys(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	principal, session := h.passport.authenticate(r)
 	if principal == nil || principal.Kind == PrincipalGuest {
-		respondJSONError(w, http.StatusForbidden, "member access required")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "member access required")
 		return
 	}
 	if r.URL.Path == "/api/me/passkeys" {
@@ -361,14 +362,14 @@ func (h *proxyHandler) handlePasskeys(w http.ResponseWriter, r *http.Request) {
 		}
 		views, err := h.passport.passkeys(principal.ID)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "passkeys unavailable")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "passkeys unavailable")
 			return
 		}
-		respondJSON(w, views)
+		httpwire.RespondJSON(w, views)
 		return
 	}
 	if r.Method != http.MethodDelete || !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	id := strings.TrimPrefix(r.URL.Path, "/api/me/passkeys/")
@@ -377,10 +378,10 @@ func (h *proxyHandler) handlePasskeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.passport.deletePasskey(principal.ID, id); err != nil {
-		respondJSONError(w, http.StatusNotFound, "passkey not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "passkey not found")
 		return
 	}
-	respondJSON(w, map[string]bool{"success": true})
+	httpwire.RespondJSON(w, map[string]bool{"success": true})
 }
 
 func (h *proxyHandler) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Request) {
@@ -391,15 +392,15 @@ func (h *proxyHandler) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *htt
 	}
 	principal, session := h.passport.authenticate(r)
 	if principal == nil || principal.Kind == PrincipalGuest {
-		respondJSONError(w, http.StatusForbidden, "member access required")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "member access required")
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	if !h.allowPasskeyRegistration(principal.ID) {
-		respondJSONError(w, http.StatusTooManyRequests, "too many passkey challenges, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many passkey challenges, try again later")
 		return
 	}
 	var input struct {
@@ -407,30 +408,30 @@ func (h *proxyHandler) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *htt
 		Label    string `json:"label"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&input) != nil || !h.passport.verifyPasswordGuarded(principal.PasswordHash, input.Password) {
-		respondJSONError(w, http.StatusUnauthorized, "fresh password verification required")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "fresh password verification required")
 		return
 	}
 	web, err := h.webAuthnForRequest(r)
 	if err != nil {
-		respondJSONError(w, 500, err.Error())
+		httpwire.RespondJSONError(w, 500, err.Error())
 		return
 	}
 	user, err := h.passport.webAuthnUser(principal.ID)
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
 	creation, data, err := web.BeginRegistration(user, wa.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired))
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
 	challengeID, err := h.passport.saveWebAuthnChallenge(principal.ID, "register|"+strings.TrimSpace(input.Label), data)
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
-	respondJSON(w, map[string]any{"challenge_id": challengeID, "options": creation.Response})
+	httpwire.RespondJSON(w, map[string]any{"challenge_id": challengeID, "options": creation.Response})
 }
 
 func (h *proxyHandler) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request) {
@@ -441,36 +442,36 @@ func (h *proxyHandler) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *ht
 	}
 	principal, session := h.passport.authenticate(r)
 	if principal == nil || principal.Kind == PrincipalGuest || !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "member access required")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "member access required")
 		return
 	}
 	challenge, err := h.passport.takeWebAuthnChallenge(r.Header.Get("X-WebAuthn-Challenge"), "")
 	if err != nil || challenge.PrincipalID != principal.ID || !strings.HasPrefix(challenge.Purpose, "register|") {
-		respondJSONError(w, http.StatusBadRequest, "passkey challenge unavailable")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "passkey challenge unavailable")
 		return
 	}
 	web, err := h.webAuthnForRequest(r)
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
 	user, err := h.passport.webAuthnUser(principal.ID)
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	credential, err := web.FinishRegistration(user, challenge.Session, r)
 	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, "passkey registration failed")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "passkey registration failed")
 		return
 	}
 	label := strings.TrimPrefix(challenge.Purpose, "register|")
 	if err := h.passport.saveWebAuthnCredential(principal.ID, label, credential); err != nil {
-		respondJSONError(w, 500, "passkey store failed")
+		httpwire.RespondJSONError(w, 500, "passkey store failed")
 		return
 	}
-	respondJSON(w, map[string]any{"success": true})
+	httpwire.RespondJSON(w, map[string]any{"success": true})
 }
 
 func (h *proxyHandler) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request) {
@@ -481,33 +482,33 @@ func (h *proxyHandler) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.R
 	}
 	ip := clientip.Get(r)
 	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-		respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
 	if !h.allowPasskeyChallenge(ip) {
-		respondJSONError(w, http.StatusTooManyRequests, "too many passkey challenges, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many passkey challenges, try again later")
 		return
 	}
 	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, 64<<10)); err != nil {
-		respondJSONError(w, http.StatusRequestEntityTooLarge, "passkey request too large")
+		httpwire.RespondJSONError(w, http.StatusRequestEntityTooLarge, "passkey request too large")
 		return
 	}
 	web, err := h.webAuthnForRequest(r)
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
 	assertion, data, err := web.BeginDiscoverableLogin(wa.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
 	challengeID, err := h.passport.saveWebAuthnChallenge("", "login", data)
 	if err != nil {
-		respondJSONError(w, http.StatusTooManyRequests, "too many pending passkey challenges")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many pending passkey challenges")
 		return
 	}
-	respondJSON(w, map[string]any{"challenge_id": challengeID, "options": assertion.Response})
+	httpwire.RespondJSON(w, map[string]any{"challenge_id": challengeID, "options": assertion.Response})
 }
 
 func (h *proxyHandler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
@@ -518,41 +519,41 @@ func (h *proxyHandler) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.
 	}
 	challenge, err := h.passport.takeWebAuthnChallenge(r.Header.Get("X-WebAuthn-Challenge"), "login")
 	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, "passkey challenge unavailable")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "passkey challenge unavailable")
 		return
 	}
 	web, err := h.webAuthnForRequest(r)
 	if err != nil {
-		respondJSONError(w, 500, "passkey unavailable")
+		httpwire.RespondJSONError(w, 500, "passkey unavailable")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	user, credential, err := web.FinishPasskeyLogin(h.passport.discoverableWebAuthnUser, challenge.Session, r)
 	if err != nil {
-		respondJSONError(w, http.StatusUnauthorized, "passkey sign-in failed")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "passkey sign-in failed")
 		return
 	}
 	passportUser, ok := user.(*passportWebAuthnUser)
 	if !ok {
-		respondJSONError(w, http.StatusUnauthorized, "passkey sign-in failed")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "passkey sign-in failed")
 		return
 	}
 	// Passkey sign-in mirrors password login eligibility: members/operators
 	// only, active, and not expired.
 	pr := passportUser.principal
 	if pr.Kind == PrincipalGuest || pr.Status != PrincipalActive || (pr.ExpiresAt != nil && time.Now().After(*pr.ExpiresAt)) {
-		respondJSONError(w, http.StatusUnauthorized, "passkey sign-in failed")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "passkey sign-in failed")
 		return
 	}
 	if err := h.passport.updateWebAuthnCredential(pr.ID, credential); err != nil {
-		respondJSONError(w, 500, "passkey store failed")
+		httpwire.RespondJSONError(w, 500, "passkey store failed")
 		return
 	}
 	token, csrf, err := h.passport.createSession(pr.ID)
 	if err != nil {
-		respondJSONError(w, 500, "session unavailable")
+		httpwire.RespondJSONError(w, 500, "session unavailable")
 		return
 	}
 	setSessionCookies(w, token, csrf)
-	respondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
+	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
 }

@@ -5,6 +5,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func (h *proxyHandler) authorizeAccountManagement(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -25,16 +27,16 @@ func (h *proxyHandler) authorizeAccountAction(w http.ResponseWriter, r *http.Req
 			continue
 		}
 		if err := h.passport.authorizeAccount(actor, a, action); err != nil {
-			respondJSONError(w, http.StatusForbidden, "account management denied")
+			httpwire.RespondJSONError(w, http.StatusForbidden, "account management denied")
 			return false
 		}
 		if err := h.passport.recordAudit(actor, "account.management_requested", id, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]); err != nil {
-			respondJSONError(w, http.StatusServiceUnavailable, "account audit unavailable")
+			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "account audit unavailable")
 			return false
 		}
 		return true
 	}
-	respondJSONError(w, http.StatusNotFound, "account not found")
+	httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 	return false
 }
 
@@ -52,17 +54,17 @@ func (h *proxyHandler) consumeAccountResetCredit(w http.ResponseWriter, r *http.
 		}
 	}
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
 	}
 	actor := providerContributionActor(r)
 	if h.passport != nil {
 		if err := h.passport.authorizeAccount(actor, target, "consume_reset"); err != nil {
-			respondJSONError(w, http.StatusForbidden, "reset consumption denied")
+			httpwire.RespondJSONError(w, http.StatusForbidden, "reset consumption denied")
 			return
 		}
 		if err := h.passport.recordAudit(actor, "account.reset_credit_consume_requested", id, ""); err != nil {
-			respondJSONError(w, http.StatusServiceUnavailable, "account audit unavailable")
+			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "account audit unavailable")
 			return
 		}
 	}
@@ -70,11 +72,11 @@ func (h *proxyHandler) consumeAccountResetCredit(w http.ResponseWriter, r *http.
 	result, err := h.consumeEarliestCodexResetCredit(target)
 	switch {
 	case errors.Is(err, errResetCreditUnavailable), errors.Is(err, errResetCreditInProgress):
-		respondJSONError(w, http.StatusConflict, err.Error())
+		httpwire.RespondJSONError(w, http.StatusConflict, err.Error())
 		return
 	case err != nil:
 		log.Printf("reset credit consume %s failed: %v", id, err)
-		respondJSONError(w, http.StatusBadGateway, "unable to consume the banked reset")
+		httpwire.RespondJSONError(w, http.StatusBadGateway, "unable to consume the banked reset")
 		return
 	}
 	if h.passport != nil {
@@ -83,5 +85,5 @@ func (h *proxyHandler) consumeAccountResetCredit(w http.ResponseWriter, r *http.
 		}
 	}
 	noStore(w)
-	respondJSON(w, result)
+	httpwire.RespondJSON(w, result)
 }

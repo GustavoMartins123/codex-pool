@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const bucketAccountDeletions = "account_deletions"
@@ -144,7 +146,7 @@ func purgeAccountUsage(tx *bbolt.Tx, id string) error {
 func (h *proxyHandler) handleAccountDelete(w http.ResponseWriter, r *http.Request, id string) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
 		return
 	}
 	var target *Account
@@ -157,11 +159,11 @@ func (h *proxyHandler) handleAccountDelete(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
 	}
 	if atomic.LoadInt64(&target.Inflight) != 0 {
-		respondJSONError(w, http.StatusConflict, "account has in-flight requests; retry when idle")
+		httpwire.RespondJSONError(w, http.StatusConflict, "account has in-flight requests; retry when idle")
 		return
 	}
 	actor := providerContributionActor(r)
@@ -207,7 +209,7 @@ func (h *proxyHandler) handleAccountDelete(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	respondJSON(w, map[string]any{"id": id, "status": "deleted", "partial_purge": partialPurge})
+	httpwire.RespondJSON(w, map[string]any{"id": id, "status": "deleted", "partial_purge": partialPurge})
 }
 
 // DeleteAccountUsage removes an account's analytical events. It holds the write

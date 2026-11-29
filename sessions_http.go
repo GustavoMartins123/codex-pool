@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/effortcap"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/runnerproto"
 	"github.com/google/uuid"
@@ -19,10 +20,10 @@ import (
 func sessionHTTPError(w http.ResponseWriter, err error) {
 	var fault *sessionFault
 	if errors.As(err, &fault) {
-		respondJSONError(w, fault.status, fault.message)
+		httpwire.RespondJSONError(w, fault.status, fault.message)
 		return
 	}
-	respondJSONError(w, http.StatusServiceUnavailable, "session service unavailable")
+	httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "session service unavailable")
 }
 
 func decodeSessionJSON(w http.ResponseWriter, r *http.Request, value any) error {
@@ -41,11 +42,11 @@ func (h *proxyHandler) handleMyRunners(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	principal, session, _ := h.authenticateMemberRequest(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if r.Method != http.MethodGet && session != nil && !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "csrf validation failed")
+		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -62,10 +63,10 @@ func (h *proxyHandler) handleMyRunners(w http.ResponseWriter, r *http.Request) {
 				sessionHTTPError(w, err)
 				return
 			}
-			respondJSON(w, runnerproto.RunnerList{Runners: items})
+			httpwire.RespondJSON(w, runnerproto.RunnerList{Runners: items})
 		default:
 			w.Header().Set("Allow", "GET")
-			respondJSONError(w, 405, "method not allowed")
+			httpwire.RespondJSONError(w, 405, "method not allowed")
 		}
 		return
 	}
@@ -76,7 +77,7 @@ func (h *proxyHandler) handleMyRunners(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodDelete {
 		w.Header().Set("Allow", "DELETE")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	if err := b.revokeRunner(principal.ID, id); err != nil {
@@ -138,11 +139,11 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	principal, session, _ := h.authenticateMemberRequest(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if r.Method != http.MethodGet && session != nil && !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "csrf validation failed")
+		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -152,7 +153,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case <-b.stopped:
-		respondJSONError(w, 503, "session broker unavailable")
+		httpwire.RespondJSONError(w, 503, "session broker unavailable")
 		return
 	default:
 	}
@@ -171,7 +172,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			}
 			_, client := h.authenticateAppRequest(r)
 			if client == nil {
-				respondJSONError(w, 403, "creating sessions requires the mobile app")
+				httpwire.RespondJSONError(w, 403, "creating sessions requires the mobile app")
 				return
 			}
 			if err := h.authorizeSessionModel(poolid.Join(principal.ID, client.ID), &q); err != nil {
@@ -185,10 +186,10 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			respondJSON(w, result)
+			httpwire.RespondJSON(w, result)
 		default:
 			w.Header().Set("Allow", "POST")
-			respondJSONError(w, 405, "method not allowed")
+			httpwire.RespondJSONError(w, 405, "method not allowed")
 		}
 		return
 	}
@@ -210,7 +211,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 				sessionHTTPError(w, err)
 				return
 			}
-			respondJSON(w, result)
+			httpwire.RespondJSON(w, result)
 		case http.MethodDelete:
 			if err := b.requestClose(principal.ID, id); err != nil {
 				sessionHTTPError(w, err)
@@ -219,13 +220,13 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.Header().Set("Allow", "GET, DELETE")
-			respondJSONError(w, 405, "method not allowed")
+			httpwire.RespondJSONError(w, 405, "method not allowed")
 		}
 		return
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	if len(parts) == 2 && parts[1] == "turns" {
@@ -235,16 +236,16 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if strings.TrimSpace(q.Input) == "" || len(q.Input) > runnerproto.MaxInputBytes || q.PendingInputID != "" && uuid.Validate(q.PendingInputID) != nil {
-			respondJSONError(w, 400, "invalid turn input")
+			httpwire.RespondJSONError(w, 400, "invalid turn input")
 			return
 		}
 		if len(q.Signatures) == 0 || !runnerproto.ValidCommandSignatures(q.IssuedAt, q.Signatures) {
-			respondJSONError(w, 400, "turn must be signed by the device paired with the runner")
+			httpwire.RespondJSONError(w, 400, "turn must be signed by the device paired with the runner")
 			return
 		}
 		_, client := h.authenticateAppRequest(r)
 		if client == nil {
-			respondJSONError(w, 403, "sending turns requires the mobile app")
+			httpwire.RespondJSONError(w, 403, "sending turns requires the mobile app")
 			return
 		}
 		turn, err := b.startTurn(principal.ID, id, q, func(settings *runnerproto.CreateSession) error {
@@ -254,7 +255,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			sessionHTTPError(w, err)
 			return
 		}
-		respondJSON(w, map[string]any{"turn_id": turn})
+		httpwire.RespondJSON(w, map[string]any{"turn_id": turn})
 		return
 	}
 	if len(parts) == 2 && parts[1] == "turns:cancel" {
@@ -272,7 +273,7 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !runnerproto.ValidCommandSignatures(q.IssuedAt, q.Signatures) || q.Decision == "approve" && len(q.Signatures) == 0 {
-			respondJSONError(w, 400, "approval must be signed by the device paired with the runner")
+			httpwire.RespondJSONError(w, 400, "approval must be signed by the device paired with the runner")
 			return
 		}
 		if err := b.resolveSignedApproval(principal.ID, id, parts[2], q); err != nil {
@@ -287,14 +288,14 @@ func (h *proxyHandler) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 func (h *proxyHandler) serveSessionEvents(w http.ResponseWriter, r *http.Request, b *sessionBroker, principal, id string) {
 	if _, ok := w.(http.Flusher); !ok {
-		respondJSONError(w, 503, "streaming unavailable")
+		httpwire.RespondJSONError(w, 503, "streaming unavailable")
 		return
 	}
 	var cursor uint64
 	if raw := r.Header.Get("Last-Event-ID"); raw != "" {
 		value, err := strconv.ParseUint(raw, 10, 64)
 		if err != nil {
-			respondJSONError(w, 400, "invalid event cursor")
+			httpwire.RespondJSONError(w, 400, "invalid event cursor")
 			return
 		}
 		cursor = value
@@ -313,12 +314,12 @@ func (h *proxyHandler) serveSessionEvents(w http.ResponseWriter, r *http.Request
 	}
 	if len(stream.subscribers) >= 8 {
 		b.mu.Unlock()
-		respondJSONError(w, 429, "too many event subscriptions")
+		httpwire.RespondJSONError(w, 429, "too many event subscriptions")
 		return
 	}
 	if cursor > s.EventCursor {
 		b.mu.Unlock()
-		respondJSONError(w, 409, "event cursor expired; reload session")
+		httpwire.RespondJSONError(w, 409, "event cursor expired; reload session")
 		return
 	}
 	sub := &sessionSubscription{events: make(chan sessionEvent, 128), failed: make(chan struct{})}
@@ -332,7 +333,7 @@ func (h *proxyHandler) serveSessionEvents(w http.ResponseWriter, r *http.Request
 		}
 		if len(initial) > 0 && initial[len(initial)-1].ID != s.EventCursor {
 			b.mu.Unlock()
-			respondJSONError(w, 409, "event replay too large; reload history")
+			httpwire.RespondJSONError(w, 409, "event replay too large; reload history")
 			return
 		}
 	} else {

@@ -16,6 +16,8 @@ import (
 
 	"go.etcd.io/bbolt"
 	"golang.org/x/image/draw"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const bucketPassportAvatars = "passport_avatars"
@@ -113,7 +115,7 @@ func (h *proxyHandler) handlePassportProfile(w http.ResponseWriter, r *http.Requ
 	noStore(w)
 	pr, s := h.passport.authenticate(r)
 	if pr == nil {
-		respondJSONError(w, 401, "unauthorized")
+		httpwire.RespondJSONError(w, 401, "unauthorized")
 		return
 	}
 	if r.Method != http.MethodPatch {
@@ -121,27 +123,27 @@ func (h *proxyHandler) handlePassportProfile(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !h.passportCSRF(r, s) {
-		respondJSONError(w, 403, "csrf validation failed")
+		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
 	var q struct {
 		Nickname string `json:"nickname"`
 	}
 	if json.NewDecoder(r.Body).Decode(&q) != nil {
-		respondJSONError(w, 400, "invalid json")
+		httpwire.RespondJSONError(w, 400, "invalid json")
 		return
 	}
 	if err := h.passport.updateNickname(pr.ID, q.Nickname); err != nil {
-		respondJSONError(w, 400, err.Error())
+		httpwire.RespondJSONError(w, 400, err.Error())
 		return
 	}
-	respondJSON(w, publicPrincipal(h.passport.principal(pr.ID)))
+	httpwire.RespondJSON(w, publicPrincipal(h.passport.principal(pr.ID)))
 }
 func (h *proxyHandler) handlePassportAvatarUpload(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	pr, s := h.passport.authenticate(r)
 	if pr == nil {
-		respondJSONError(w, 401, "unauthorized")
+		httpwire.RespondJSONError(w, 401, "unauthorized")
 		return
 	}
 	if r.Method != http.MethodPut {
@@ -149,20 +151,20 @@ func (h *proxyHandler) handlePassportAvatarUpload(w http.ResponseWriter, r *http
 		return
 	}
 	if !h.passportCSRF(r, s) {
-		respondJSONError(w, 403, "csrf validation failed")
+		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
 	if err != nil {
-		respondJSONError(w, 413, "avatar exceeds 2 MB")
+		httpwire.RespondJSONError(w, 413, "avatar exceeds 2 MB")
 		return
 	}
 	a, err := h.passport.saveAvatar(pr.ID, body)
 	if err != nil {
-		respondJSONError(w, 400, err.Error())
+		httpwire.RespondJSONError(w, 400, err.Error())
 		return
 	}
-	respondJSON(w, map[string]any{"avatar_url": "/api/avatars/" + pr.ID + "?v=" + a.ETag})
+	httpwire.RespondJSON(w, map[string]any{"avatar_url": "/api/avatars/" + pr.ID + "?v=" + a.ETag})
 }
 func (h *proxyHandler) handlePassportAvatar(w http.ResponseWriter, r *http.Request) {
 	viewer, _ := h.passport.authenticate(r)

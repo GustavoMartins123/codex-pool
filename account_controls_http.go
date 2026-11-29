@@ -6,6 +6,8 @@ import (
 	"go.etcd.io/bbolt"
 	"io"
 	"net/http"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type accountControlView struct {
@@ -32,21 +34,21 @@ func decodeGovernanceJSON(w http.ResponseWriter, r *http.Request, dst any) error
 func (h *proxyHandler) handleAccountControls(w http.ResponseWriter, r *http.Request, provider AccountType, id string) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	actor, session := h.passport.authenticate(r)
 	if actor == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if err := h.passport.authorizeAccount(actor.ID, &Account{Type: provider, ID: id}, "manage"); err != nil {
-		respondJSONError(w, 403, "account management denied")
+		httpwire.RespondJSONError(w, 403, "account management denied")
 		return
 	}
 	if r.Method == http.MethodPut {
 		if !h.passportCSRF(r, session) {
-			respondJSONError(w, 403, "invalid CSRF token")
+			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}
 		var q struct {
@@ -55,7 +57,7 @@ func (h *proxyHandler) handleAccountControls(w http.ResponseWriter, r *http.Requ
 			Reason   string           `json:"reason"`
 		}
 		if decodeGovernanceJSON(w, r, &q) != nil || q.Controls == nil {
-			respondJSONError(w, 400, "invalid controls request")
+			httpwire.RespondJSONError(w, 400, "invalid controls request")
 			return
 		}
 		if err := h.passport.updateAccountControls(actor.ID, provider, id, q.Revision, *q.Controls, q.Reason); err != nil {
@@ -77,8 +79,8 @@ func (h *proxyHandler) handleAccountControls(w http.ResponseWriter, r *http.Requ
 		}
 		return err
 	}); err != nil {
-		respondJSONError(w, 503, "account controls unavailable")
+		httpwire.RespondJSONError(w, 503, "account controls unavailable")
 		return
 	}
-	respondJSON(w, view)
+	httpwire.RespondJSON(w, view)
 }

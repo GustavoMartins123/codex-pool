@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type ConsolePrincipal struct {
@@ -98,7 +100,7 @@ func (h *proxyHandler) handleConsolePrincipals(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if h.duckAnalytics == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "analytics unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "analytics unavailable")
 		return
 	}
 	hours := 168
@@ -109,10 +111,10 @@ func (h *proxyHandler) handleConsolePrincipals(w http.ResponseWriter, r *http.Re
 	defer cancel()
 	usage, err := h.duckAnalytics.PrincipalRanking(ctx, time.Now().Add(-time.Duration(hours)*time.Hour))
 	if err != nil {
-		respondJSONError(w, 500, "analytics query failed")
+		httpwire.RespondJSONError(w, 500, "analytics query failed")
 		return
 	}
-	respondJSON(w, map[string]any{"principals": h.passport.consolePrincipals(usage), "hours": hours, "excludes_passthrough": true})
+	httpwire.RespondJSON(w, map[string]any{"principals": h.passport.consolePrincipals(usage), "hours": hours, "excludes_passthrough": true})
 }
 
 func consoleUsageHours(r *http.Request) int {
@@ -142,10 +144,10 @@ func (h *proxyHandler) handleConsolePrincipalUsage(w http.ResponseWriter, r *htt
 	defer cancel()
 	rows, err := h.duckAnalytics.UserHourly(ctx, principalID, time.Now().Add(-time.Duration(consoleUsageHours(r))*time.Hour))
 	if err != nil {
-		respondJSONError(w, 500, "analytics query failed")
+		httpwire.RespondJSONError(w, 500, "analytics query failed")
 		return
 	}
-	respondJSON(w, map[string]any{"principal": publicPrincipal(h.passport.principal(principalID)), "hourly": rows, "excludes_passthrough": true})
+	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(h.passport.principal(principalID)), "hourly": rows, "excludes_passthrough": true})
 }
 
 func (h *proxyHandler) handleConsoleAnalyticsHealth(w http.ResponseWriter, r *http.Request) {
@@ -154,19 +156,19 @@ func (h *proxyHandler) handleConsoleAnalyticsHealth(w http.ResponseWriter, r *ht
 		return
 	}
 	if h.duckAnalytics == nil || h.store == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "analytics unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "analytics unavailable")
 		return
 	}
 	health := h.duckAnalytics.Health()
 	gaps, active, err := h.store.accountingGaps()
 	if err != nil {
-		respondJSONError(w, 500, "analytics state unavailable")
+		httpwire.RespondJSONError(w, 500, "analytics state unavailable")
 		return
 	}
 	if active != nil {
 		health.State = "GAP"
 	}
-	respondJSON(w, map[string]any{"health": health, "accounting_gaps": gaps, "active_gap": active})
+	httpwire.RespondJSON(w, map[string]any{"health": health, "accounting_gaps": gaps, "active_gap": active})
 }
 
 func (h *proxyHandler) handleConsoleAudit(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +179,7 @@ func (h *proxyHandler) handleConsoleAudit(w http.ResponseWriter, r *http.Request
 	}
 	entries, err := h.passport.recentAudit(200)
 	if err != nil {
-		respondJSONError(w, 500, "audit unavailable")
+		httpwire.RespondJSONError(w, 500, "audit unavailable")
 		return
 	}
 	visible := make([]AuditEntry, 0, len(entries))
@@ -187,5 +189,5 @@ func (h *proxyHandler) handleConsoleAudit(w http.ResponseWriter, r *http.Request
 		}
 		visible = append(visible, entry)
 	}
-	respondJSON(w, visible)
+	httpwire.RespondJSON(w, visible)
 }

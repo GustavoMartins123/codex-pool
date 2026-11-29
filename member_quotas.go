@@ -4,6 +4,8 @@ import (
 	"math"
 	"net/http"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const memberQuotaMaxAge = 15 * time.Minute
@@ -47,30 +49,30 @@ func (h *proxyHandler) handleMyQuotas(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		respondJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		httpwire.RespondJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	principal, _, identity := h.authenticateMemberRequest(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if principal.Kind != PrincipalMember && principal.Kind != PrincipalOperator {
-		respondJSONError(w, 403, "member access required")
+		httpwire.RespondJSONError(w, 403, "member access required")
 		return
 	}
 	if h.pool == nil || h.pool.accountAuthority != h.passport || h.cfg == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	now := time.Now().UTC()
 	visible, err := h.memberQuotaSnapshot(identity, now)
 	if err != nil {
-		respondJSONError(w, 503, "quota authorization unavailable")
+		httpwire.RespondJSONError(w, 503, "quota authorization unavailable")
 		return
 	}
 	rows := []memberModelQuota{}
@@ -107,5 +109,5 @@ func (h *proxyHandler) handleMyQuotas(w http.ResponseWriter, r *http.Request) {
 		}
 		rows = append(rows, row)
 	}
-	respondJSON(w, map[string]any{"models": rows, "generated_at": now})
+	httpwire.RespondJSON(w, map[string]any{"models": rows, "generated_at": now})
 }

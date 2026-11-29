@@ -14,6 +14,7 @@ import (
 
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
+	"codex-pool-proxy/internal/requesttimeout"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -32,7 +33,7 @@ func (h *proxyHandler) handleImagesGenerationFanout(w http.ResponseWriter, r *ht
 	}
 	oneBody := wire.SetImagesGenerationCount(body, 1)
 	ctx := r.Context()
-	client := &http.Client{Transport: h.transport, Timeout: clientOrDefaultTimeout(r, h.cfg.requestTimeout, h.cfg.streamTimeout, oneBody)}
+	client := &http.Client{Transport: h.transport, Timeout: requesttimeout.FromBody(r, h.cfg.requestTimeout, h.cfg.streamTimeout, oneBody)}
 	type imageFanoutResult struct {
 		index   int
 		body    []byte

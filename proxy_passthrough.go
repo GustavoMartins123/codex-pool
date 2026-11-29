@@ -23,6 +23,7 @@ import (
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/requesttimeout"
 	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
 )
@@ -157,7 +158,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, len(logSample), logredact.SafeText(logSample))
 	}
 
-	timeout := clientOrDefaultTimeout(r, h.cfg.requestTimeout, h.cfg.streamTimeout, bodyBytes)
+	timeout := requesttimeout.FromBody(r, h.cfg.requestTimeout, h.cfg.streamTimeout, bodyBytes)
 
 	ctx := r.Context()
 	var cancel context.CancelFunc

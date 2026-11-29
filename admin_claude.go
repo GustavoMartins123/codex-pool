@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/httpwire"
 )
 
 // Claude account admin handlers - JSON API only
@@ -93,7 +94,7 @@ func (h *proxyHandler) handleClaudeList(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"accounts": result,
 		"count":    len(result),
 	})
@@ -226,7 +227,7 @@ func (h *proxyHandler) handleClaudePlanProbe(w http.ResponseWriter, r *http.Requ
 		result = append(result, entry)
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"accounts": result,
 		"count":    len(result),
 		"live":     live,
@@ -319,7 +320,7 @@ func (h *proxyHandler) handleClaudeAdd(w http.ResponseWriter, r *http.Request) {
 
 	if r.Header.Get("Content-Type") == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			respondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
 	} else {
@@ -340,12 +341,12 @@ func (h *proxyHandler) handleClaudeRelogin(w http.ResponseWriter, r *http.Reques
 		AccountID string `json:"account_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid JSON")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	accountID := strings.TrimSpace(req.AccountID)
 	if accountID == "" {
-		respondJSONError(w, http.StatusBadRequest, "account_id is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "account_id is required")
 		return
 	}
 	if h.claudeReloginTarget(w, r, accountID) == nil {
@@ -361,7 +362,7 @@ func (h *proxyHandler) claudeReloginTarget(w http.ResponseWriter, r *http.Reques
 		}
 		if h.passport != nil {
 			if err := h.passport.authorizeAccount(providerContributionActor(r), account, "manage"); err != nil {
-				respondJSONError(w, http.StatusForbidden, "account management denied")
+				httpwire.RespondJSONError(w, http.StatusForbidden, "account management denied")
 				return nil
 			}
 		}
@@ -369,12 +370,12 @@ func (h *proxyHandler) claudeReloginTarget(w http.ResponseWriter, r *http.Reques
 		oauth := strings.HasPrefix(account.AccessToken, "sk-ant-oat") || account.RefreshToken != "" || isPlaceholderAccountLocked(account)
 		account.mu.Unlock()
 		if !oauth {
-			respondJSONError(w, http.StatusBadRequest, "Claude relogin requires an OAuth account")
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "Claude relogin requires an OAuth account")
 			return nil
 		}
 		return account
 	}
-	respondJSONError(w, http.StatusNotFound, "Claude account not found")
+	httpwire.RespondJSONError(w, http.StatusNotFound, "Claude account not found")
 	return nil
 }
 
@@ -382,7 +383,7 @@ func (h *proxyHandler) startClaudeOAuth(w http.ResponseWriter, r *http.Request, 
 	// Generate OAuth URL
 	authURL, session, err := ClaudeAuthorize(accountID)
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -400,7 +401,7 @@ func (h *proxyHandler) startClaudeOAuth(w http.ResponseWriter, r *http.Request, 
 	// Clean up old sessions
 	go h.cleanupOldSessions()
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"oauth_url":  authURL,
 		"verifier":   session.PKCE.Verifier,
 		"state":      session.State,
@@ -413,7 +414,7 @@ func (h *proxyHandler) handleClaudeCallback(w http.ResponseWriter, r *http.Reque
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"code":  code,
 		"state": state,
 	})
@@ -428,7 +429,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 
 	if r.Header.Get("Content-Type") == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			respondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
 	} else {
@@ -440,7 +441,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	verifier := strings.TrimSpace(req.Verifier)
 
 	if code == "" || verifier == "" {
-		respondJSONError(w, http.StatusBadRequest, "code and verifier are required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "code and verifier are required")
 		return
 	}
 
@@ -453,16 +454,16 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	h.claudeOAuth.Unlock()
 
 	if !ok || time.Since(session.CreatedAt) > 10*time.Minute {
-		respondJSONError(w, http.StatusBadRequest, "invalid or expired session")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired session")
 		return
 	}
 	if session.ActorID != providerContributionActor(r) {
-		respondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "OAuth session belongs to another principal")
 		return
 	}
 	if session.ReloginAccountID != "" {
 		if r.URL.Path != "/admin/claude/exchange" {
-			respondJSONError(w, http.StatusForbidden, "relogin session requires operator access")
+			httpwire.RespondJSONError(w, http.StatusForbidden, "relogin session requires operator access")
 			return
 		}
 		if h.claudeReloginTarget(w, r, session.ReloginAccountID) == nil {
@@ -474,7 +475,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	tokens, err := ClaudeExchange(code, verifier, session.State, h.transport)
 	if err != nil {
 		log.Printf("Claude token exchange failed: %v", err)
-		respondJSONError(w, http.StatusInternalServerError, "token exchange failed: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "token exchange failed: "+err.Error())
 		return
 	}
 
@@ -487,7 +488,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil || uuid == "" {
 		log.Printf("Claude account identification failed: %v", err)
-		respondJSONError(w, 502, "could not identify Claude account")
+		httpwire.RespondJSONError(w, 502, "could not identify Claude account")
 		return
 	}
 	if session.ReloginAccountID != "" {
@@ -496,7 +497,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if err := replaceClaudeAccountCredentials(target, tokens, uuid); err != nil {
-			respondJSONError(w, http.StatusBadRequest, "relogin failed: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "relogin failed: "+err.Error())
 			return
 		}
 		if h.passport != nil {
@@ -504,7 +505,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 				log.Printf("record Claude relogin audit: %v", err)
 			}
 		}
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"success": true, "account_id": target.ID, "replaced": true,
 		})
 		return
@@ -521,7 +522,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	delete(h.claudeOAuth.sessions, verifier)
 	h.claudeOAuth.Unlock()
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
 		"account_id": session.AccountID,
 	})
@@ -606,16 +607,16 @@ func (h *proxyHandler) handleClaudeRefresh(w http.ResponseWriter, r *http.Reques
 	}
 
 	if target == nil {
-		respondJSONError(w, http.StatusNotFound, "account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "account not found")
 		return
 	}
 
 	if err := RefreshClaudeAccountTokens(r.Context(), target, http.DefaultTransport, &h.claudeIdentity); err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "refresh failed: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "refresh failed: "+err.Error())
 		return
 	}
 
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"success":    true,
 		"account_id": accountID,
 	})

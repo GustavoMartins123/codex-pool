@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const (
@@ -42,7 +44,7 @@ func (h *proxyHandler) handleMyUsageExport(w http.ResponseWriter, r *http.Reques
 	noStore(w)
 	principal, _ := h.passport.authenticate(r)
 	if principal == nil {
-		respondJSONError(w, http.StatusUnauthorized, "unauthorized")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	h.serveUsageExport(w, r, principal.ID, principal.ID)
@@ -62,7 +64,7 @@ func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if h.duckAnalytics == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "analytics unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "analytics unavailable")
 		return
 	}
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
@@ -70,7 +72,7 @@ func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, 
 		format = "csv"
 	}
 	if format != "csv" && format != "json" {
-		respondJSONError(w, http.StatusBadRequest, "format must be csv or json")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "format must be csv or json")
 		return
 	}
 	hours := consoleUsageHours(r)
@@ -89,7 +91,7 @@ func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, 
 	})
 	if err != nil {
 		log.Printf("usage export query failed: %v", err)
-		respondJSONError(w, http.StatusInternalServerError, "analytics query failed")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "analytics query failed")
 		return
 	}
 
@@ -103,7 +105,7 @@ func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("X-Usage-Export-Truncated", strconv.FormatBool(truncated))
 
 	if format == "json" {
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"rows":                 rows,
 			"rows_count":           count,
 			"truncated":            truncated,

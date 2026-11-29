@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 // Discovery exposes only the metadata needed to choose an account.
@@ -32,7 +34,7 @@ func operatorAccountViewFor(r *accountResource, operator string) operatorAccount
 func (h *proxyHandler) handleOperatorAccounts(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	actor, _, ok := h.requireOperator(w, r)
@@ -45,7 +47,7 @@ func (h *proxyHandler) handleOperatorAccounts(w http.ResponseWriter, r *http.Req
 	}
 	owner := r.URL.Query().Get("owner_id")
 	if owner == "" {
-		respondJSONError(w, 400, "owner_id is required")
+		httpwire.RespondJSONError(w, 400, "owner_id is required")
 		return
 	}
 	views := []operatorAccountView{}
@@ -79,28 +81,28 @@ func (h *proxyHandler) handleOperatorAccounts(w http.ResponseWriter, r *http.Req
 	sort.Slice(views, func(i, j int) bool {
 		return resourceKey(views[i].Provider, views[i].ID) < resourceKey(views[j].Provider, views[j].ID)
 	})
-	respondJSON(w, views)
+	httpwire.RespondJSON(w, views)
 }
 
 func (h *proxyHandler) handleOperatorAccountAccess(w http.ResponseWriter, r *http.Request, provider AccountType, id string) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	actor, session := h.passport.authenticate(r)
 	if actor == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	p := h.passport
 	if r.Method == http.MethodPut {
 		if actor.Kind != PrincipalOperator {
-			respondJSONError(w, 403, "operator access required")
+			httpwire.RespondJSONError(w, 403, "operator access required")
 			return
 		}
 		if !h.passportCSRF(r, session) {
-			respondJSONError(w, 403, "invalid CSRF token")
+			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}
 		var q struct {
@@ -109,7 +111,7 @@ func (h *proxyHandler) handleOperatorAccountAccess(w http.ResponseWriter, r *htt
 			Reason   string `json:"reason"`
 		}
 		if decodeGovernanceJSON(w, r, &q) != nil || q.Enabled == nil {
-			respondJSONError(w, 400, "invalid operator access request")
+			httpwire.RespondJSONError(w, 400, "invalid operator access request")
 			return
 		}
 		if err := p.setOperatorAccountAccess(actor.ID, provider, id, q.Revision, *q.Enabled, q.Reason); err != nil {
@@ -128,7 +130,7 @@ func (h *proxyHandler) handleOperatorAccountAccess(w http.ResponseWriter, r *htt
 			respondPolicyError(w, err)
 			return
 		}
-		respondJSON(w, view)
+		httpwire.RespondJSON(w, view)
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -157,5 +159,5 @@ func (h *proxyHandler) handleOperatorAccountAccess(w http.ResponseWriter, r *htt
 		return
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].OperatorID < views[j].OperatorID })
-	respondJSON(w, views)
+	httpwire.RespondJSON(w, views)
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"codex-pool-proxy/internal/claudecode"
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func (h *proxyHandler) serveAdverserialAdmin(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +42,7 @@ func (h *proxyHandler) handleAdverserialAdd(w http.ResponseWriter, r *http.Reque
 
 	if r.Header.Get("Content-Type") == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			respondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
 	} else {
@@ -50,7 +51,7 @@ func (h *proxyHandler) handleAdverserialAdd(w http.ResponseWriter, r *http.Reque
 
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
-		respondJSONError(w, http.StatusBadRequest, "api_key is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "api_key is required")
 		return
 	}
 
@@ -73,18 +74,18 @@ func (h *proxyHandler) handleAdverserialAdd(w http.ResponseWriter, r *http.Reque
 
 	resp, err := h.transport.RoundTrip(validReq)
 	if err != nil {
-		respondJSONError(w, http.StatusBadGateway, "failed to validate key: "+err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadGateway, "failed to validate key: "+err.Error())
 		return
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		respondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)")
 		return
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respondJSONError(w, http.StatusBadGateway, fmt.Sprintf("key validation returned status %d", resp.StatusCode))
+		httpwire.RespondJSONError(w, http.StatusBadGateway, fmt.Sprintf("key validation returned status %d", resp.StatusCode))
 		return
 	}
 

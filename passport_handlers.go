@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
+	"codex-pool-proxy/internal/pooltoken"
 	"codex-pool-proxy/internal/secrethash"
 	"github.com/coder/websocket"
 	"go.etcd.io/bbolt"
@@ -50,29 +52,29 @@ func parsePoolCredentialRequest(r *http.Request, secret string) (identity string
 	if claudeToken == "" {
 		claudeToken = strings.TrimSpace(r.Header.Get("X-Api-Key"))
 	}
-	if identity, issuedAt, ok = parseClaudePoolCredential(secret, claudeToken); ok {
+	if identity, issuedAt, ok = pooltoken.ParseClaudeToken(secret, claudeToken); ok {
 		return identity, issuedAt, "claude", true
 	}
 	geminiKey := r.Header.Get("x-goog-api-key")
 	if geminiKey == "" {
 		geminiKey = r.URL.Query().Get("key")
 	}
-	if identity, issuedAt, ok = parsePoolGeminiAPIKey(secret, geminiKey); ok {
+	if identity, issuedAt, ok = pooltoken.ParseGeminiAPIKey(secret, geminiKey); ok {
 		return identity, issuedAt, "gemini_api_key", true
 	}
-	if identity, issuedAt, ok = parsePoolUserToken(secret, authHeader); ok {
+	if identity, issuedAt, ok = pooltoken.ParseBearer(secret, authHeader); ok {
 		return identity, issuedAt, "jwt", true
 	}
 	if strings.HasPrefix(authHeader, "Bearer ") {
-		if identity, issuedAt, ok = parseGeminiOAuthPoolToken(secret, strings.TrimPrefix(authHeader, "Bearer ")); ok {
+		if identity, issuedAt, ok = pooltoken.ParseGeminiOAuthToken(secret, strings.TrimPrefix(authHeader, "Bearer ")); ok {
 			return identity, issuedAt, "gemini_oauth", true
 		}
 	}
 	if poolToken := strings.TrimSpace(r.Header.Get("X-Pool-Token")); poolToken != "" {
-		if identity, issuedAt, ok = parsePoolUserToken(secret, "Bearer "+poolToken); ok {
+		if identity, issuedAt, ok = pooltoken.ParseBearer(secret, "Bearer "+poolToken); ok {
 			return identity, issuedAt, "jwt", true
 		}
-		if identity, issuedAt, ok = parseClaudePoolCredential(secret, poolToken); ok {
+		if identity, issuedAt, ok = pooltoken.ParseClaudeToken(secret, poolToken); ok {
 			return identity, issuedAt, "claude", true
 		}
 	}
@@ -130,7 +132,7 @@ func (h *proxyHandler) handleAuthConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	operatorExists := h.passport != nil && h.passport.hasOperator()
-	respondJSON(w, map[string]any{
+	httpwire.RespondJSON(w, map[string]any{
 		"operator_exists": operatorExists,
 	})
 }
@@ -147,7 +149,7 @@ func (h *proxyHandler) handlePassportLogin(w http.ResponseWriter, r *http.Reques
 	}
 	h.passwordLoginSucceeded(r)
 	setSessionCookies(w, token, csrf)
-	respondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
+	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
 }
 
 func (h *proxyHandler) passwordLoginPrincipal(w http.ResponseWriter, r *http.Request) *Principal {
@@ -157,19 +159,19 @@ func (h *proxyHandler) passwordLoginPrincipal(w http.ResponseWriter, r *http.Req
 		return nil
 	}
 	if h.passport == nil {
-		respondJSONError(w, 503, "accounts unavailable")
+		httpwire.RespondJSONError(w, 503, "accounts unavailable")
 		return nil
 	}
 	ip := clientip.Get(r)
 	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
 		h.metrics.incPassport("sign_in_outcomes", "banned")
-		respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return nil
 	}
 	if !h.allowPasswordAttempt(ip) {
 		h.metrics.incPassport("sign_in_outcomes", "throttled")
 		w.Header().Set("Retry-After", strconv.Itoa(int(passkeyIssueWindowDuration/time.Second)))
-		respondJSONError(w, http.StatusTooManyRequests, "too many sign-in attempts, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many sign-in attempts, try again later")
 		return nil
 	}
 	var q struct {
@@ -177,14 +179,14 @@ func (h *proxyHandler) passwordLoginPrincipal(w http.ResponseWriter, r *http.Req
 		Password string `json:"password"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&q) != nil {
-		respondJSONError(w, 400, "invalid json")
+		httpwire.RespondJSONError(w, 400, "invalid json")
 		return nil
 	}
 	account := h.passport.loginThrottleKey(q.Email)
 	if h.accountLocks != nil && h.accountLocks.IsBanned(account) {
 		h.metrics.incPassport("sign_in_outcomes", "account_locked")
 		w.Header().Set("Retry-After", strconv.Itoa(int(accountLockDuration/time.Second)))
-		respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts for this account; try again later or sign in with a passkey")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts for this account; try again later or sign in with a passkey")
 		return nil
 	}
 	pr, err := h.passport.verifyLogin(q.Email, q.Password)
@@ -193,7 +195,7 @@ func (h *proxyHandler) passwordLoginPrincipal(w http.ResponseWriter, r *http.Req
 		// read as a wrong password nor count toward the caller's ban.
 		h.metrics.incPassport("sign_in_outcomes", "busy")
 		w.Header().Set("Retry-After", "1")
-		respondJSONError(w, http.StatusServiceUnavailable, "sign-in is busy, try again shortly")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "sign-in is busy, try again shortly")
 		return nil
 	}
 	if err != nil {
@@ -214,7 +216,7 @@ func (h *proxyHandler) passwordLoginFailed(w http.ResponseWriter, r *http.Reques
 		h.bruteForce.RecordFailure(clientip.Get(r))
 	}
 	h.metrics.incPassport("sign_in_outcomes", "failed")
-	respondJSONError(w, 401, "email or password is incorrect")
+	httpwire.RespondJSONError(w, 401, "email or password is incorrect")
 }
 
 func (h *proxyHandler) passwordLoginSucceeded(r *http.Request) {
@@ -234,7 +236,7 @@ func (h *proxyHandler) handlePassportLogout(w http.ResponseWriter, r *http.Reque
 	noStore(w)
 	_, session := h.passport.authenticate(r)
 	if session == nil {
-		respondJSONError(w, http.StatusUnauthorized, "unauthorized")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -242,7 +244,7 @@ func (h *proxyHandler) handlePassportLogout(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
 	if cookie, err := r.Cookie("pool_session"); err == nil {
@@ -253,18 +255,18 @@ func (h *proxyHandler) handlePassportLogout(w http.ResponseWriter, r *http.Reque
 	}
 	http.SetCookie(w, &http.Cookie{Name: "pool_session", Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	http.SetCookie(w, &http.Cookie{Name: "pool_csrf", Path: "/", Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
-	respondJSON(w, map[string]any{"success": true})
+	httpwire.RespondJSON(w, map[string]any{"success": true})
 }
 
 func (h *proxyHandler) handlePassportMe(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	pr, session, _ := h.authenticateMemberRequest(r)
 	if pr == nil {
-		respondJSONError(w, 401, "unauthorized")
+		httpwire.RespondJSONError(w, 401, "unauthorized")
 		return
 	}
 	h.passport.renewSession(w, r, session)
-	respondJSON(w, publicPrincipal(pr))
+	httpwire.RespondJSON(w, publicPrincipal(pr))
 }
 func (h *proxyHandler) passportCSRF(r *http.Request, s *passportSession) bool {
 	c, e := r.Cookie("pool_csrf")
@@ -304,7 +306,7 @@ func (h *proxyHandler) handlePassportClients(w http.ResponseWriter, r *http.Requ
 	noStore(w)
 	pr, s := h.passport.authenticate(r)
 	if pr == nil {
-		respondJSONError(w, 401, "unauthorized")
+		httpwire.RespondJSONError(w, 401, "unauthorized")
 		return
 	}
 	switch r.Method {
@@ -322,10 +324,10 @@ func (h *proxyHandler) handlePassportClients(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		h.passport.mu.RUnlock()
-		respondJSON(w, out)
+		httpwire.RespondJSON(w, out)
 	case http.MethodPost:
 		if !h.passportCSRF(r, s) {
-			respondJSONError(w, 403, "csrf validation failed")
+			httpwire.RespondJSONError(w, 403, "csrf validation failed")
 			return
 		}
 		var q struct {
@@ -333,17 +335,17 @@ func (h *proxyHandler) handlePassportClients(w http.ResponseWriter, r *http.Requ
 			ExpiresAt *time.Time `json:"expires_at"`
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&q) != nil {
-			respondJSONError(w, 400, "invalid json")
+			httpwire.RespondJSONError(w, 400, "invalid json")
 			return
 		}
 		c, err := h.passport.createClient(pr.ID, q.Label, q.ExpiresAt)
 		if err != nil {
-			respondJSONError(w, http.StatusBadRequest, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		// Mirror the GET list view: the Setup page appends this response
 		// directly to its client list and needs the live status/created_at.
-		respondJSON(w, clientCredentialView{ID: c.ID, Label: c.Label, Status: c.Status, ExpiresAt: c.ExpiresAt, CreatedAt: c.CreatedAt})
+		httpwire.RespondJSON(w, clientCredentialView{ID: c.ID, Label: c.Label, Status: c.Status, ExpiresAt: c.ExpiresAt, CreatedAt: c.CreatedAt})
 	default:
 		http.Error(w, "method not allowed", 405)
 	}
@@ -352,11 +354,11 @@ func (h *proxyHandler) handlePassportUsage(w http.ResponseWriter, r *http.Reques
 	noStore(w)
 	pr, _ := h.passport.authenticate(r)
 	if pr == nil {
-		respondJSONError(w, 401, "unauthorized")
+		httpwire.RespondJSONError(w, 401, "unauthorized")
 		return
 	}
 	if h.duckAnalytics == nil {
-		respondJSONError(w, 503, "analytics unavailable")
+		httpwire.RespondJSONError(w, 503, "analytics unavailable")
 		return
 	}
 	hours := 168
@@ -367,10 +369,10 @@ func (h *proxyHandler) handlePassportUsage(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 	rows, err := h.duckAnalytics.UserHourly(ctx, pr.ID, time.Now().Add(-time.Duration(hours)*time.Hour))
 	if err != nil {
-		respondJSONError(w, 500, "analytics query failed")
+		httpwire.RespondJSONError(w, 500, "analytics query failed")
 		return
 	}
-	respondJSON(w, map[string]any{"hourly": rows, "excludes_passthrough": true})
+	httpwire.RespondJSON(w, map[string]any{"hourly": rows, "excludes_passthrough": true})
 }
 func (h *proxyHandler) handleOperatorBootstrap(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
@@ -382,7 +384,7 @@ func (h *proxyHandler) handleOperatorBootstrap(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if h.passport == nil {
-		respondJSONError(w, 503, "accounts unavailable")
+		httpwire.RespondJSONError(w, 503, "accounts unavailable")
 		return
 	}
 	var q struct {
@@ -392,7 +394,7 @@ func (h *proxyHandler) handleOperatorBootstrap(w http.ResponseWriter, r *http.Re
 		DisplayName string `json:"display_name"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&q) != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid operator bootstrap request")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid operator bootstrap request")
 		return
 	}
 	principal, err := h.passport.bootstrapOperator(q.Username, q.Email, q.DisplayName, q.Password)
@@ -401,16 +403,16 @@ func (h *proxyHandler) handleOperatorBootstrap(w http.ResponseWriter, r *http.Re
 		if err.Error() == "operator already exists" {
 			status = http.StatusNotFound
 		}
-		respondJSONError(w, status, err.Error())
+		httpwire.RespondJSONError(w, status, err.Error())
 		return
 	}
 	// Sign the new operator in, same as login: without a session the setup
 	// screen would render the principal and then 401 on every later request.
 	token, csrf, err := h.passport.createSession(principal.ID)
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "session unavailable")
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "session unavailable")
 		return
 	}
 	setSessionCookies(w, token, csrf)
-	respondJSON(w, map[string]any{"principal": publicPrincipal(principal), "csrf": csrf})
+	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(principal), "csrf": csrf})
 }

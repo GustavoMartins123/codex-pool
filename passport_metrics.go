@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func activePassportSessions(passport *PassportStore) int {
@@ -38,7 +40,7 @@ func fileBytes(path string) int64 {
 
 func (h *proxyHandler) serveOperationalMetrics(w http.ResponseWriter, r *http.Request) {
 	if h.requestQueue == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "request queue is not initialized")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "request queue is not initialized")
 		return
 	}
 	h.metrics.serve(w, r)

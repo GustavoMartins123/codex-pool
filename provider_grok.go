@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/tokenrefresh"
 )
@@ -569,7 +570,7 @@ var grokCLIModelCatalog = []grokClientModel{
 }
 
 func serveGrokModels(w http.ResponseWriter) {
-	respondJSON(w, map[string]any{"object": "list", "data": grokModelsForClient()})
+	httpwire.RespondJSON(w, map[string]any{"object": "list", "data": grokModelsForClient()})
 }
 
 func grokModelsForClient() []grokClientModel {

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const bucketModelVerifications = "model_verifications"
@@ -117,7 +119,7 @@ func (h *proxyHandler) handleVerificationTarget(w http.ResponseWriter, r *http.R
 	noStore(w)
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	if !h.requirePoolCredential(w, r) {
@@ -125,10 +127,10 @@ func (h *proxyHandler) handleVerificationTarget(w http.ResponseWriter, r *http.R
 	}
 	runtime, err := h.verificationRuntime.get()
 	if err != nil {
-		respondJSONError(w, 503, "verification runtime unavailable")
+		httpwire.RespondJSONError(w, 503, "verification runtime unavailable")
 		return
 	}
-	respondJSON(w, map[string]string{"suite": modelVerificationSuite, "runtime": runtime})
+	httpwire.RespondJSON(w, map[string]string{"suite": modelVerificationSuite, "runtime": runtime})
 }
 
 // Only a live operator session can attest results produced by the local runner.
@@ -136,7 +138,7 @@ func (h *proxyHandler) handleVerificationTarget(w http.ResponseWriter, r *http.R
 func (h *proxyHandler) handleModelVerification(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "verification authority unavailable")
+		httpwire.RespondJSONError(w, 503, "verification authority unavailable")
 		return
 	}
 	principal, session, ok := h.requireOperator(w, r)
@@ -145,37 +147,37 @@ func (h *proxyHandler) handleModelVerification(w http.ResponseWriter, r *http.Re
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "csrf validation failed")
+		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
 	var verification modelVerification
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&verification) != nil || decoder.Decode(new(any)) != io.EOF || verification.validate() != nil || verification.Expired {
-		respondJSONError(w, 400, "invalid model verification")
+		httpwire.RespondJSONError(w, 400, "invalid model verification")
 		return
 	}
 	now := time.Now().UTC()
 	runtime, err := h.verificationRuntime.get()
 	if err != nil {
-		respondJSONError(w, 503, "verification runtime unavailable")
+		httpwire.RespondJSONError(w, 503, "verification runtime unavailable")
 		return
 	}
 	if verification.Runtime != runtime || verification.FinishedAt.After(now) || now.Sub(verification.FinishedAt) > modelVerificationTTL {
-		respondJSONError(w, 409, "verification does not match the current runtime or is expired")
+		httpwire.RespondJSONError(w, 409, "verification does not match the current runtime or is expired")
 		return
 	}
 	if h.pool == nil || h.cfg == nil || h.pool.accountAuthority != h.passport {
-		respondJSONError(w, 503, "verification authority unavailable")
+		httpwire.RespondJSONError(w, 503, "verification authority unavailable")
 		return
 	}
 	snapshot, err := h.memberQuotaSnapshot(principal.ID, now)
 	if err != nil {
-		respondJSONError(w, 503, "verification authority unavailable")
+		httpwire.RespondJSONError(w, 503, "verification authority unavailable")
 		return
 	}
 	found := false
@@ -186,7 +188,7 @@ func (h *proxyHandler) handleModelVerification(w http.ResponseWriter, r *http.Re
 		}
 	}
 	if !found {
-		respondJSONError(w, 400, "model is not available in the operator catalog")
+		httpwire.RespondJSONError(w, 400, "model is not available in the operator catalog")
 		return
 	}
 	err = h.passport.db.Update(func(tx *bbolt.Tx) error {
@@ -209,11 +211,11 @@ func (h *proxyHandler) handleModelVerification(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		var policy *policyError
 		if errors.As(err, &policy) && policy.Status == 409 {
-			respondJSONError(w, 409, "a newer verification is already registered")
+			httpwire.RespondJSONError(w, 409, "a newer verification is already registered")
 		} else {
-			respondJSONError(w, 503, "unable to store model verification")
+			httpwire.RespondJSONError(w, 503, "unable to store model verification")
 		}
 		return
 	}
-	respondJSON(w, verification)
+	httpwire.RespondJSON(w, verification)
 }

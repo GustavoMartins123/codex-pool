@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/secrethash"
 	"go.etcd.io/bbolt"
 )
@@ -318,7 +319,7 @@ func (p *PassportStore) listPasses(actor *Principal) ([]PassView, error) {
 func (h *proxyHandler) requireMember(w http.ResponseWriter, r *http.Request) (*Principal, *passportSession, bool) {
 	pr, s := h.passport.authenticate(r)
 	if pr == nil || (pr.Kind != PrincipalMember && pr.Kind != PrincipalOperator) {
-		respondJSONError(w, 403, "member access required")
+		httpwire.RespondJSONError(w, 403, "member access required")
 		return nil, nil, false
 	}
 	return pr, s, true
@@ -333,13 +334,13 @@ func (h *proxyHandler) handlePasses(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		passes, err := h.passport.listPasses(actor)
 		if err != nil {
-			respondJSONError(w, 500, "passes unavailable")
+			httpwire.RespondJSONError(w, 500, "passes unavailable")
 			return
 		}
-		respondJSON(w, passes)
+		httpwire.RespondJSON(w, passes)
 	case http.MethodPost:
 		if !h.passportCSRF(r, s) {
-			respondJSONError(w, 403, "csrf validation failed")
+			httpwire.RespondJSONError(w, 403, "csrf validation failed")
 			return
 		}
 		var q struct {
@@ -348,15 +349,15 @@ func (h *proxyHandler) handlePasses(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt   *time.Time `json:"expires_at"`
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&q) != nil {
-			respondJSONError(w, 400, "invalid json")
+			httpwire.RespondJSONError(w, 400, "invalid json")
 			return
 		}
 		pr, _, _, token, err := h.passport.createGuest(actor.ID, q.Note, q.DisplayName, q.ExpiresAt)
 		if err != nil {
-			respondJSONError(w, 400, err.Error())
+			httpwire.RespondJSONError(w, 400, err.Error())
 			return
 		}
-		respondJSON(w, map[string]any{"principal": publicPrincipal(pr), "link": "/join#" + token})
+		httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(pr), "link": "/join#" + token})
 	default:
 		http.Error(w, "method not allowed", 405)
 	}
@@ -369,7 +370,7 @@ func (h *proxyHandler) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientip.Get(r)
 	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-		respondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
 	var q struct {
@@ -377,7 +378,7 @@ func (h *proxyHandler) handleJoin(w http.ResponseWriter, r *http.Request) {
 		Switch bool   `json:"switch"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&q) != nil {
-		respondJSONError(w, 400, "invalid json")
+		httpwire.RespondJSONError(w, 400, "invalid json")
 		return
 	}
 	if current, _ := h.passport.authenticate(r); current != nil && !q.Switch {
@@ -386,7 +387,7 @@ func (h *proxyHandler) handleJoin(w http.ResponseWriter, r *http.Request) {
 			pr := h.passport.principal(link.PrincipalID)
 			if pr != nil && pr.Status == PrincipalActive && (pr.ExpiresAt == nil || time.Now().Before(*pr.ExpiresAt)) {
 				if link.PrincipalID != current.ID {
-					respondJSON(w, map[string]any{"switch_required": true, "current": publicPrincipal(current)})
+					httpwire.RespondJSON(w, map[string]any{"switch_required": true, "current": publicPrincipal(current)})
 					return
 				}
 			}
@@ -398,7 +399,7 @@ func (h *proxyHandler) handleJoin(w http.ResponseWriter, r *http.Request) {
 			h.bruteForce.RecordFailure(ip)
 		}
 		h.metrics.incPassport("join_redemptions", "failed")
-		respondJSONError(w, 404, "this pass is unavailable")
+		httpwire.RespondJSONError(w, 404, "this pass is unavailable")
 		return
 	}
 	if h.bruteForce != nil {
@@ -406,5 +407,5 @@ func (h *proxyHandler) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	h.metrics.incPassport("join_redemptions", "succeeded")
 	setSessionCookies(w, session, csrf)
-	respondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
+	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
 }

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sort"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type accountSharingView struct {
@@ -22,18 +24,18 @@ type accountSharingView struct {
 func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Request, provider AccountType, id, action string) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	actor, session := h.passport.authenticate(r)
 	if actor == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	p := h.passport
 	if r.Method != http.MethodGet {
 		if !h.passportCSRF(r, session) {
-			respondJSONError(w, 403, "invalid CSRF token")
+			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}
 		var err error
@@ -44,7 +46,7 @@ func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Reque
 				Allowed  *bool  `json:"allowed"`
 			}
 			if decodeGovernanceJSON(w, r, &q) != nil || q.Allowed == nil {
-				respondJSONError(w, 400, "invalid delegation request")
+				httpwire.RespondJSONError(w, 400, "invalid delegation request")
 				return
 			}
 			err = p.setAccountDelegation(actor.ID, provider, id, q.Revision, *q.Allowed)
@@ -60,7 +62,7 @@ func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Reque
 				Reason        string       `json:"reason"`
 			}
 			if decodeGovernanceJSON(w, r, &q) != nil {
-				respondJSONError(w, 400, "invalid grant request")
+				httpwire.RespondJSONError(w, 400, "invalid grant request")
 				return
 			}
 			draft := accountGrant{ID: q.ID, Provider: provider, AccountID: id, RecipientID: q.RecipientID, Models: q.Models, Budget: q.Budget, ExpiresAt: q.ExpiresAt, Reason: q.Reason}
@@ -89,11 +91,11 @@ func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Reque
 		grants, err = accountGrantsByResource(tx, provider, id, "")
 		return err
 	}); err != nil {
-		respondJSONError(w, 503, "sharing unavailable")
+		httpwire.RespondJSONError(w, 503, "sharing unavailable")
 		return
 	}
 	if !p.canDelegate(actor.ID, resource) && actor.ID != resource.OwnerID {
-		respondJSONError(w, 403, "account delegation denied")
+		httpwire.RespondJSONError(w, 403, "account delegation denied")
 		return
 	}
 	visible := []accountGrant{}
@@ -102,18 +104,18 @@ func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Reque
 			visible = append(visible, g)
 		}
 	}
-	respondJSON(w, accountSharingView{Provider: provider, ID: id, OwnerID: resource.OwnerID, Revision: resource.Revision, OperatorMayDelegate: resource.OperatorMayDelegate, Owner: actor.ID == resource.OwnerID, Grants: visible})
+	httpwire.RespondJSON(w, accountSharingView{Provider: provider, ID: id, OwnerID: resource.OwnerID, Revision: resource.Revision, OperatorMayDelegate: resource.OperatorMayDelegate, Owner: actor.ID == resource.OwnerID, Grants: visible})
 }
 
 func (h *proxyHandler) handleGrantRevoke(w http.ResponseWriter, r *http.Request, id string) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	actor, session := h.passport.authenticate(r)
 	if actor == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if r.Method != http.MethodDelete {
@@ -121,21 +123,21 @@ func (h *proxyHandler) handleGrantRevoke(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "invalid CSRF token")
+		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}
 	var q struct {
 		Revision uint64 `json:"revision"`
 	}
 	if decodeGovernanceJSON(w, r, &q) != nil {
-		respondJSONError(w, 400, "invalid revoke request")
+		httpwire.RespondJSONError(w, 400, "invalid revoke request")
 		return
 	}
 	if err := h.passport.revokeAccountGrant(actor.ID, id, q.Revision); err != nil {
 		respondPolicyError(w, err)
 		return
 	}
-	respondJSON(w, map[string]any{"id": id, "revoked": true})
+	httpwire.RespondJSON(w, map[string]any{"id": id, "revoked": true})
 }
 
 func (h *proxyHandler) handleShareableAccounts(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +169,7 @@ func (h *proxyHandler) handleShareableAccounts(w http.ResponseWriter, r *http.Re
 			return nil
 		})
 	}); err != nil {
-		respondJSONError(w, 503, "account resources unavailable")
+		httpwire.RespondJSONError(w, 503, "account resources unavailable")
 		return
 	}
 	views := []map[string]any{}
@@ -177,5 +179,5 @@ func (h *proxyHandler) handleShareableAccounts(w http.ResponseWriter, r *http.Re
 		}
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i]["id"].(string) < views[j]["id"].(string) })
-	respondJSON(w, views)
+	httpwire.RespondJSON(w, views)
 }

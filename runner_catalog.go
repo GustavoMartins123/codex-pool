@@ -12,6 +12,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/jsonvalue"
 	"codex-pool-proxy/internal/runnerproto"
 )
@@ -20,7 +21,7 @@ func (h *proxyHandler) handleRunnerCatalog(w http.ResponseWriter, r *http.Reques
 	noStore(w)
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -34,12 +35,12 @@ func (h *proxyHandler) handleRunnerCatalog(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if h.pool == nil || h.cfg == nil || h.pool.accountAuthority != h.passport {
-		respondJSONError(w, 503, "account authority unavailable")
+		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
 	visible, err := h.memberQuotaSnapshot(runner.PrincipalID, time.Now().UTC())
 	if err != nil {
-		respondJSONError(w, 503, "catalog authorization unavailable")
+		httpwire.RespondJSONError(w, 503, "catalog authorization unavailable")
 		return
 	}
 	catalog := runnerCatalog(poolModelsForClients(visible))
@@ -49,7 +50,7 @@ func (h *proxyHandler) handleRunnerCatalog(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	respondJSON(w, catalog)
+	httpwire.RespondJSON(w, catalog)
 }
 
 func runnerSupportsSession(r *connectedRunner, s *sessionRecord) bool {

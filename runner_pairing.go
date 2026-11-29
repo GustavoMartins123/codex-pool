@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/clientip"
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/runnerproto"
 	"github.com/google/uuid"
 	"go.etcd.io/bbolt"
@@ -409,7 +410,7 @@ func (h *proxyHandler) handleRunnerPairing(w http.ResponseWriter, r *http.Reques
 	noStore(w)
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -434,7 +435,7 @@ func (h *proxyHandler) handleRunnerPairing(w http.ResponseWriter, r *http.Reques
 		}
 		ip, err := clientip.Require(r)
 		if err != nil {
-			respondJSONError(w, 400, "invalid client address")
+			httpwire.RespondJSONError(w, 400, "invalid client address")
 			return
 		}
 		result, err := b.beginPairing(q, rotating, ip)
@@ -442,7 +443,7 @@ func (h *proxyHandler) handleRunnerPairing(w http.ResponseWriter, r *http.Reques
 			sessionHTTPError(w, err)
 			return
 		}
-		respondJSON(w, result)
+		httpwire.RespondJSON(w, result)
 		return
 	}
 	id := strings.TrimPrefix(path, "/")
@@ -464,7 +465,7 @@ func (h *proxyHandler) handleRunnerPairing(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		respondJSONError(w, 401, "device authentication required")
+		httpwire.RespondJSONError(w, 401, "device authentication required")
 		return
 	}
 	result, err := b.completePairing(id, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
@@ -472,19 +473,19 @@ func (h *proxyHandler) handleRunnerPairing(w http.ResponseWriter, r *http.Reques
 		sessionHTTPError(w, err)
 		return
 	}
-	respondJSON(w, result)
+	httpwire.RespondJSON(w, result)
 }
 
 func (h *proxyHandler) handleMyRunnerPairings(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	principal, _, _ := h.authenticateMemberRequest(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -497,7 +498,7 @@ func (h *proxyHandler) handleMyRunnerPairings(w http.ResponseWriter, r *http.Req
 		sessionHTTPError(w, err)
 		return
 	}
-	respondJSON(w, struct {
+	httpwire.RespondJSON(w, struct {
 		Pairings []runnerproto.PairingReview `json:"pairings"`
 	}{Pairings: items})
 }
@@ -506,11 +507,11 @@ func (h *proxyHandler) handleAppRunnerPairing(w http.ResponseWriter, r *http.Req
 	noStore(w)
 	principal, session, _ := h.authenticateMemberRequest(r)
 	if principal == nil {
-		respondJSONError(w, 401, "authentication required")
+		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
 	if r.Method != http.MethodGet && session != nil && !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "csrf validation failed")
+		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}
 	b, err := h.sessionBroker()
@@ -526,7 +527,7 @@ func (h *proxyHandler) handleAppRunnerPairing(w http.ResponseWriter, r *http.Req
 			sessionHTTPError(w, err)
 			return
 		}
-		respondJSON(w, result)
+		httpwire.RespondJSON(w, result)
 	case http.MethodPost:
 		var q runnerproto.PairingDecision
 		if err := decodeSessionJSON(w, r, &q); err != nil {
@@ -540,6 +541,6 @@ func (h *proxyHandler) handleAppRunnerPairing(w http.ResponseWriter, r *http.Req
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		respondJSONError(w, 405, "method not allowed")
+		httpwire.RespondJSONError(w, 405, "method not allowed")
 	}
 }

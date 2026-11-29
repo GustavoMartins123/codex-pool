@@ -101,7 +101,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 			modified, err := finalizeCodexModelCatalog(injectClaudeModels(h.pool.antigravity, respBody), codexCatalogDescriptors(h.pool))
 			if err != nil {
 				log.Printf("[%s] %v", opts.requestID, err)
-				respondJSONError(w, http.StatusBadGateway, "invalid Codex model catalog")
+				httpwire.RespondJSONError(w, http.StatusBadGateway, "invalid Codex model catalog")
 				return false
 			}
 			w.WriteHeader(resp.StatusCode)
@@ -349,7 +349,7 @@ func (h *proxyHandler) writeProxyHTTPReadError(w http.ResponseWriter, acc *Accou
 	h.recent.add(err.Error())
 	h.metrics.inc("error", acc.ID)
 	w.Header().Del("Content-Encoding")
-	respondJSONError(w, http.StatusBadGateway, "could not read upstream response")
+	httpwire.RespondJSONError(w, http.StatusBadGateway, "could not read upstream response")
 }
 
 func (opts *proxyHTTPResponse) translatedSSEUsage(h *proxyHandler) func([]byte) {
@@ -450,7 +450,7 @@ func (h *proxyHandler) writeTranslatedProxyHTTPJSON(w http.ResponseWriter, resp 
 		}
 		h.metrics.inc("error", acc.ID)
 		w.Header().Del("Content-Encoding")
-		respondJSONError(w, http.StatusBadGateway, "invalid upstream response for translation")
+		httpwire.RespondJSONError(w, http.StatusBadGateway, "invalid upstream response for translation")
 		return false
 	}
 	w.WriteHeader(resp.StatusCode)

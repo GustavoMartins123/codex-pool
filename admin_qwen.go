@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func (h *proxyHandler) serveQwenAdmin(w http.ResponseWriter, r *http.Request) {
@@ -34,16 +36,16 @@ func (h *proxyHandler) handleQwenAdd(w http.ResponseWriter, r *http.Request) {
 		TokenPlan *QwenTokenPlanConfig `json:"token_plan,omitempty"`
 	}
 	if err := decodeGovernanceJSON(w, r, &input); err != nil {
-		respondJSONError(w, http.StatusBadRequest, "invalid Qwen account request")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid Qwen account request")
 		return
 	}
 	key := strings.TrimSpace(input.APIKey)
 	if key == "" {
-		respondJSONError(w, http.StatusBadRequest, "api_key is required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "api_key is required")
 		return
 	}
 	if err := validateQwenTokenPlan(input.TokenPlan, time.Now()); err != nil {
-		respondJSONError(w, http.StatusBadRequest, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if input.TokenPlan != nil && input.TokenPlan.Mode == qwenPersonalManual {
@@ -51,7 +53,7 @@ func (h *proxyHandler) handleQwenAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := h.registry.ForType(AccountTypeQwen)
 	if provider == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "Qwen provider is unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "Qwen provider is unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -61,15 +63,15 @@ func (h *proxyHandler) handleQwenAdd(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var upstream *providerModelHTTPError
 		if errors.As(err, &upstream) && (upstream.StatusCode == http.StatusUnauthorized || upstream.StatusCode == http.StatusForbidden) {
-			respondJSONError(w, http.StatusBadRequest, "invalid Qwen API key or Token Plan access denied")
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid Qwen API key or Token Plan access denied")
 		} else {
-			respondJSONError(w, http.StatusBadGateway, "Qwen model discovery failed; the account was not added")
+			httpwire.RespondJSONError(w, http.StatusBadGateway, "Qwen model discovery failed; the account was not added")
 		}
 		return
 	}
 	credits, err := h.queryQwenCredits(ctx, input.TokenPlan, time.Now())
 	if err != nil {
-		respondJSONError(w, http.StatusBadGateway, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	id, err := h.saveContribution(r, AccountTypeQwen, key, map[string]any{
@@ -80,22 +82,22 @@ func (h *proxyHandler) handleQwenAdd(w http.ResponseWriter, r *http.Request) {
 		respondPolicyError(w, err)
 		return
 	}
-	respondJSON(w, map[string]any{"success": true, "account_id": id})
+	httpwire.RespondJSON(w, map[string]any{"success": true, "account_id": id})
 }
 
 func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Request, id string) {
 	noStore(w)
 	if h.passport == nil || h.pool == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "account authority unavailable")
 		return
 	}
 	actor, session := h.passport.authenticate(r)
 	if actor == nil {
-		respondJSONError(w, http.StatusUnauthorized, "authentication required")
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	if err := h.passport.authorizeAccount(actor.ID, &Account{Type: AccountTypeQwen, ID: id}, "manage"); err != nil {
-		respondJSONError(w, http.StatusForbidden, "account management denied")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "account management denied")
 		return
 	}
 	var account *Account
@@ -106,7 +108,7 @@ func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if account == nil {
-		respondJSONError(w, http.StatusNotFound, "Qwen account not found")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "Qwen account not found")
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodPost {
@@ -115,7 +117,7 @@ func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Reques
 	}
 	if r.Method != http.MethodGet {
 		if !h.passportCSRF(r, session) {
-			respondJSONError(w, http.StatusForbidden, "invalid CSRF token")
+			httpwire.RespondJSONError(w, http.StatusForbidden, "invalid CSRF token")
 			return
 		}
 		account.mu.Lock()
@@ -126,12 +128,12 @@ func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Reques
 				TokenPlan *QwenTokenPlanConfig `json:"token_plan"`
 			}
 			if decodeGovernanceJSON(w, r, &input) != nil {
-				respondJSONError(w, http.StatusBadRequest, "invalid Token Plan configuration")
+				httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid Token Plan configuration")
 				return
 			}
 			plan = input.TokenPlan
 			if err := validateQwenTokenPlan(plan, time.Now()); err != nil {
-				respondJSONError(w, http.StatusBadRequest, err.Error())
+				httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 				return
 			}
 			if plan != nil && plan.Mode == qwenPersonalManual {
@@ -150,21 +152,21 @@ func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Reques
 				persistErr := saveAccount(h.pool.antigravity, account)
 				account.mu.Unlock()
 				if persistErr != nil {
-					respondJSONError(w, http.StatusInternalServerError, "credit refresh failed and unavailable state could not be saved")
+					httpwire.RespondJSONError(w, http.StatusInternalServerError, "credit refresh failed and unavailable state could not be saved")
 					return
 				}
 			}
-			respondJSONError(w, http.StatusBadGateway, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 		if err := h.passport.authorizeAccount(actor.ID, account, "manage"); err != nil {
-			respondJSONError(w, http.StatusForbidden, "account management denied")
+			httpwire.RespondJSONError(w, http.StatusForbidden, "account management denied")
 			return
 		}
 		account.mu.Lock()
 		if r.Method == http.MethodPost && account.qwen.TokenPlan != plan {
 			account.mu.Unlock()
-			respondJSONError(w, http.StatusConflict, "Token Plan configuration changed during credit refresh")
+			httpwire.RespondJSONError(w, http.StatusConflict, "Token Plan configuration changed during credit refresh")
 			return
 		}
 		previousPlan, previousCredits, previousError, previousUsage, previousType := account.qwen.TokenPlan, account.qwen.Credits, account.qwen.CreditsError, account.Usage, account.PlanType
@@ -180,14 +182,14 @@ func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Reques
 		if err := saveAccount(h.pool.antigravity, account); err != nil {
 			account.qwen.TokenPlan, account.qwen.Credits, account.qwen.CreditsError, account.Usage, account.PlanType = previousPlan, previousCredits, previousError, previousUsage, previousType
 			account.mu.Unlock()
-			respondJSONError(w, http.StatusInternalServerError, "could not save Token Plan configuration")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "could not save Token Plan configuration")
 			return
 		}
 		account.mu.Unlock()
 		if err := h.passport.db.Update(func(tx *bbolt.Tx) error {
 			return h.passport.audit(tx, actor.ID, "account.token_plan_updated", id, "qwen")
 		}); err != nil {
-			respondJSONError(w, http.StatusInternalServerError, "Token Plan configuration saved; audit recording failed")
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, "Token Plan configuration saved; audit recording failed")
 			return
 		}
 	}
@@ -207,5 +209,5 @@ func (h *proxyHandler) handleQwenTokenPlan(w http.ResponseWriter, r *http.Reques
 			creditsError = "Token Plan credit data is unavailable or expired; refresh the balance"
 		}
 	}
-	respondJSON(w, map[string]any{"token_plan": safePlan, "credits": credits, "error": creditsError})
+	httpwire.RespondJSON(w, map[string]any{"token_plan": safePlan, "credits": credits, "error": creditsError})
 }

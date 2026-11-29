@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/jsonvalue"
 	"codex-pool-proxy/internal/sse"
 )
@@ -378,14 +379,14 @@ func writeQwenResponsesResponse(w http.ResponseWriter, response *http.Response, 
 	isSSE := strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream")
 	if prepared.Stream != isSSE {
 		err := fmt.Errorf("Qwen returned a response format that does not match stream=%t", prepared.Stream)
-		respondJSONError(w, http.StatusBadGateway, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 		return err
 	}
 	if !prepared.Stream {
 		data, err := io.ReadAll(io.LimitReader(response.Body, (32<<20)+1))
 		if err != nil || len(data) > 32<<20 {
 			err = fmt.Errorf("could not read a complete Qwen response within the size limit")
-			respondJSONError(w, http.StatusBadGateway, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 			return err
 		}
 		state := newQwenResponsesStream(nil, prepared, onPayload)
@@ -394,14 +395,14 @@ func writeQwenResponsesResponse(w http.ResponseWriter, response *http.Response, 
 			err = state.finish()
 		}
 		if err != nil {
-			respondJSONError(w, http.StatusBadGateway, err.Error())
+			httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 			return err
 		}
 		status := "completed"
 		if state.finishReason == "length" || state.finishReason == "content_filter" {
 			status = "incomplete"
 		}
-		respondJSON(w, state.response(status))
+		httpwire.RespondJSON(w, state.response(status))
 		return nil
 	}
 	applyStreamingResponseHeaders(w.Header())

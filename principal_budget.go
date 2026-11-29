@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 type policyBudgetHold struct {
@@ -259,7 +261,7 @@ func (h *proxyHandler) handlePrincipalBudget(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !h.passportCSRF(r, session) {
-		respondJSONError(w, 403, "invalid CSRF token")
+		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}
 	var q struct {
@@ -267,11 +269,11 @@ func (h *proxyHandler) handlePrincipalBudget(w http.ResponseWriter, r *http.Requ
 		Limits      PolicyLimits `json:"limits"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&q) != nil {
-		respondJSONError(w, 400, "invalid json")
+		httpwire.RespondJSONError(w, 400, "invalid json")
 		return
 	}
 	if err := validatePolicyLimits(q.Limits); err != nil {
-		respondJSONError(w, 400, err.Error())
+		httpwire.RespondJSONError(w, 400, err.Error())
 		return
 	}
 	p := h.passport
@@ -279,7 +281,7 @@ func (h *proxyHandler) handlePrincipalBudget(w http.ResponseWriter, r *http.Requ
 	defer p.mu.Unlock()
 	pr := p.principals[q.PrincipalID]
 	if pr == nil {
-		respondJSONError(w, 404, "principal not found")
+		httpwire.RespondJSONError(w, 404, "principal not found")
 		return
 	}
 	updated := *pr
@@ -291,9 +293,9 @@ func (h *proxyHandler) handlePrincipalBudget(w http.ResponseWriter, r *http.Requ
 		}
 		return p.audit(tx, operator.ID, "principal.budget_changed", updated.ID, "")
 	}); err != nil {
-		respondJSONError(w, 500, "could not update principal budget")
+		httpwire.RespondJSONError(w, 500, "could not update principal budget")
 		return
 	}
 	p.principals[updated.ID] = &updated
-	respondJSON(w, map[string]any{"principal_id": updated.ID, "limits": updated.Budget})
+	httpwire.RespondJSON(w, map[string]any{"principal_id": updated.ID, "limits": updated.Budget})
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/poolid"
 )
 
@@ -39,7 +40,7 @@ func passportClientAsPoolUser(h *proxyHandler, client *ClientCredential) *PoolUs
 func (h *proxyHandler) serveConfigDownload(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if h.passport == nil {
-		respondJSONError(w, http.StatusServiceUnavailable, "pool identities not configured")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "pool identities not configured")
 		return
 	}
 
@@ -73,16 +74,16 @@ func (h *proxyHandler) serveConfigDownload(w http.ResponseWriter, r *http.Reques
 
 	token = strings.TrimSuffix(token, "/")
 	if token == "" {
-		respondJSONError(w, http.StatusBadRequest, "token required")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "token required")
 		return
 	}
 	if !validSetupToken(token) {
-		respondJSONError(w, http.StatusBadRequest, "invalid token")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid token")
 		return
 	}
 	publicURL, err := h.getEffectivePublicURL(r)
 	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, err.Error())
+		httpwire.RespondJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -91,17 +92,17 @@ func (h *proxyHandler) serveConfigDownload(w http.ResponseWriter, r *http.Reques
 		user = passportClientAsPoolUser(h, client)
 	}
 	if user == nil {
-		respondJSONError(w, http.StatusNotFound, "invalid or revoked token")
+		httpwire.RespondJSONError(w, http.StatusNotFound, "invalid or revoked token")
 		return
 	}
 	if user.Disabled {
-		respondJSONError(w, http.StatusForbidden, "user disabled")
+		httpwire.RespondJSONError(w, http.StatusForbidden, "user disabled")
 		return
 	}
 
 	secret := h.passportConfig.jwtSecret
 	if secret == "" {
-		respondJSONError(w, http.StatusServiceUnavailable, "JWT secret not configured")
+		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "JWT secret not configured")
 		return
 	}
 
@@ -111,21 +112,21 @@ func (h *proxyHandler) serveConfigDownload(w http.ResponseWriter, r *http.Reques
 	case "codex":
 		auth, err := generateCodexAuth(secret, user)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		json.NewEncoder(w).Encode(auth)
 	case "gemini":
 		auth, err := generateGeminiAuth(secret, user)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		json.NewEncoder(w).Encode(auth)
 	case "antigravity":
 		apiKey := generateGeminiAPIKey(secret, user)
 		baseURL := strings.TrimRight(publicURL, "/")
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"api_key":       apiKey,
 			"base_url":      baseURL,
 			"settings_file": "~/.gemini/antigravity-cli/settings.json",
@@ -138,19 +139,19 @@ func (h *proxyHandler) serveConfigDownload(w http.ResponseWriter, r *http.Reques
 	case "claude":
 		auth, err := generateClaudeAuth(secret, user)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		json.NewEncoder(w).Encode(auth)
 	case "pi":
 		codexAuth, err := generateCodexAuth(secret, user)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		auth, err := generateClaudeAuth(secret, user)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		codexAccessToken := ""
@@ -159,17 +160,17 @@ func (h *proxyHandler) serveConfigDownload(w http.ResponseWriter, r *http.Reques
 		}
 		modelsJSON, err := generatePiModelsJSON(h.pool.antigravity, publicURL, codexAccessToken, auth.AccessToken)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		w.Write(modelsJSON)
 	case "grok":
 		auth, err := generateClaudeAuth(secret, user)
 		if err != nil {
-			respondJSONError(w, http.StatusInternalServerError, err.Error())
+			httpwire.RespondJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		respondJSON(w, map[string]any{
+		httpwire.RespondJSON(w, map[string]any{
 			"api_key":        auth.AccessToken,
 			"base_url":       strings.TrimRight(publicURL, "/") + "/v1",
 			"model":          "grok-4.5",
