@@ -520,7 +520,7 @@ func (h *proxyHandler) handlePassportClientItem(w http.ResponseWriter, r *http.R
 		httpwire.RespondJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
@@ -568,7 +568,7 @@ func (h *proxyHandler) handlePassItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
@@ -630,7 +630,7 @@ func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}

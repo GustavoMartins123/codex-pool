@@ -209,7 +209,7 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 				httpwire.RespondJSONError(w, http.StatusForbidden, "forbidden")
 				return false
 			}
-			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !h.passportCSRF(r, session) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !passportCSRF(r, session) {
 				httpwire.RespondJSONError(w, http.StatusForbidden, "invalid CSRF token")
 				return false
 			}
@@ -290,7 +290,7 @@ func (h *proxyHandler) checkProviderContributionAuth(w http.ResponseWriter, r *h
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return false
 			}
-			if !h.passportCSRF(r, session) {
+			if !passportCSRF(r, session) {
 				httpwire.RespondJSONError(w, http.StatusForbidden, "invalid CSRF token")
 				return false
 			}

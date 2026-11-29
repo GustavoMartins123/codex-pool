@@ -145,7 +145,7 @@ func (h *proxyHandler) handleMyAccountItem(w http.ResponseWriter, r *http.Reques
 		http.NotFound(w, r)
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}

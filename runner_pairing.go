@@ -510,7 +510,7 @@ func (h *proxyHandler) handleAppRunnerPairing(w http.ResponseWriter, r *http.Req
 		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
-	if r.Method != http.MethodGet && session != nil && !h.passportCSRF(r, session) {
+	if r.Method != http.MethodGet && session != nil && !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}

@@ -150,7 +150,7 @@ func (h *proxyHandler) handleModelVerification(w http.ResponseWriter, r *http.Re
 		httpwire.RespondJSONError(w, 405, "method not allowed")
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "csrf validation failed")
 		return
 	}

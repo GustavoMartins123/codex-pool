@@ -34,7 +34,7 @@ func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Reque
 	}
 	p := h.passport
 	if r.Method != http.MethodGet {
-		if !h.passportCSRF(r, session) {
+		if !passportCSRF(r, session) {
 			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}
@@ -122,7 +122,7 @@ func (h *proxyHandler) handleGrantRevoke(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}

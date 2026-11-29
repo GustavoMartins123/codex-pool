@@ -47,7 +47,7 @@ func (h *proxyHandler) handleAccountControls(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if r.Method == http.MethodPut {
-		if !h.passportCSRF(r, session) {
+		if !passportCSRF(r, session) {
 			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}

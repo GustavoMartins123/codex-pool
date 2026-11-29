@@ -230,7 +230,7 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 		return
 	}

@@ -243,7 +243,7 @@ func (h *proxyHandler) handlePassportLogout(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
@@ -268,7 +268,10 @@ func (h *proxyHandler) handlePassportMe(w http.ResponseWriter, r *http.Request) 
 	h.passport.renewSession(w, r, session)
 	httpwire.RespondJSON(w, publicPrincipal(pr))
 }
-func (h *proxyHandler) passportCSRF(r *http.Request, s *passportSession) bool {
+
+// passportCSRF reports whether r carries the CSRF token of session s, in both
+// the pool_csrf cookie and the X-CSRF-Token header.
+func passportCSRF(r *http.Request, s *passportSession) bool {
 	c, e := r.Cookie("pool_csrf")
 	if e != nil {
 		return false
@@ -322,7 +325,7 @@ func (h *proxyHandler) handlePassportClients(w http.ResponseWriter, r *http.Requ
 		}
 		httpwire.RespondJSON(w, out)
 	case http.MethodPost:
-		if !h.passportCSRF(r, s) {
+		if !passportCSRF(r, s) {
 			httpwire.RespondJSONError(w, 403, "csrf validation failed")
 			return
 		}

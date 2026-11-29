@@ -507,7 +507,7 @@ func (h *proxyHandler) handleConsoleMembers(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if r.Method != http.MethodPost || !h.passportCSRF(r, session) {
+	if r.Method != http.MethodPost || !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}

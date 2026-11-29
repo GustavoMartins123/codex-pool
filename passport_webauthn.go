@@ -380,7 +380,7 @@ func (h *proxyHandler) handlePasskeys(w http.ResponseWriter, r *http.Request) {
 		httpwire.RespondJSON(w, views)
 		return
 	}
-	if r.Method != http.MethodDelete || !h.passportCSRF(r, session) {
+	if r.Method != http.MethodDelete || !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
@@ -407,7 +407,7 @@ func (h *proxyHandler) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *htt
 		httpwire.RespondJSONError(w, http.StatusForbidden, "member access required")
 		return
 	}
-	if !h.passportCSRF(r, session) {
+	if !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
 		return
 	}
@@ -453,7 +453,7 @@ func (h *proxyHandler) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *ht
 		return
 	}
 	principal, session := h.passport.authenticate(r)
-	if principal == nil || principal.Kind == PrincipalGuest || !h.passportCSRF(r, session) {
+	if principal == nil || principal.Kind == PrincipalGuest || !passportCSRF(r, session) {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "member access required")
 		return
 	}

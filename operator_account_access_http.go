@@ -101,7 +101,7 @@ func (h *proxyHandler) handleOperatorAccountAccess(w http.ResponseWriter, r *htt
 			httpwire.RespondJSONError(w, 403, "operator access required")
 			return
 		}
-		if !h.passportCSRF(r, session) {
+		if !passportCSRF(r, session) {
 			httpwire.RespondJSONError(w, 403, "invalid CSRF token")
 			return
 		}

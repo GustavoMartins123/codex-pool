@@ -339,7 +339,7 @@ func (h *proxyHandler) handlePasses(w http.ResponseWriter, r *http.Request) {
 		}
 		httpwire.RespondJSON(w, passes)
 	case http.MethodPost:
-		if !h.passportCSRF(r, s) {
+		if !passportCSRF(r, s) {
 			httpwire.RespondJSONError(w, 403, "csrf validation failed")
 			return
 		}
