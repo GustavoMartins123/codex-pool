@@ -546,8 +546,8 @@ func serveUntilShutdown(srv *http.Server, h *proxyHandler, shutdown <-chan struc
 	}
 
 	registry := h.webSocketRegistry()
-	registry.beginDrain()
-	log.Printf("shutdown requested: draining %d websocket sessions for up to %s", registry.count(), grace)
+	registry.BeginDrain()
+	log.Printf("shutdown requested: draining %d websocket sessions for up to %s", registry.Count(), grace)
 
 	drainCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
@@ -556,11 +556,11 @@ func serveUntilShutdown(srv *http.Server, h *proxyHandler, shutdown <-chan struc
 		shutdownDone <- srv.Shutdown(drainCtx)
 	}()
 
-	drained := registry.wait(drainCtx)
+	drained := registry.Wait(drainCtx)
 	if !drained {
-		remaining := registry.count()
+		remaining := registry.Count()
 		log.Printf("shutdown grace expired with %d websocket sessions; sending service-restart closes", remaining)
-		registry.forceCloseAll()
+		registry.ForceCloseAll()
 	}
 	_ = srv.Close()
 

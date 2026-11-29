@@ -21,6 +21,7 @@ import (
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/wslifecycle"
 	"github.com/coder/websocket"
 )
 
@@ -53,7 +54,7 @@ type codexCyberSwapOptions struct {
 type codexCyberSwapResult struct {
 	statusCode   int
 	err          error
-	termination  webSocketTermination
+	termination  wslifecycle.Termination
 	swapped      bool
 	finalAccount *Account
 	// handedOff reports that the relay asked the client to reconnect so
@@ -198,8 +199,8 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 	}
 	clientConn.SetReadLimit(opts.ReadLimit)
 	registry := h.webSocketRegistry()
-	session := registry.register(clientConn)
-	defer registry.unregister(session)
+	session := registry.Register(clientConn)
+	defer registry.Unregister(session)
 
 	log.Printf("[ws-relay %s] connected to %s, relaying messages (codex cyber-aware)", opts.LogLabel, opts.InitialOutURL.Host)
 
@@ -231,15 +232,15 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 	defer state.closeAll()
 
 	statusCode, relayErr := state.run()
-	var termination webSocketTermination
+	var termination wslifecycle.Termination
 	var reconnect *reconnectPendingErr
 	if errors.As(relayErr, &reconnect) {
 		// A requested reconnect is neither an account nor a tunnel failure.
-		termination = webSocketTermination{Side: "relay", Code: websocket.StatusServiceRestart, Outcome: "handoff", Reason: reconnect.reason + "; reconnect to continue"}
+		termination = wslifecycle.Termination{Side: "relay", Code: websocket.StatusServiceRestart, Outcome: "handoff", Reason: reconnect.reason + "; reconnect to continue"}
 		relayErr = nil
 		state.handedOff = true
 	} else {
-		termination = normalizeCompletedWebSocketTermination(classifyWebSocketTermination(relayErr), session)
+		termination = wslifecycle.NormalizeCompleted(wslifecycle.Classify(relayErr), session)
 	}
 	state.closePeer(termination)
 	return state.result(statusCode, relayErr, termination)
@@ -291,7 +292,7 @@ type codexRelayState struct {
 
 	clientCh   <-chan wsFrame
 	upstreamCh <-chan wsFrame
-	session    *trackedWebSocketSession
+	session    *wslifecycle.Session
 	// clientHeartbeatErr spans the relay, not a round: the client socket
 	// survives swaps, and a ping cancelled mid-write would close it.
 	clientHeartbeatErr <-chan error
@@ -318,7 +319,7 @@ type codexRelayState struct {
 
 func (s *codexRelayState) run() (int, error) {
 	var stopClientHeartbeat func()
-	s.clientHeartbeatErr, stopClientHeartbeat = startWebSocketHeartbeat(s.ctx, s.clientWriter, s.opts.DownstreamHeartbeatInterval, "client")
+	s.clientHeartbeatErr, stopClientHeartbeat = wslifecycle.StartHeartbeat(s.ctx, s.clientWriter, s.opts.DownstreamHeartbeatInterval, "client")
 	defer stopClientHeartbeat()
 	for {
 		err := s.relayOnce()
@@ -408,7 +409,7 @@ func (s *codexRelayState) relayOnce() error {
 	roundCtx, roundCancel := context.WithCancel(s.ctx)
 	defer roundCancel()
 
-	upstreamHeartbeatErr, stopUpstreamHeartbeat := startWebSocketHeartbeat(roundCtx, upstreamWriter, s.opts.DownstreamHeartbeatInterval, "upstream")
+	upstreamHeartbeatErr, stopUpstreamHeartbeat := wslifecycle.StartHeartbeat(roundCtx, upstreamWriter, s.opts.DownstreamHeartbeatInterval, "upstream")
 	defer stopUpstreamHeartbeat()
 
 	upstreamErrCh := make(chan error, 1)
@@ -543,7 +544,7 @@ func (s *codexRelayState) markClientForwarded(data []byte) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	if s.session != nil && isCodexResponseCreate(data) {
-		s.session.setActive(len(s.turns) != 0)
+		s.session.SetActive(len(s.turns) != 0)
 	}
 }
 
@@ -551,7 +552,7 @@ func (s *codexRelayState) markUpstreamForwarded(data []byte) {
 	s.turnMu.Lock()
 	defer s.turnMu.Unlock()
 	if s.session != nil && (isTerminalCodexWebSocketEvent(data) || isCodexWebSocketErrorEvent(data)) {
-		s.session.setActive(len(s.turns) != 0)
+		s.session.SetActive(len(s.turns) != 0)
 	}
 }
 
@@ -1219,34 +1220,34 @@ func (s *codexRelayState) closeAll() {
 	}
 }
 
-func (s *codexRelayState) closePeer(term webSocketTermination) {
-	code, reason := term.wireCloseCode(), term.wireReason()
+func (s *codexRelayState) closePeer(term wslifecycle.Termination) {
+	code, reason := term.WireCloseCode(), term.WireReason()
 	switch term.Side {
 	case "upstream":
 		s.upstreamConn.CloseNow()
 		s.upstreamClosing = true
 		s.clientClosing = true
-		beginWebSocketClose(s.clientConn, code, reason)
+		wslifecycle.BeginClose(s.clientConn, code, reason)
 	case "client":
 		s.clientConn.CloseNow()
 		s.clientClosing = true
 		s.upstreamClosing = true
-		beginWebSocketClose(s.upstreamConn, code, reason)
+		wslifecycle.BeginClose(s.upstreamConn, code, reason)
 	default:
 		s.clientClosing = true
 		s.upstreamClosing = true
-		beginWebSocketClose(s.clientConn, code, reason)
-		beginWebSocketClose(s.upstreamConn, code, reason)
+		wslifecycle.BeginClose(s.clientConn, code, reason)
+		wslifecycle.BeginClose(s.upstreamConn, code, reason)
 	}
 }
 
-func (s *codexRelayState) result(statusCode int, relayErr error, termination webSocketTermination) codexCyberSwapResult {
+func (s *codexRelayState) result(statusCode int, relayErr error, termination wslifecycle.Termination) codexCyberSwapResult {
 	// swapped reflects whether the active upstream actually changed.
 	// run() always returns nil error on the cyber_policy passthrough
 	// path, so caller bookkeeping (cyberPinned -> skip pin) sees an
 	// honest swapped=false there.
 	swapped := s.activeAccount != s.opts.InitialAccount
-	if relayErr != nil && !termination.accountFailure() {
+	if relayErr != nil && !termination.AccountFailure() {
 		relayErr = nil
 	}
 	return codexCyberSwapResult{statusCode: statusCode, err: relayErr, termination: termination, swapped: swapped, handedOff: s.handedOff, finalAccount: s.activeAccount}

@@ -295,7 +295,7 @@ func (s *codexRelayState) finishBridgeTurnLocked(turn *codexRelayTurn) {
 	}
 	s.finishTurn(turn)
 	if s.session != nil {
-		s.session.setActive(len(s.turns) != 0)
+		s.session.SetActive(len(s.turns) != 0)
 	}
 }
 

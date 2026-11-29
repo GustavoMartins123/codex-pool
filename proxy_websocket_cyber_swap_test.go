@@ -15,6 +15,7 @@ import (
 
 	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestjson"
+	"codex-pool-proxy/internal/wslifecycle"
 	"github.com/coder/websocket"
 )
 
@@ -609,7 +610,7 @@ func TestCyberSwapResultSwappedFlagIsActiveAccountChange(t *testing.T) {
 				opts:          codexCyberSwapOptions{InitialAccount: tc.initial},
 				activeAccount: tc.active,
 			}
-			got := s.result(101, tc.relayErr, classifyWebSocketTermination(tc.relayErr))
+			got := s.result(101, tc.relayErr, wslifecycle.Classify(tc.relayErr))
 			if got.swapped != tc.wantSwapped {
 				t.Fatalf("swapped = %v, want %v", got.swapped, tc.wantSwapped)
 			}
