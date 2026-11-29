@@ -9,7 +9,7 @@ import (
 
 func (h *proxyHandler) handlePolicyEditor(w http.ResponseWriter, r *http.Request, principalID string, preview bool) {
 	noStore(w)
-	actor, session, ok := h.requireOperator(w, r)
+	actor, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

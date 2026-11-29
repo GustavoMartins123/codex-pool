@@ -142,7 +142,7 @@ func (h *proxyHandler) handleGrantRevoke(w http.ResponseWriter, r *http.Request,
 
 func (h *proxyHandler) handleShareableAccounts(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	actor, _, ok := h.requireOperator(w, r)
+	actor, _, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

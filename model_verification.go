@@ -141,7 +141,7 @@ func (h *proxyHandler) handleModelVerification(w http.ResponseWriter, r *http.Re
 		httpwire.RespondJSONError(w, 503, "verification authority unavailable")
 		return
 	}
-	principal, session, ok := h.requireOperator(w, r)
+	principal, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

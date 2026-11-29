@@ -503,7 +503,7 @@ func (p *PassportStore) bootstrapOperator(username, email, displayName, password
 
 func (h *proxyHandler) handleConsoleMembers(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	operator, session, ok := h.requireOperator(w, r)
+	operator, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

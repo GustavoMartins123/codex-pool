@@ -504,8 +504,9 @@ func (p *PassportStore) rotateGuestLink(actor *Principal, principalID string) (s
 	return token, nil
 }
 
-func (h *proxyHandler) requireOperator(w http.ResponseWriter, r *http.Request) (*Principal, *passportSession, bool) {
-	pr, session := h.passport.authenticate(r)
+// requireOperator authenticates r as an operator, or answers 403.
+func (p *PassportStore) requireOperator(w http.ResponseWriter, r *http.Request) (*Principal, *passportSession, bool) {
+	pr, session := p.authenticate(r)
 	if pr == nil || pr.Kind != PrincipalOperator {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "operator access required")
 		return nil, nil, false
@@ -564,7 +565,7 @@ func (h *proxyHandler) handlePassportClientItem(w http.ResponseWriter, r *http.R
 
 func (h *proxyHandler) handlePassItem(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	actor, session, ok := h.requireMember(w, r)
+	actor, session, ok := h.passport.requireMember(w, r)
 	if !ok {
 		return
 	}
@@ -622,7 +623,7 @@ func (h *proxyHandler) handlePassItem(w http.ResponseWriter, r *http.Request) {
 
 func (h *proxyHandler) handlePrincipalItem(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	actor, session, ok := h.requireOperator(w, r)
+	actor, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

@@ -37,7 +37,7 @@ func (h *proxyHandler) handleOperatorAccounts(w http.ResponseWriter, r *http.Req
 		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
-	actor, _, ok := h.requireOperator(w, r)
+	actor, _, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

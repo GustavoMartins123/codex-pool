@@ -252,7 +252,7 @@ func (p *PassportStore) migratePrincipalPolicyUsage() error {
 }
 
 func (h *proxyHandler) handlePrincipalBudget(w http.ResponseWriter, r *http.Request) {
-	operator, session, ok := h.requireOperator(w, r)
+	operator, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

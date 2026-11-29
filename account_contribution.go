@@ -226,7 +226,7 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 		httpwire.RespondJSONError(w, 503, "account authority unavailable")
 		return
 	}
-	operator, session, ok := h.requireOperator(w, r)
+	operator, session, ok := h.passport.requireOperator(w, r)
 	if !ok {
 		return
 	}

@@ -316,8 +316,9 @@ func (p *PassportStore) listPasses(actor *Principal) ([]PassView, error) {
 	return out, nil
 }
 
-func (h *proxyHandler) requireMember(w http.ResponseWriter, r *http.Request) (*Principal, *passportSession, bool) {
-	pr, s := h.passport.authenticate(r)
+// requireMember authenticates r as a member or an operator, or answers 403.
+func (p *PassportStore) requireMember(w http.ResponseWriter, r *http.Request) (*Principal, *passportSession, bool) {
+	pr, s := p.authenticate(r)
 	if pr == nil || (pr.Kind != PrincipalMember && pr.Kind != PrincipalOperator) {
 		httpwire.RespondJSONError(w, 403, "member access required")
 		return nil, nil, false
@@ -326,7 +327,7 @@ func (h *proxyHandler) requireMember(w http.ResponseWriter, r *http.Request) (*P
 }
 func (h *proxyHandler) handlePasses(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	actor, s, ok := h.requireMember(w, r)
+	actor, s, ok := h.passport.requireMember(w, r)
 	if !ok {
 		return
 	}
