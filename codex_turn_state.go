@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -57,22 +58,7 @@ func (h *proxyHandler) noteCodexTurnState(userID, conversationID string, acc *Ac
 	if seed == "" {
 		return
 	}
-	h.turnStateMu.Lock()
-	if h.turnStateOrigins == nil {
-		h.turnStateOrigins = map[string]codexTurnStateOrigin{}
-	}
-	h.turnStateOrigins[seed] = codexTurnStateOrigin{accountID: acc.ID, expiresAt: time.Now().Add(codexTurnStateProvenanceTTL)}
-	h.turnStateWrites++
-	sweep := h.turnStateWrites%256 == 0
-	if sweep {
-		now := time.Now()
-		for key, origin := range h.turnStateOrigins {
-			if origin.expiresAt.IsZero() || !now.Before(origin.expiresAt) {
-				delete(h.turnStateOrigins, key)
-			}
-		}
-	}
-	h.turnStateMu.Unlock()
+	h.turnStates.record(seed, acc.ID)
 }
 
 // guardCodexTurnStateEcho strips a client-echoed turn-state blob known to be
@@ -89,17 +75,55 @@ func (h *proxyHandler) guardCodexTurnStateEcho(userID, conversationID string, ac
 	if seed == "" {
 		return
 	}
-	h.turnStateMu.Lock()
-	origin, ok := h.turnStateOrigins[seed]
-	if ok && (origin.expiresAt.IsZero() || !time.Now().Before(origin.expiresAt)) {
-		delete(h.turnStateOrigins, seed)
-		ok = false
-	}
-	h.turnStateMu.Unlock()
+	accountID, ok := h.turnStates.origin(seed)
 	if !ok {
 		return
 	}
-	if origin.accountID != acc.ID {
+	if accountID != acc.ID {
 		header.Del(codexTurnStateHeader)
 	}
+}
+
+// codexTurnStates tracks which Codex account minted the x-codex-turn-state
+// blob each downstream session currently holds, so failover retries and
+// hot-swaps can strip a known cross-account echo instead of replaying it to
+// an account that did not mint it.
+type codexTurnStates struct {
+	mu      sync.Mutex
+	origins map[string]codexTurnStateOrigin
+	writes  uint64
+}
+
+// record notes that accountID minted the blob for seed. Every 256th write
+// sweeps expired entries.
+func (s *codexTurnStates) record(seed, accountID string) {
+	s.mu.Lock()
+	if s.origins == nil {
+		s.origins = map[string]codexTurnStateOrigin{}
+	}
+	s.origins[seed] = codexTurnStateOrigin{accountID: accountID, expiresAt: time.Now().Add(codexTurnStateProvenanceTTL)}
+	s.writes++
+	sweep := s.writes%256 == 0
+	if sweep {
+		now := time.Now()
+		for key, origin := range s.origins {
+			if origin.expiresAt.IsZero() || !now.Before(origin.expiresAt) {
+				delete(s.origins, key)
+			}
+		}
+	}
+	s.mu.Unlock()
+}
+
+// origin returns the account that minted the blob for seed, dropping an
+// expired entry.
+func (s *codexTurnStates) origin(seed string) (string, bool) {
+	s.mu.Lock()
+	origin, ok := s.origins[seed]
+	if ok && (origin.expiresAt.IsZero() || !time.Now().Before(origin.expiresAt)) {
+		delete(s.origins, seed)
+		ok = false
+	}
+	s.mu.Unlock()
+	return origin.accountID, ok
 }

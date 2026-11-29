@@ -58,7 +58,7 @@ func TestGuardKeepsEchoWithUnknownOrigin(t *testing.T) {
 
 func TestGuardKeepsEchoWithExpiredOrigin(t *testing.T) {
 	h := &proxyHandler{}
-	h.turnStateOrigins = map[string]codexTurnStateOrigin{
+	h.turnStates.origins = map[string]codexTurnStateOrigin{
 		codexTurnStateSeed("user", "conv"): {accountID: "a", expiresAt: time.Now().Add(-time.Minute)},
 	}
 	header := http.Header{"X-Codex-Turn-State": {"blob-from-a"}}
@@ -66,7 +66,7 @@ func TestGuardKeepsEchoWithExpiredOrigin(t *testing.T) {
 	if got := header.Get("x-codex-turn-state"); got != "blob-from-a" {
 		t.Fatalf("expired-origin echo = %q, want it kept", got)
 	}
-	if len(h.turnStateOrigins) != 0 {
+	if len(h.turnStates.origins) != 0 {
 		t.Fatal("expired origin should be collected on read")
 	}
 }
@@ -76,8 +76,8 @@ func TestNoteIgnoresEmptyStateAndNonCodex(t *testing.T) {
 	h.noteCodexTurnState("user", "conv", &Account{Type: AccountTypeCodex, ID: "a"}, "")
 	h.noteCodexTurnState("user", "conv", &Account{Type: AccountTypeClaude, ID: "c"}, "blob")
 	h.noteCodexTurnState("user", "", &Account{Type: AccountTypeCodex, ID: "a"}, "blob")
-	if len(h.turnStateOrigins) != 0 {
-		t.Fatalf("origins = %d entries, want none recorded", len(h.turnStateOrigins))
+	if len(h.turnStates.origins) != 0 {
+		t.Fatalf("origins = %d entries, want none recorded", len(h.turnStates.origins))
 	}
 
 	header := http.Header{"X-Codex-Turn-State": {"blob"}}

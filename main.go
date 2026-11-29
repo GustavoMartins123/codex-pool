@@ -108,13 +108,7 @@ type proxyHandler struct {
 	usagePollMu sync.Mutex
 	quotaIntel  quotaIntelState
 
-	// turnStateOrigins tracks which Codex account minted the
-	// x-codex-turn-state blob each downstream session currently holds, so
-	// failover retries and hot-swaps can strip a known cross-account echo
-	// instead of replaying it to an account that did not mint it.
-	turnStateMu      sync.Mutex
-	turnStateOrigins map[string]codexTurnStateOrigin
-	turnStateWrites  uint64
+	turnStates codexTurnStates
 
 	fanoutTokenMu sync.Mutex
 	fanoutToken   string
