@@ -16,6 +16,9 @@ import (
 type Vault struct {
 	Store  Store
 	Writer atomicfile.Writer
+	// OnPersist, when set, receives the path and at-rest bytes of every
+	// PersistJSON write after it lands on disk.
+	OnPersist func(path string, atRest []byte)
 }
 
 // KeyedStoreFromEnv requires a master key and accepts an explicitly configured rotation key.
@@ -65,14 +68,19 @@ func (v Vault) ReadAccountFile(path string) ([]byte, error) {
 // credential file must go through this (or AtomicWriteJSON) so the vault
 // cannot be bypassed by a handler that forgets to encode.
 func (v Vault) WriteAccountFile(path string, plaintext []byte) error {
+	_, err := v.writeAccountFile(path, plaintext)
+	return err
+}
+
+func (v Vault) writeAccountFile(path string, plaintext []byte) ([]byte, error) {
 	if v.Store == nil {
-		return fmt.Errorf("credential store is not initialized")
+		return nil, fmt.Errorf("credential store is not initialized")
 	}
 	payload, err := v.Store.Encode(plaintext)
 	if err != nil {
-		return fmt.Errorf("encode credential file %s: %w", path, err)
+		return nil, fmt.Errorf("encode credential file %s: %w", path, err)
 	}
-	return v.Writer.WriteFile(path, payload)
+	return payload, v.Writer.WriteFile(path, payload)
 }
 
 func (v Vault) AtomicWriteJSON(path string, data any) error {
@@ -81,6 +89,25 @@ func (v Vault) AtomicWriteJSON(path string, data any) error {
 		return err
 	}
 	return v.WriteAccountFile(path, updated)
+}
+
+// PersistJSON writes an account's in-memory state back to its file, like
+// AtomicWriteJSON, and then reports the at-rest bytes to OnPersist. Use it
+// only when memory already holds what the file now says, so a watcher can
+// skip reloading a file the process wrote itself.
+func (v Vault) PersistJSON(path string, data any) error {
+	updated, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload, err := v.writeAccountFile(path, updated)
+	if err != nil {
+		return err
+	}
+	if v.OnPersist != nil {
+		v.OnPersist(path, payload)
+	}
+	return nil
 }
 
 // MigrateFiles brings every account file in the pool directory to
