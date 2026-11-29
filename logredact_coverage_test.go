@@ -257,15 +257,26 @@ func TestUpstreamAuthFailureAfterFailedRefreshIsRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An OAuth access token makes the 401 retry call the token endpoint, and
+	// the recent LastRefresh skips the proactive refresh, so the one refresh
+	// starts at once and fails instead of waiting out the refresh spacing.
 	account := &Account{
 		ID: "claude-dead", Type: AccountTypeClaude,
-		AccessToken: "old-access", RefreshToken: "refresh",
-		PlanType: "max", ExpiresAt: time.Now().Add(-time.Hour),
+		AccessToken: "sk-ant-oat01-old-access", RefreshToken: "refresh",
+		PlanType: "max", ExpiresAt: time.Now().Add(-time.Hour), LastRefresh: time.Now(),
 	}
 	fx := newCodexProxyFixture(t, base, []*Account{account})
 	fx.handler.cfg.disableRefresh = false
 	fx.handler.cfg.maxAttempts = 1
 	fx.handler.aliases = modelalias.New(nil)
+	fx.handler.refreshTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Status:     "400 Bad Request",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":"invalid_request","refresh_token":"` + marker + `"}`)),
+		}, nil
+	})
 
 	req, _ := http.NewRequest(http.MethodPost, fx.server.URL+"/v1/responses",
 		strings.NewReader(`{"model":"claude-sonnet-4-5","stream":false,"input":[{"role":"user","content":"hi"}]}`))
