@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -431,9 +430,9 @@ func (u *usagePoller) fetchOpencodeGoUsage(now time.Time, a *Account) error {
 		a.Dead = true
 		a.Penalty += 100.0
 		a.mu.Unlock()
-		log.Printf("marking opencode-go account %s as dead: usage returned %d", a.ID, resp.StatusCode)
+		logger.Warn("marking opencode-go account as dead", "account", a.ID, "usage_status", resp.StatusCode)
 		if err := saveAccount(u.pool.antigravity, a); err != nil {
-			log.Printf("warning: failed to save dead opencode-go account %s: %v", a.ID, err)
+			logger.Warn("failed to save dead opencode-go account", "account", a.ID, "error", err)
 		}
 		return fmt.Errorf("opencode-go usage unauthorized: %s", resp.Status)
 	}
@@ -462,9 +461,9 @@ func (u *usagePoller) fetchOpencodeGoUsage(now time.Time, a *Account) error {
 		}
 	}
 	a.mu.Unlock()
-	log.Printf("opencode-go usage fetch %s: rolling=%.1f%% weekly=%.1f%% monthly=%.1f%% limited=%v",
-		a.ID, state.snapshot.PrimaryUsedPercent*100, state.snapshot.SecondaryUsedPercent*100,
-		state.monthlyPct*100, state.limited)
+	logger.Info("opencode-go usage fetch", "account", a.ID,
+		"rolling_pct", percent(state.snapshot.PrimaryUsedPercent), "weekly_pct", percent(state.snapshot.SecondaryUsedPercent),
+		"monthly_pct", percent(state.monthlyPct), "limited", state.limited)
 	restoreValidatedAccount(u.pool.antigravity, a, "OpenCode Go usage API")
 	return nil
 }
