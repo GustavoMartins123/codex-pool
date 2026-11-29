@@ -12,9 +12,9 @@ import (
 func TestSignalAnalyticsEmptyStoresReturnArrays(t *testing.T) {
 	usage := testUsageStore(t)
 	analytics := testDuckCosts(t, usage)
-	h := &proxyHandler{pool: newPoolState(nil, false), store: usage, analyticsStore: analytics}
+	room := newSignalRoom(newPoolState(nil, false), usage, analytics, nil)
 	recorder := httptest.NewRecorder()
-	h.handleSignalAnalytics(recorder, httptest.NewRequest("GET", "/api/pool/signal", nil))
+	room.serve(recorder, httptest.NewRequest("GET", "/api/pool/signal", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -63,8 +63,8 @@ func TestSignalEconomicsPreservesMembershipBillingAndLiveCosts(t *testing.T) {
 	current := &Account{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}
 	live := &Account{ID: "live", Type: AccountTypeClaude, PlanType: "pro"}
 	unmeasured := &Account{ID: "unmeasured", Type: AccountTypeCodex, PlanType: "plus"}
-	h := &proxyHandler{pool: newPoolState([]*Account{current, live, unmeasured}, false), analyticsStore: store}
-	points, err := h.buildSignalEconomics(now)
+	room := newSignalRoom(newPoolState([]*Account{current, live, unmeasured}, false), nil, store, nil)
+	points, err := room.economics(now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +83,13 @@ func TestSignalEconomicsPreservesMembershipBillingAndLiveCosts(t *testing.T) {
 	if latest.DailyAPIValue != 10 || latest.CumulativeAPIValue != 180 || latest.ProviderAPIValue["codex"] != 7 || latest.ProviderAPIValue["claude"] != 3 {
 		t.Fatalf("live or historical costs double-counted: %+v", latest)
 	}
-	h.pool = newPoolState([]*Account{live, unmeasured}, false)
-	points, err = h.buildSignalEconomics(now)
+	room.pool = newPoolState([]*Account{live, unmeasured}, false)
+	points, err = room.economics(now)
 	if err != nil || len(points) != 1 || points[0].CumulativeAPIValue != 3 || points[0].CumulativeSubscriptionSpend != 40 {
 		t.Fatalf("removed membership retained: points=%+v, err=%v", points, err)
 	}
-	h.pool = newPoolState([]*Account{current, live, unmeasured, {ID: "removed", Type: AccountTypeCodex, PlanType: "plus"}}, false)
-	points, err = h.buildSignalEconomics(now)
+	room.pool = newPoolState([]*Account{current, live, unmeasured, {ID: "removed", Type: AccountTypeCodex, PlanType: "plus"}}, false)
+	points, err = room.economics(now)
 	if err != nil || len(points) != 61 || points[len(points)-1].CumulativeAPIValue != 1080 || points[len(points)-1].CumulativeSubscriptionSpend != 500 {
 		t.Fatalf("re-added history or billing lost: points=%+v, err=%v", points, err)
 	}
@@ -111,8 +111,8 @@ func TestSignalEconomicsUsesOneUTCDayAndExactLiveMeasurementTime(t *testing.T) {
 	if !snapshot.firstSeen["a'\""].Equal(first) || len(snapshot.dailyCosts) != 1 || snapshot.dailyCosts[0].Date != "2026-08-02" || snapshot.dailyCosts[0].CostUSD != 2 {
 		t.Fatalf("UTC snapshot=%+v", snapshot)
 	}
-	h := &proxyHandler{pool: newPoolState([]*Account{{ID: "a'\"", Type: AccountTypeCodex, PlanType: "pro"}}, false), analyticsStore: store}
-	points, err := h.buildSignalEconomics(now)
+	room := newSignalRoom(newPoolState([]*Account{{ID: "a'\"", Type: AccountTypeCodex, PlanType: "pro"}}, false), nil, store, nil)
+	points, err := room.economics(now)
 	if err != nil || len(points) != 1 || points[0].Date != "2026-08-02" || points[0].CumulativeAPIValue != 2 {
 		t.Fatalf("UTC timeline=%+v, err=%v", points, err)
 	}
@@ -131,13 +131,13 @@ func TestSignalEconomicsRejectsQueryErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := &proxyHandler{pool: newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false), analyticsStore: store}
-			points, err := h.buildSignalEconomics(time.Now())
+			room := newSignalRoom(newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false), nil, store, nil)
+			points, err := room.economics(time.Now())
 			if err == nil || points != nil {
 				t.Fatalf("partial economics accepted: points=%+v, err=%v", points, err)
 			}
 			recorder := httptest.NewRecorder()
-			h.handleSignalAnalytics(recorder, httptest.NewRequest(http.MethodGet, "/api/pool/signal", nil))
+			room.serve(recorder, httptest.NewRequest(http.MethodGet, "/api/pool/signal", nil))
 			if recorder.Code != http.StatusInternalServerError {
 				t.Fatalf("status=%d, want 500", recorder.Code)
 			}
@@ -196,13 +196,9 @@ func TestSignalAnalyticsLinksWeeklyOriginDrainAndCurrentAccountEconomics(t *test
 	recordTestCost(t, usage, RequestUsage{Timestamp: first, AccountID: "removed", AccountType: AccountTypeCodex, Model: "gpt-5.6-sol"}, 900)
 	drainTestCosts(t, analytics)
 
-	h := &proxyHandler{
-		pool:           newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false),
-		store:          usage,
-		analyticsStore: analytics,
-	}
+	room := newSignalRoom(newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false), usage, analytics, nil)
 	recorder := httptest.NewRecorder()
-	h.handleSignalAnalytics(recorder, httptest.NewRequest("GET", "/api/pool/signal?weeks=2", nil))
+	room.serve(recorder, httptest.NewRequest("GET", "/api/pool/signal?weeks=2", nil))
 
 	var response SignalAnalyticsResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {

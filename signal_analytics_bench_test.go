@@ -13,16 +13,16 @@ import (
 func BenchmarkSignalAnalytics(b *testing.B) {
 	for _, accounts := range []int{10, 100} {
 		b.Run(fmt.Sprintf("%d_accounts", accounts), func(b *testing.B) {
-			h, now := newSignalBenchmark(b, accounts)
+			room, now := newSignalBenchmark(b, accounts)
 			accountIDs := make([]string, 0)
-			for _, account := range h.pool.allAccounts() {
+			for _, account := range room.pool.allAccounts() {
 				accountIDs = append(accountIDs, account.ID)
 			}
-			hourly, err := h.store.getGlobalHourlyUsage(24 * 14)
+			hourly, err := room.usage.getGlobalHourlyUsage(24 * 14)
 			if err != nil || len(hourly) != 24*14 {
 				b.Fatalf("unexpected hourly fixture: rows=%d, err=%v", len(hourly), err)
 			}
-			points, err := h.buildSignalEconomics(now)
+			points, err := room.economics(now)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -34,12 +34,12 @@ func BenchmarkSignalAnalytics(b *testing.B) {
 				name string
 				run  func() error
 			}{
-				{"economics_query", func() error { _, err := h.analyticsStore.getSignalEconomics(accountIDs, now); return err }},
-				{"account_totals", func() error { _, err := h.analyticsStore.getAllTimeAccountCostStats(); return err }},
-				{"model_daily", func() error { _, err := h.analyticsStore.getModelDailyUsage(42); return err }},
-				{"origin_weekly", func() error { _, err := h.store.getOriginWeeklyUsage(6); return err }},
-				{"hourly", func() error { _, err := h.store.getGlobalHourlyUsage(24 * 14); return err }},
-				{"economics", func() error { _, err := h.buildSignalEconomics(now); return err }},
+				{"economics_query", func() error { _, err := room.analytics.getSignalEconomics(accountIDs, now); return err }},
+				{"account_totals", func() error { _, err := room.analytics.getAllTimeAccountCostStats(); return err }},
+				{"model_daily", func() error { _, err := room.analytics.getModelDailyUsage(42); return err }},
+				{"origin_weekly", func() error { _, err := room.usage.getOriginWeeklyUsage(6); return err }},
+				{"hourly", func() error { _, err := room.usage.getGlobalHourlyUsage(24 * 14); return err }},
+				{"economics", func() error { _, err := room.economics(now); return err }},
 			}
 			for _, query := range queries {
 				b.Run(query.name, func(b *testing.B) {
@@ -56,7 +56,7 @@ func BenchmarkSignalAnalytics(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					response := httptest.NewRecorder()
-					h.handleSignalAnalytics(response, request)
+					room.serve(response, request)
 					if response.Code != http.StatusOK {
 						b.Fatalf("status=%d: %s", response.Code, response.Body.String())
 					}
@@ -66,7 +66,7 @@ func BenchmarkSignalAnalytics(b *testing.B) {
 	}
 }
 
-func newSignalBenchmark(b *testing.B, accountCount int) (*proxyHandler, time.Time) {
+func newSignalBenchmark(b *testing.B, accountCount int) (*signalRoom, time.Time) {
 	b.Helper()
 	dir := b.TempDir()
 	usage, err := newUsageStore(filepath.Join(dir, "usage.db"), 90)
@@ -139,5 +139,5 @@ func newSignalBenchmark(b *testing.B, accountCount int) (*proxyHandler, time.Tim
 	if err := analytics.drain(accountCount*6 + 24*14); err != nil {
 		b.Fatal(err)
 	}
-	return &proxyHandler{pool: newPoolState(accounts, false), store: usage, analyticsStore: analytics}, now
+	return newSignalRoom(newPoolState(accounts, false), usage, analytics, nil), now
 }

@@ -10,6 +10,21 @@ import (
 	"codex-pool-proxy/internal/pricing"
 )
 
+// signalRoom serves the signal-room charts: subscription economics, burn
+// velocity, origin drain, model demand and the quota intelligence it
+// refreshes in the background.
+type signalRoom struct {
+	pool      *poolState
+	usage     *usageStore    // nil leaves out the usage series and quota intelligence
+	analytics *DuckAnalytics // nil leaves out economics and model demand
+	pricing   *pricing.PricingData
+	quota     quotaIntelState
+}
+
+func newSignalRoom(pool *poolState, usage *usageStore, analytics *DuckAnalytics, prices *pricing.PricingData) *signalRoom {
+	return &signalRoom{pool: pool, usage: usage, analytics: analytics, pricing: prices}
+}
+
 type SignalEconomicsPoint struct {
 	Date                        string             `json:"date"`
 	DailyAPIValue               float64            `json:"daily_api_value"`
@@ -31,10 +46,11 @@ type SignalAnalyticsResponse struct {
 	QuotaGeneratedAt  time.Time              `json:"quota_generated_at,omitempty"`
 }
 
-// handleSignalAnalytics returns chart-ready time series that preserve the
-// attribution boundaries needed by the signal-room UI. It intentionally keeps
-// account identifiers hashed; raw origin metadata remains admin-only.
-func (h *proxyHandler) handleSignalAnalytics(w http.ResponseWriter, r *http.Request) {
+// serve returns chart-ready time series that preserve the attribution
+// boundaries needed by the signal-room UI. It intentionally keeps account
+// identifiers hashed; raw origin metadata remains admin-only. A nil room
+// serves empty series.
+func (s *signalRoom) serve(w http.ResponseWriter, r *http.Request) {
 	weeks := 6
 	if raw := r.URL.Query().Get("weeks"); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
@@ -52,37 +68,37 @@ func (h *proxyHandler) handleSignalAnalytics(w http.ResponseWriter, r *http.Requ
 		ModelEfficiency:   []ModelQuotaEfficiency{},
 		ResetObservations: []ResetObservation{},
 	}
-	if h.store != nil {
-		response.OriginDataSince = response.GeneratedAt.Add(-h.store.retention)
-		originWeekly, err := h.store.getOriginWeeklyUsage(weeks)
+	if s != nil && s.usage != nil {
+		response.OriginDataSince = response.GeneratedAt.Add(-s.usage.retention)
+		originWeekly, err := s.usage.getOriginWeeklyUsage(weeks)
 		if err != nil {
 			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build origin drain matrix")
 			return
 		}
 		response.OriginWeekly = append(response.OriginWeekly, originWeekly...)
 
-		hourly, err := h.store.getGlobalHourlyUsage(24 * 14)
+		hourly, err := s.usage.getGlobalHourlyUsage(24 * 14)
 		if err != nil {
 			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to load burn velocity")
 			return
 		}
 		response.Hourly = append(response.Hourly, hourly...)
 
-		quota := h.quotaIntelligenceSnapshot()
+		quota := s.quotaSnapshot()
 		response.QuotaCapacity = append(response.QuotaCapacity, quota.capacity...)
 		response.ModelEfficiency = append(response.ModelEfficiency, quota.modelEfficiency...)
 		response.ResetObservations = append(response.ResetObservations, quota.resetEvents...)
 		response.QuotaGeneratedAt = quota.updatedAt
 	}
 
-	if h.analyticsStore != nil {
-		economics, err := h.buildSignalEconomics(response.GeneratedAt)
+	if s != nil && s.analytics != nil {
+		economics, err := s.economics(response.GeneratedAt)
 		if err != nil {
 			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build subscription economics")
 			return
 		}
 		response.Economics = append(response.Economics, economics...)
-		modelDaily, err := h.analyticsStore.getModelDailyUsage(42)
+		modelDaily, err := s.analytics.getModelDailyUsage(42)
 		if err != nil {
 			httpwire.RespondJSONError(w, http.StatusInternalServerError, "failed to build model demand mix")
 			return
@@ -94,7 +110,7 @@ func (h *proxyHandler) handleSignalAnalytics(w http.ResponseWriter, r *http.Requ
 	json.NewEncoder(w).Encode(response)
 }
 
-func (h *proxyHandler) buildSignalEconomics(now time.Time) ([]SignalEconomicsPoint, error) {
+func (s *signalRoom) economics(now time.Time) ([]SignalEconomicsPoint, error) {
 	now = now.UTC()
 	type subscription struct {
 		monthly   float64
@@ -102,14 +118,14 @@ func (h *proxyHandler) buildSignalEconomics(now time.Time) ([]SignalEconomicsPoi
 	}
 	currentAccounts := make(map[string]subscription)
 	accountIDs := make([]string, 0)
-	for _, account := range h.pool.allAccounts() {
+	for _, account := range s.pool.allAccounts() {
 		account.mu.Lock()
 		monthly, _ := pricing.SubscriptionCost(account.Type, accountPlanForSubscription(account.PlanType))
 		currentAccounts[account.ID] = subscription{monthly: monthly}
 		accountIDs = append(accountIDs, account.ID)
 		account.mu.Unlock()
 	}
-	snapshot, err := h.analyticsStore.getSignalEconomics(accountIDs, now)
+	snapshot, err := s.analytics.getSignalEconomics(accountIDs, now)
 	if err != nil {
 		return nil, err
 	}

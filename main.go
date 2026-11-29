@@ -72,7 +72,6 @@ type proxyHandler struct {
 	store                *usageStore
 	nativeContext        *nativeContext
 	contextHandoff       *conversationHandoffStore
-	analyticsStore       costAnalyticsRepository
 	duckAnalytics        *DuckAnalytics
 	pricing              *pricing.PricingData
 	aliases              *modelalias.Aliases
@@ -100,7 +99,7 @@ type proxyHandler struct {
 	refreshCoordinator accountRefreshCoordinator
 
 	usagePollMu sync.Mutex
-	quotaIntel  quotaIntelState
+	signals     *signalRoom
 
 	turnStates codexTurnStates
 

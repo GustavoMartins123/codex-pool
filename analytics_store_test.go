@@ -40,9 +40,9 @@ func TestPoolStatsROIUsesCumulativeSubscriptionSpendForCurrentAccounts(t *testin
 	drainTestCosts(t, store)
 
 	h := &proxyHandler{
-		cfg:            &config{},
-		pool:           newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false),
-		analyticsStore: store,
+		cfg:           &config{},
+		pool:          newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro"}}, false),
+		duckAnalytics: store,
 	}
 	recorder := httptest.NewRecorder()
 	h.handlePoolStats(recorder, httptest.NewRequest("GET", "/api/pool/stats", nil))
@@ -99,9 +99,9 @@ func TestPoolStatsROIUsesAccountAdmissionDate(t *testing.T) {
 	drainTestCosts(t, store)
 
 	h := &proxyHandler{
-		cfg:            &config{},
-		pool:           newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro", AddedAt: time.Now().UTC().AddDate(0, 0, -45)}}, false),
-		analyticsStore: store,
+		cfg:           &config{},
+		pool:          newPoolState([]*Account{{ID: "current", Type: AccountTypeCodex, PlanType: "pro", AddedAt: time.Now().UTC().AddDate(0, 0, -45)}}, false),
+		duckAnalytics: store,
 	}
 	recorder := httptest.NewRecorder()
 	h.handlePoolStats(recorder, httptest.NewRequest("GET", "/api/pool/stats", nil))

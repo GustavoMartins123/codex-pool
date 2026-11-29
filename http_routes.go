@@ -173,7 +173,7 @@ func (h *proxyRoutes) registerPoolRoutes(register httpRouteRegister) {
 	register("/api/pool/origins", admin(h.handlePoolOrigins))
 	register("/api/pool/daily-breakdown", admin(h.handleDailyBreakdown))
 	register("/api/pool/hourly", admin(h.handleGlobalHourly))
-	register("/api/pool/signal", admin(h.handleSignalAnalytics))
+	register("/api/pool/signal", admin(h.signals.serve))
 	register("/api/pool/catalog", h.handlePoolCatalog)
 	register("/api/pool/recent-errors", adminGet(responseOnly(h.serveRecentErrors)))
 	register("/api/pool/experiments", adminGet(responseOnly(h.serveExperimentMetrics)))

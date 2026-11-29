@@ -7,18 +7,6 @@ import (
 	"time"
 )
 
-// costAnalyticsRepository supplies the cost and model views read by the pool
-// statistics and signal room.
-type costAnalyticsRepository interface {
-	getCostByAccount(days int) (map[string]float64, error)
-	getDailyCosts(days int) ([]DailyCostEntry, error)
-	getModelDailyUsage(days int) ([]ModelDailyUsageEntry, error)
-	getSignalEconomics(accountIDs []string, now time.Time) (signalEconomicsSnapshot, error)
-	getAllTimeAccountCostStats() (map[string]AccountCostStats, error)
-}
-
-var _ costAnalyticsRepository = (*DuckAnalytics)(nil)
-
 // DailyCostEntry represents one day of cost data for a provider.
 type DailyCostEntry struct {
 	Date         string  `json:"date"`

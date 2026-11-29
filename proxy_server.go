@@ -412,8 +412,8 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		passport:             passport,
 		registry:             registry,
 		store:                store,
-		analyticsStore:       duckAnalytics,
 		duckAnalytics:        duckAnalytics,
+		signals:              newSignalRoom(pool, store, duckAnalytics, prices),
 		pricing:              prices,
 		aliases:              modelalias.New(cfg.modelAliases),
 		effortCap:            effortcap.New(cfg.maxReasoningEffortByUser, cfg.maxReasoningEffortByOrigin),
@@ -467,7 +467,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		return nil, fmt.Errorf("failed to start session broker: %w", err)
 	}
 	if getenv("PROXY_ENABLE_QUOTA_INTELLIGENCE", "1") != "0" {
-		h.startQuotaIntelligenceRefresher(shutdownCtx)
+		h.signals.startQuotaRefresher(shutdownCtx)
 	} else {
 		log.Printf("quota intelligence disabled by PROXY_ENABLE_QUOTA_INTELLIGENCE")
 	}
