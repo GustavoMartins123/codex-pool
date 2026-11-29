@@ -61,8 +61,10 @@ func (q *quotaIntelState) publish(snapshot quotaIntelligenceSnapshot) {
 	q.mu.Unlock()
 }
 
-func (h *proxyHandler) startQuotaIntelligenceRefresher(ctx context.Context) {
-	go h.refreshQuotaIntelligence()
+// startQuotaRefresher refreshes the quota intelligence now and then on every
+// interval until ctx ends.
+func (s *signalRoom) startQuotaRefresher(ctx context.Context) {
+	go s.refreshQuota()
 	go func() {
 		ticker := time.NewTicker(quotaIntelligenceRefreshInterval)
 		defer ticker.Stop()
@@ -71,36 +73,36 @@ func (h *proxyHandler) startQuotaIntelligenceRefresher(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				h.refreshQuotaIntelligence()
+				s.refreshQuota()
 			}
 		}
 	}()
 }
 
-func (h *proxyHandler) quotaIntelligenceSnapshot() quotaIntelligenceSnapshot {
-	if h == nil {
+func (s *signalRoom) quotaSnapshot() quotaIntelligenceSnapshot {
+	if s == nil {
 		return quotaIntelligenceSnapshot{}
 	}
-	return h.quotaIntel.current()
+	return s.quota.current()
 }
 
-func (h *proxyHandler) refreshQuotaIntelligence() {
-	if h == nil || h.store == nil {
+func (s *signalRoom) refreshQuota() {
+	if s == nil || s.usage == nil {
 		return
 	}
-	if !h.quotaIntel.tryBegin() {
+	if !s.quota.tryBegin() {
 		return
 	}
 	started := time.Now()
-	defer h.quotaIntel.end()
+	defer s.quota.end()
 
-	requests, err := h.store.getRecentRequestUsage(30)
+	requests, err := s.usage.getRecentRequestUsage(30)
 	if err != nil {
 		log.Printf("quota intelligence refresh failed: %v", err)
 		return
 	}
 	metadata := make(map[string]quotaAccountMeta)
-	for _, account := range h.pool.allAccounts() {
+	for _, account := range s.pool.allAccounts() {
 		account.mu.Lock()
 		metadata[account.ID] = quotaAccountMeta{
 			accountType:   string(account.Type),
@@ -110,11 +112,11 @@ func (h *proxyHandler) refreshQuotaIntelligence() {
 		account.mu.Unlock()
 	}
 	var costFor func(RequestUsage) (float64, error)
-	if h.pricing != nil {
-		costFor = h.pricing.CalculateCost
+	if s.pricing != nil {
+		costFor = s.pricing.CalculateCost
 	}
 	capacity, modelEfficiency, resetEvents := inferQuotaIntelligence(requests, metadata, costFor)
-	h.quotaIntel.publish(quotaIntelligenceSnapshot{
+	s.quota.publish(quotaIntelligenceSnapshot{
 		updatedAt:       time.Now().UTC(),
 		capacity:        capacity,
 		modelEfficiency: modelEfficiency,

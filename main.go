@@ -99,7 +99,7 @@ type proxyHandler struct {
 	refreshCoordinator accountRefreshCoordinator
 
 	usagePollMu sync.Mutex
-	quotaIntel  quotaIntelState
+	signals     *signalRoom
 
 	turnStates codexTurnStates
 
