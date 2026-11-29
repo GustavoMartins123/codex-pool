@@ -540,14 +540,7 @@ func (h *proxyHandler) handlePassportClientItem(w http.ResponseWriter, r *http.R
 		_ = h.passport.revokeClientConfigNonces(client.ID)
 		httpwire.RespondJSON(w, map[string]any{"id": client.ID, "label": client.Label, "expires_at": client.ExpiresAt})
 	case r.Method == http.MethodPost && action == "setup-link":
-		h.passport.mu.RLock()
-		stored := h.passport.clients[clientID]
-		var client *ClientCredential
-		if stored != nil {
-			copy := *stored
-			client = &copy
-		}
-		h.passport.mu.RUnlock()
+		client := h.passport.client(clientID)
 		if client == nil || client.PrincipalID != principal.ID || client.Status != "active" {
 			httpwire.RespondJSONError(w, http.StatusNotFound, "client credential not found")
 			return

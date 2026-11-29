@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/httpwire"
-	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/pooltoken"
 )
 
@@ -369,15 +368,7 @@ func (h *proxyHandler) clearAllRateLimits(w http.ResponseWriter, r *http.Request
 func (h *proxyHandler) purgeAnonymousUsers(w http.ResponseWriter, r *http.Request) {
 	allowed := make(map[string]bool)
 	if h.passport != nil {
-		h.passport.mu.RLock()
-		for principalID, principal := range h.passport.principals {
-			allowed[principalID] = true
-			_ = principal
-		}
-		for _, client := range h.passport.clients {
-			allowed[poolid.Join(client.PrincipalID, client.ID)] = true
-		}
-		h.passport.mu.RUnlock()
+		allowed = h.passport.usageIdentities()
 	}
 
 	deleted, err := h.store.purgeNonPoolUsers(allowed)

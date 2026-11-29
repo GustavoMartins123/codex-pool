@@ -539,6 +539,47 @@ func (p *PassportStore) principal(id string) *Principal {
 	return &cp
 }
 
+// client returns a copy of the client credential with the given ID, or nil.
+func (p *PassportStore) client(id string) *ClientCredential {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	x := p.clients[id]
+	if x == nil {
+		return nil
+	}
+	cp := *x
+	return &cp
+}
+
+// clientsOf returns copies of the principal's client credentials.
+func (p *PassportStore) clientsOf(principalID string) []*ClientCredential {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]*ClientCredential, 0, 4)
+	for _, c := range p.clients {
+		if c.PrincipalID == principalID {
+			cp := *c
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
+// usageIdentities returns every identity usage can be recorded under: each
+// principal ID and each principal/client pair.
+func (p *PassportStore) usageIdentities() map[string]bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	identities := make(map[string]bool, len(p.principals)+len(p.clients))
+	for principalID := range p.principals {
+		identities[principalID] = true
+	}
+	for _, client := range p.clients {
+		identities[poolid.Join(client.PrincipalID, client.ID)] = true
+	}
+	return identities
+}
+
 // guestSponsorUnavailable reports whether a guest pass lost its authority
 // because the member or operator who issued it is suspended or expired. The
 // check runs at authentication time, so reactivating the sponsor restores the
