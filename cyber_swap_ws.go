@@ -528,7 +528,7 @@ func pumpFrames(
 				}
 			}
 			if debug {
-				logRelayFrame(logLabel, label, frame.msgType, data)
+				logRelayFrame(ctx, logLabel, label, frame.msgType, data)
 			}
 			if err := dst.Write(writeCtx, frame.msgType, data); err != nil {
 				return fmt.Errorf("%s write: %w", label, err)

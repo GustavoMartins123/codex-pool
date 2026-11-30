@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -129,7 +128,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 				refreshFailed = true
 			}
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] refresh %s failed before websocket request: %v", reqID, acc.ID, err)
+				logger.WarnContext(r.Context(), "refresh failed before websocket request", "account", acc.ID, "error", err)
 			}
 		}
 	}
@@ -180,11 +179,11 @@ func (h *proxyHandler) proxyRequestWebSocket(
 	}
 
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] websocket tunnel -> %s (account=%s)", reqID, outURL.String(), acc.ID)
+		logger.InfoContext(r.Context(), "websocket tunnel", "url", outURL.String(), "account", acc.ID)
 	}
 
 	cyberPinned := false
-	relayLabel := fmt.Sprintf("%s account=%s", reqID, acc.ID)
+	relayLabel := acc.ID
 	readLimit := effectiveWebSocketReadLimit(accountType, h.cfg.websocketReadLimit)
 	downstreamHeartbeatInterval := time.Duration(0)
 	if provider.WireFormat() == WireResponses {
@@ -234,7 +233,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 			h.recent.Add(swap.err.Error())
 			h.metrics.inc("error", finalAcc.ID)
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] websocket tunnel error (account=%s): %v", reqID, finalAcc.ID, swap.err)
+				logger.WarnContext(r.Context(), "websocket tunnel error", "account", finalAcc.ID, "error", swap.err)
 			}
 			return
 		}
@@ -274,7 +273,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 		h.recent.Add(err.Error())
 		h.metrics.inc("error", acc.ID)
 		if h.cfg.debug.Load() {
-			log.Printf("[%s] websocket tunnel error (account=%s): %v", reqID, acc.ID, err)
+			logger.WarnContext(r.Context(), "websocket tunnel error", "account", acc.ID, "error", err)
 		}
 		return
 	}
@@ -307,7 +306,7 @@ func (h *proxyHandler) applyWebSocketStatusEffects(reqID string, acc *Account, u
 		markedDead, _ := applyProxyAuthFailure(acc, refreshFailed, h.registry)
 		if markedDead {
 			if err := saveAccount(h.pool.antigravity, acc); err != nil {
-				log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
+				logger.Warn("failed to save dead account", "request_id", reqID, "account", acc.ID, "error", err)
 			}
 		}
 	case statusCode == http.StatusSwitchingProtocols || (statusCode >= 200 && statusCode < 300):
@@ -362,7 +361,7 @@ func (h *proxyHandler) proxyPassthroughWebSocket(
 	}
 
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] passthrough websocket tunnel -> %s", reqID, outURL.String())
+		logger.InfoContext(r.Context(), "passthrough websocket tunnel", "url", outURL.String())
 	}
 
 	readLimit := effectiveWebSocketReadLimit(providerType, h.cfg.websocketReadLimit)
@@ -375,7 +374,7 @@ func (h *proxyHandler) proxyPassthroughWebSocket(
 		DownstreamHeartbeatInterval: downstreamHeartbeatInterval,
 		ReadLimit:                   readLimit,
 		CompressionEnabled:          h.cfg.websocketCompression,
-		LogLabel:                    reqID + " passthrough",
+		LogLabel:                    "passthrough",
 		Debug:                       h.cfg.debug.Load(),
 	}
 	if providerType == AccountTypeCodex {
@@ -404,7 +403,7 @@ func (h *proxyHandler) proxyPassthroughWebSocket(
 		h.recent.Add(err.Error())
 		h.metrics.inc("error", "passthrough")
 		if h.cfg.debug.Load() {
-			log.Printf("[%s] passthrough websocket tunnel error: %v", reqID, err)
+			logger.WarnContext(r.Context(), "passthrough websocket tunnel error", "error", err)
 		}
 		return
 	}
@@ -522,7 +521,7 @@ func relayWebSocket(
 		defer opts.Registry.Unregister(session)
 	}
 
-	log.Printf("[ws-relay %s] connected to %s, relaying messages", opts.LogLabel, wsURL.Host)
+	logger.InfoContext(ctx, "websocket relay connected", "relay", opts.LogLabel, "host", wsURL.Host)
 
 	relayCtx, relayCancel := context.WithCancel(ctx)
 	defer relayCancel()
@@ -658,7 +657,7 @@ func relayMessages(ctx context.Context, src *websocket.Conn, dst *webSocketWrite
 			}
 		}
 		if debug {
-			logRelayFrame(logLabel, label, msgType, data)
+			logRelayFrame(ctx, logLabel, label, msgType, data)
 		}
 		if err := dst.Write(ctx, msgType, data); err != nil {
 			return fmt.Errorf("%s write: %w", label, err)
@@ -691,9 +690,9 @@ func relayMessagesStreaming(ctx context.Context, src *websocket.Conn, dst *webSo
 	}
 }
 
-func logRelayFrame(logLabel, label string, msgType websocket.MessageType, data []byte) {
+func logRelayFrame(ctx context.Context, logLabel, label string, msgType websocket.MessageType, data []byte) {
 	if mayHaveContext(data) {
-		log.Printf("[ws-relay %s] %s: type=%v len=%d", logLabel, label, msgType, len(data))
+		logger.InfoContext(ctx, "websocket relay frame", "relay", logLabel, "direction", label, "type", msgType.String(), "len", len(data))
 		return
 	}
 	summary := data
@@ -702,5 +701,6 @@ func logRelayFrame(logLabel, label string, msgType websocket.MessageType, data [
 		summary = summary[:200]
 		suffix = "..."
 	}
-	log.Printf("[ws-relay %s] %s: type=%v len=%d %s%s", logLabel, label, msgType, len(data), string(summary), suffix)
+	logger.InfoContext(ctx, "websocket relay frame", "relay", logLabel, "direction", label, "type", msgType.String(), "len", len(data),
+		"summary", string(summary)+suffix)
 }
