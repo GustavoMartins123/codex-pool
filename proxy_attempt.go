@@ -8,14 +8,11 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"strings"
-	"time"
 
 	"codex-pool-proxy/internal/claudecode"
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
-	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -101,22 +98,25 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 	contextObject, _ := in.Context().Value(contextFrameKey{}).(map[string]any)
 
 	attempt := &accountAttempt{
-		h:              h,
-		ctx:            ctx,
-		in:             in,
-		targetBase:     targetBase,
-		outURL:         outURL,
-		provider:       provider,
-		acc:            acc,
-		reqID:          reqID,
-		translateDir:   translateDir,
-		requestedModel: requestedModel,
-		userID:         userID,
-		conversationID: conversationID,
-		preparation:    preparation,
-		contextBody:    contextBody,
-		contextObject:  contextObject,
-		body:           bodyBytes,
+		h:                    h,
+		ctx:                  ctx,
+		in:                   in,
+		targetBase:           targetBase,
+		outURL:               outURL,
+		provider:             provider,
+		acc:                  acc,
+		reqID:                reqID,
+		translateDir:         translateDir,
+		requestedModel:       requestedModel,
+		userID:               userID,
+		conversationID:       conversationID,
+		preparation:          preparation,
+		contextBody:          contextBody,
+		contextObject:        contextObject,
+		body:                 bodyBytes,
+		originID:             originID,
+		rawIncomingBody:      rawIncomingBody,
+		claudeToolNameMapper: claudeToolNameMapper,
 	}
 	buildReq := attempt.buildUpstreamRequest
 
@@ -152,83 +152,9 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 
 	// If we got a 401/403, try to refresh and retry on the *same* account once.
 	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && !h.cfg.disableRefresh {
-		if provider.WireFormat() == WireResponses && upstreamTokenRevoked(resp) {
-			h.pool.disableAccountPermanently(acc, reqID, "upstream token revoked")
-			refreshFailed = true
-		}
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		_ = resp.Body.Close()
-		resp.Body = io.NopCloser(bytes.NewReader(errBody))
-		// Log the error response body for debugging
-		if h.cfg.debug.Load() {
-			decompressed := httpwire.BodyForInspection(nil, errBody)
-			log.Printf("[%s] got %d from upstream, body: %s", reqID, resp.StatusCode, logredact.SafeText(decompressed))
-		}
-		acc.mu.Lock()
-		hasRefresh := acc.RefreshToken != ""
-		acc.mu.Unlock()
-		if hasRefresh {
-			if err := h.refresher().refreshAfterAuthFailure(ctx, acc); err == nil {
-				outReq, err = buildReq()
-				if err != nil {
-					if provider.Type() == AccountTypeClaude && h.cfg.claudeTraceEnabled() {
-						h.writeClaudeTrace(reqID, "pool", userID, originID, acc, in, rawIncomingBody, nil, attempt.body, nil, translateDir, nil, err.Error())
-					}
-					return nil, nil, false, err
-				}
-				if h.cfg.debug.Load() {
-					acc.mu.Lock()
-					log.Printf("[%s] retry after refresh -> %s %s (account=%s account_id=%s)", reqID, outReq.Method, outReq.URL.String(), acc.ID, acc.codex.AccountID)
-					acc.mu.Unlock()
-				}
-				resp, err = h.policyRoundTrip(outReq, provider.Type(), policyAdmissionFromRequest(in))
-				captureCodexResponseState(h.pool.antigravity, acc, resp, reqID)
-				if resp != nil && len(claudeToolNameMapper) > 0 {
-					resp.Header.Del("Content-Length")
-					resp.Body = claudecode.NewToolNameReadCloser(resp.Body, claudeToolNameMapper)
-				}
-				if err != nil {
-					if provider.Type() == AccountTypeClaude && h.cfg.claudeTraceEnabled() {
-						h.writeClaudeTrace(reqID, "pool", userID, originID, acc, in, rawIncomingBody, outReq, attempt.body, resp, translateDir, nil, err.Error())
-					}
-					acc.mu.Lock()
-					acc.Penalty += 0.2
-					acc.mu.Unlock()
-					return nil, nil, false, err
-				}
-				// Log response after retry
-				if h.cfg.debug.Load() && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-					retryErrBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-					_ = resp.Body.Close()
-					decompressed := httpwire.BodyForInspection(nil, retryErrBody)
-					log.Printf("[%s] after refresh retry got %d, body: %s", reqID, resp.StatusCode, logredact.SafeText(decompressed))
-					// Recreate body for downstream processing
-					resp.Body = io.NopCloser(bytes.NewReader(retryErrBody))
-				}
-				// Refresh succeeded - if we still get 401/403 after refresh,
-				// the account is truly dead (fresh token still rejected)
-			} else {
-				errStr := err.Error()
-				if errclass.IsRateLimit(err) {
-					acc.applyRateLimit(nil, h.cfg.debug.Load())
-				} else if isPermanentRefreshTokenError(err) {
-					if retireAfterRefreshFail(acc, err, time.Now()) {
-						persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")
-					} else {
-						markAccountNeedsLogin(h.pool.antigravity, acc, errStr)
-					}
-					refreshFailed = true
-				} else if !strings.Contains(errStr, "rate limited") {
-					// Other non-rate-limited failures also count as refresh failed
-					refreshFailed = true
-				}
-				if h.cfg.debug.Load() {
-					log.Printf("[%s] refresh failed for %s: %v (refreshFailed=%v)", reqID, acc.ID, err, refreshFailed)
-				}
-			}
-		} else {
-			// No refresh token available - can't recover from 401/403
-			refreshFailed = true
+		outReq, resp, refreshFailed, err = attempt.retryAfterAuthFailure(outReq, resp)
+		if err != nil {
+			return nil, nil, false, err
 		}
 	}
 

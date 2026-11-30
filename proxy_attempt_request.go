@@ -20,10 +20,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// accountAttempt holds what one account attempt needs to build its upstream
-// request. body is the attempt's current request body: each build starts from
-// it and leaves the final bytes there, where the trace and the response sample
-// read them.
+// accountAttempt holds what one account attempt needs to build, send and
+// retry its upstream request. body is the attempt's current request body: each
+// build starts from it and leaves the final bytes there, where the trace and
+// the response sample read them.
 type accountAttempt struct {
 	h              *proxyHandler
 	ctx            context.Context
@@ -41,6 +41,10 @@ type accountAttempt struct {
 	contextBody    []byte
 	contextObject  map[string]any
 	body           []byte
+
+	originID             string
+	rawIncomingBody      []byte
+	claudeToolNameMapper map[string]string
 }
 
 // upstreamAttemptURL is the upstream URL of an attempt: the provider's path
