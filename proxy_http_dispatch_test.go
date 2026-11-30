@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/recenterrors"
+	"codex-pool-proxy/internal/requestlog"
 )
 
 // dispatchReply is one scripted upstream answer for a Codex account.
@@ -275,5 +276,111 @@ func TestDispatchRouteTraceRecordsUpstreamStatus(t *testing.T) {
 	trace := fx.trace(t, rr)
 	if trace.AccountID != "only" || trace.Attempts != 1 || trace.StatusCode != http.StatusServiceUnavailable || trace.Error != "" {
 		t.Fatalf("trace account=%q attempts=%d status=%d error=%q", trace.AccountID, trace.Attempts, trace.StatusCode, trace.Error)
+	}
+}
+
+func newDispatchTraceHandler(accounts ...*Account) *proxyHandler {
+	return &proxyHandler{
+		cfg:         &config{},
+		pool:        newPoolState(accounts, false),
+		routeTraces: newRouteTraceStore(8),
+		metrics:     newMetrics(),
+	}
+}
+
+func dispatchTraceInputs(reqID string) proxyHTTPDispatch {
+	return proxyHTTPDispatch{response: proxyHTTPResponse{
+		accountType: AccountTypeCodex, requestID: reqID, userID: "trace-user", originIP: "203.0.113.9",
+		model: "gpt-5.5", runtime: requestlog.System(), startedAt: time.Now().Add(-50 * time.Millisecond),
+	}}
+}
+
+func TestStartDispatchRouteTraceRecordsSelection(t *testing.T) {
+	acc := dispatchCodexAccount("picked", 0.1)
+	h := newDispatchTraceHandler(acc)
+	inputs := dispatchTraceInputs("req-trace")
+	selection := routeSelection{Policy: "balanced", Reasons: []string{"affinity", "quota_headroom"}, Score: 0.4}
+	w := httptest.NewRecorder()
+
+	trace := h.startDispatchRouteTrace(w, inputs, selection, acc, 3)
+
+	stored, ok := h.routeTraces.Get("req-trace")
+	if !ok || stored != trace {
+		t.Fatalf("trace was not recorded under its request id")
+	}
+	if trace.AccountID != "picked" || trace.Attempts != 3 || trace.Policy != "balanced" || trace.Score != 0.4 ||
+		trace.UserID != "trace-user" || trace.ClientIP != "203.0.113.9" || trace.Selected.Model != "gpt-5.5" {
+		t.Fatalf("trace = %+v", trace)
+	}
+	if trace.Experiment != "" || trace.Transition != nil {
+		t.Fatalf("unexpected experiment %q or transition %+v", trace.Experiment, trace.Transition)
+	}
+	headers := w.Header()
+	if headers.Get("X-Pool-Reason") != "quota_headroom" || headers.Get("X-Pool-Attempt") != "3" ||
+		headers.Get("X-Pool-Route") != "balanced" || headers.Get("X-Pool-Request-Id") != "req-trace" ||
+		headers.Get("X-Pool-Circuit-State") != trace.CircuitState || trace.CircuitState == "" {
+		t.Fatalf("headers = %v", headers)
+	}
+}
+
+// A pool auto decision replaces the policy and score and leads the reasons,
+// while the reason header keeps the account selection's own reason.
+func TestStartDispatchRouteTraceAnnotatesAutoDecisionAndExperiment(t *testing.T) {
+	acc := dispatchCodexAccount("picked", 0.1)
+	h := newDispatchTraceHandler(acc)
+	inputs := dispatchTraceInputs("req-auto")
+	inputs.autoDecision = &AutoDecision{Profile: "fast", Explanation: []string{"lowest latency"}, Score: 0.9}
+	inputs.experiment = &experimentAssignment{Name: "canary", Variant: "candidate"}
+	w := httptest.NewRecorder()
+
+	trace := h.startDispatchRouteTrace(w, inputs, routeSelection{Policy: "balanced", Reasons: []string{"quota_headroom"}, Score: 0.4}, acc, 1)
+
+	if trace.Policy != "pool_auto:fast" || trace.Score != 0.9 || strings.Join(trace.Reasons, ",") != "lowest latency,quota_headroom" {
+		t.Fatalf("policy=%q score=%v reasons=%v", trace.Policy, trace.Score, trace.Reasons)
+	}
+	if trace.Experiment != "canary" || trace.Variant != "candidate" {
+		t.Fatalf("experiment=%q variant=%q", trace.Experiment, trace.Variant)
+	}
+	if w.Header().Get("X-Pool-Route") != "pool_auto:fast" || w.Header().Get("X-Pool-Reason") != "quota_headroom" {
+		t.Fatalf("headers = %v", w.Header())
+	}
+}
+
+func TestStartDispatchRouteTraceDefaultsReason(t *testing.T) {
+	acc := dispatchCodexAccount("picked", 0.1)
+	h := newDispatchTraceHandler(acc)
+	w := httptest.NewRecorder()
+	h.startDispatchRouteTrace(w, dispatchTraceInputs("req-reason"), routeSelection{Policy: "balanced"}, acc, 1)
+	if got := w.Header().Get("X-Pool-Reason"); got != "balanced" {
+		t.Fatalf("X-Pool-Reason = %q, want balanced", got)
+	}
+}
+
+func TestFinishDispatchRouteTraceRecordsStatus(t *testing.T) {
+	acc := dispatchCodexAccount("picked", 0.1)
+	h := newDispatchTraceHandler(acc)
+	inputs := dispatchTraceInputs("req-status")
+	trace := &RouteTrace{RequestID: "req-status", AccountID: acc.ID}
+
+	h.finishDispatchRouteTrace(trace, inputs.response, acc, 1, &http.Response{StatusCode: http.StatusServiceUnavailable}, nil)
+
+	if trace.StatusCode != http.StatusServiceUnavailable || trace.Error != "" || trace.DurationMs < 50 {
+		t.Fatalf("trace status=%d error=%q duration=%v", trace.StatusCode, trace.Error, trace.DurationMs)
+	}
+	if stored, ok := h.routeTraces.Get("req-status"); !ok || stored != trace {
+		t.Fatal("finished trace was not recorded")
+	}
+}
+
+func TestFinishDispatchRouteTraceRecordsError(t *testing.T) {
+	acc := dispatchCodexAccount("picked", 0.1)
+	h := newDispatchTraceHandler(acc)
+	inputs := dispatchTraceInputs("req-error")
+	trace := &RouteTrace{RequestID: "req-error", AccountID: acc.ID}
+
+	h.finishDispatchRouteTrace(trace, inputs.response, acc, 2, nil, errors.New("connection reset"))
+
+	if trace.StatusCode != 0 || trace.Error != "connection reset" || trace.DurationMs < 50 {
+		t.Fatalf("trace status=%d error=%q duration=%v", trace.StatusCode, trace.Error, trace.DurationMs)
 	}
 }
