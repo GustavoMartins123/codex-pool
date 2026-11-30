@@ -340,49 +340,10 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 	}
 
-	// conversation_id usually comes from request JSON (Codex often includes it).
-	inspect := bodyBytes
-	if len(inspect) == 0 {
-		inspect = bodySample
-	}
-	inspect = httpwire.BodyForInspection(r, inspect)
-	var originalObject map[string]any
-	originalJSONErr := json.Unmarshal(inspect, &originalObject)
-	if originalJSONErr != nil {
-		originalObject = nil
-	}
-	// Capture client intent before normalization forces upstream streaming or
-	// removes metadata. Routing and timeout must describe the original request.
-	originalModel, _ := originalObject["model"].(string)
-	originalModel = strings.TrimSpace(originalModel)
-	originalStream, _ := originalObject["stream"].(bool)
-	intent := requesttimeout.Intent{Stream: originalStream, Image: requestjson.HasImageGenerationTool(originalObject)}
-	conversationID := requestjson.ConversationIDFromObject(originalObject)
-	if conversationID == "" {
-		conversationID = extractConversationIDFromHeaders(r.Header)
-	}
-	// Use Claude Code session ID as fallback for conversation stickiness
-	if conversationID == "" {
-		for _, key := range []string{"X-Claude-Code-Session-Id", "x-claude-code-session-id"} {
-			if v := strings.TrimSpace(r.Header.Get(key)); v != "" {
-				conversationID = v
-				break
-			}
-		}
-	}
-	if conversationID == "" {
-		conversationID = derivedGeminiConversationID(r.URL.Path, userID, originalObject)
-	}
-	if countTokens {
-		// Counting does not advance a conversation or switch its provider.
-		conversationID = ""
-	}
-	// Traffic-experiment legs run in their own conversation namespace: they
-	// may never pin, rewrite handoff state, or append assistant history to
-	// the production conversation.
-	if internalShadow && conversationID != "" {
-		conversationID = "shadow:" + shadow.experiment + "\x00" + conversationID
-	}
+	inspection := inspectProxyRequest(r, bodyBytes, bodySample, userID, countTokens, shadow, internalShadow)
+	inspect, originalObject, originalJSONErr := inspection.body, inspection.object, inspection.jsonErr
+	originalModel, originalStream, intent := inspection.model, inspection.stream, inspection.intent
+	conversationID := inspection.conversationID
 	if h.cfg.debug.Load() && conversationID == "" && originalJSONErr == nil {
 		keys := make([]string, 0, len(originalObject))
 		for key := range originalObject {
@@ -394,14 +355,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 		log.Printf("[%s] conv_id empty; top-level keys (first %d): %s", reqID, len(keys), strings.Join(keys, ","))
 	}
-	requestedModel := originalModel
-	if countTokens && r.URL.Path == "/v1internal:countTokens" {
-		request, _ := originalObject["request"].(map[string]any)
-		model, _ := request["model"].(string)
-		requestedModel = strings.TrimPrefix(model, "models/")
-	} else if countTokens || requestedModel == "" {
-		requestedModel = antigravityModelFromGeminiPath(r.URL.Path)
-	}
+	requestedModel := inspection.requestedModel
 	if h.pool != nil {
 		requestedModel = antigravityTieredModel(h.pool.antigravity, requestedModel, bodyBytes)
 	}
