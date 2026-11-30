@@ -188,26 +188,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 			respondPolicyError(w, policyBlocked)
 			return
 		}
-		attemptEnded := rt.Now()
-		reqDuration := attemptEnded.Sub(start)
-		trace.DurationMs = float64(reqDuration.Milliseconds())
-		if resp != nil {
-			trace.StatusCode = resp.StatusCode
-			if trace.Transition != nil {
-				h.contextHandoff.MarkTransitionOutcome(conversationScopedKey(userID, conversationID), trace.Transition.Epoch, resp.StatusCode, "", false)
-				trace.Transition.StatusCode = resp.StatusCode
-			}
-			h.pool.recordRoutingOutcome(acc.ID, reqDuration, 0, resp.StatusCode, attemptEnded)
-		} else if err != nil {
-			h.pool.recordRoutingOutcome(acc.ID, reqDuration, 0, http.StatusServiceUnavailable, attemptEnded)
-		}
-		if err != nil {
-			trace.Error = err.Error()
-		}
-		h.routeTraces.Record(trace)
-		if resp != nil {
-			h.metrics.recordPerformance(string(accountType), requestedModel, float64(reqDuration.Milliseconds()), float64(reqDuration.Milliseconds())*0.4, float64(reqDuration.Milliseconds())*0.2, 0, resp.StatusCode, attempt-1, false)
-		}
+		h.finishDispatchRouteTrace(trace, inputs.response, acc, attempt, resp, err)
 
 		reqCaps := extractRequestCapabilities(r.URL.Path, inputs.body, r.Header)
 		if err != nil {
@@ -468,6 +449,35 @@ func (h *proxyHandler) startDispatchRouteTrace(w http.ResponseWriter, inputs pro
 	setPoolRouteHeaders(w.Header(), string(accountType), requestedModel, selection.Policy, primaryReason, attempt, reqID)
 	w.Header().Set("X-Pool-Circuit-State", circuitState)
 	return trace
+}
+
+// finishDispatchRouteTrace completes an attempt's route trace with its
+// duration, status and error, and feeds the routing outcome and performance
+// metrics.
+func (h *proxyHandler) finishDispatchRouteTrace(trace *RouteTrace, response proxyHTTPResponse, acc *Account, attempt int, resp *http.Response, err error) {
+	accountType, userID, conversationID, requestedModel := response.accountType, response.userID, response.conversationID, response.model
+	rt, start := response.runtime, response.startedAt
+
+	attemptEnded := rt.Now()
+	reqDuration := attemptEnded.Sub(start)
+	trace.DurationMs = float64(reqDuration.Milliseconds())
+	if resp != nil {
+		trace.StatusCode = resp.StatusCode
+		if trace.Transition != nil {
+			h.contextHandoff.MarkTransitionOutcome(conversationScopedKey(userID, conversationID), trace.Transition.Epoch, resp.StatusCode, "", false)
+			trace.Transition.StatusCode = resp.StatusCode
+		}
+		h.pool.recordRoutingOutcome(acc.ID, reqDuration, 0, resp.StatusCode, attemptEnded)
+	} else if err != nil {
+		h.pool.recordRoutingOutcome(acc.ID, reqDuration, 0, http.StatusServiceUnavailable, attemptEnded)
+	}
+	if err != nil {
+		trace.Error = err.Error()
+	}
+	h.routeTraces.Record(trace)
+	if resp != nil {
+		h.metrics.recordPerformance(string(accountType), requestedModel, float64(reqDuration.Milliseconds()), float64(reqDuration.Milliseconds())*0.4, float64(reqDuration.Milliseconds())*0.2, 0, resp.StatusCode, attempt-1, false)
+	}
 }
 
 type proxyHTTPAccountRouting struct {
