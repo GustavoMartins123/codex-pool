@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/clientip"
 )
 
 // admissionRequest builds a request carrying subject's pool credential and
@@ -142,5 +144,48 @@ func TestAdmitProxyRequestWithoutPassport(t *testing.T) {
 	_, _, _, ok := h.admitProxyRequest(w, r, proxyCaller{userID: "user", principalID: "user", clientID: "client"}, trafficShadowIdentity{}, false)
 	if ok || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "passport unavailable") {
 		t.Fatalf("ok=%v status = %d body = %s", ok, w.Code, w.Body.String())
+	}
+}
+
+func TestRecordRequestOrigin(t *testing.T) {
+	for _, privacy := range []bool{false, true} {
+		h := &proxyHandler{cfg: &config{ipPrivacy: privacy}, store: testUsageStore(t)}
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		r.Header.Set("User-Agent", "origin-test-agent")
+		r = clientip.With(r, "203.0.113.7")
+		originID, originIP := h.recordRequestOrigin(r, "origin-user")
+		if originID != clientip.OriginID(r, h.originHashSalt()) || !strings.HasPrefix(originID, "ip_") || originIP != "203.0.113.7" {
+			t.Fatalf("privacy=%v origin = %q, %q", privacy, originID, originIP)
+		}
+		var stored []OriginMetadata
+		eventually(t, "origin metadata", func() bool {
+			var err error
+			stored, err = h.store.getAllOriginMetadata()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(stored) > 0
+		})
+		wantIP := "203.0.113.7"
+		if privacy {
+			wantIP = ""
+		}
+		got := stored[0]
+		if len(stored) != 1 || got.OriginID != originID || got.RawIP != wantIP || got.LastUserID != "origin-user" || got.LastUserAgent != "origin-test-agent" || got.LastPath != "/v1/chat/completions" {
+			t.Fatalf("privacy=%v stored = %+v", privacy, stored)
+		}
+	}
+}
+
+func TestRecordRequestOriginWithoutClientIP(t *testing.T) {
+	h := &proxyHandler{cfg: &config{}, store: testUsageStore(t)}
+	originID, originIP := h.recordRequestOrigin(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "origin-user")
+	if originID != "" || originIP != "" {
+		t.Fatalf("origin = %q, %q without a client IP", originID, originIP)
+	}
+	// Without a store the origin is still reported.
+	h.store = nil
+	if originID, _ := h.recordRequestOrigin(clientip.With(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "203.0.113.7"), "origin-user"); originID == "" {
+		t.Fatal("no origin without a store")
 	}
 }
