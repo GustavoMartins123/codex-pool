@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -31,71 +30,11 @@ import (
 
 func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqID string, rt requestlog.Runtime) {
 	start := rt.Now()
-	authHeader := r.Header.Get("Authorization")
-
-	// codex_apps MCP and other noop paths must never require a pool token.
-	// ServeHTTP already routes these, but keep a guard here in case a future
-	// caller reaches proxyRequest with a rewritten / stripped path.
-	if shouldNoopCodexPath(r.URL.Path) {
-		serveNoopCodexPath(w, r)
+	caller, ok := h.authenticateProxyCaller(w, r, reqID, start, rt)
+	if !ok {
 		return
 	}
-	if isCodexResetCreditsPath(r.URL.Path) {
-		servePoolCodexResetCredits(w, r)
-		return
-	}
-
-	// Every pool credential path shares one parser and one live authorization check.
-	userID, principalID, clientID, credentialKind, credentialAllowed := h.authorizePoolCredentialRequest(r)
-	if credentialKind != "" && !credentialAllowed {
-		if isContextRequestPath(r.URL.Path) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `{"error":{"message":"Pool credential rejected. Sign in again."}}`)
-			return
-		}
-		http.Error(w, "pool credential revoked, expired, or unknown", http.StatusForbidden)
-		return
-	}
-	if userID != "" && h.cfg.debug.Load() {
-		rt.LogRequest(r.Context(), reqID, "pool user request",
-			slog.String("credential_kind", credentialKind), slog.String("user_id", userID))
-	}
-
-	// Check if this looks like a real provider credential that should be passed through.
-	// When Passport authentication is active, passthrough requests must be authorized
-	// by a valid pool credential (e.g. via X-Pool-Token, session cookie, or admin token)
-	// so the server is not exploited as an anonymous open egress proxy.
-	if isProviderCred, providerType := looksLikeProviderCredential(authHeader); isProviderCred {
-		isAuthorized := userID != "" || h.isOperatorOrAdmin(r)
-		if !isAuthorized && h.passport != nil {
-			if principal, _ := h.passport.authenticate(r); principal != nil && principal.Kind != PrincipalGuest {
-				isAuthorized = true
-				userID = principal.ID
-			}
-		}
-		if !isAuthorized {
-			http.Error(w, "unauthorized: passthrough requests require a valid pool credential", http.StatusUnauthorized)
-			return
-		}
-		if h.cfg.debug.Load() {
-			rt.LogRequest(r.Context(), reqID, "provider passthrough request", slog.String("provider", string(providerType)))
-		}
-		h.proxyPassthrough(w, r, reqID, providerType, start, rt)
-		return
-	}
-
-	// Reject unauthenticated requests - require a valid pool token
-	if userID == "" {
-		if isContextRequestPath(r.URL.Path) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, `{"error":{"message":"Sign in with a valid pool credential."}}`)
-			return
-		}
-		http.Error(w, "unauthorized: valid pool token required", http.StatusUnauthorized)
-		return
-	}
+	userID, principalID, clientID := caller.userID, caller.principalID, caller.clientID
 	shadow, internalShadow := trafficShadowFromRequest(r)
 	if internalShadow && shadow.principal != userID {
 		http.Error(w, "traffic shadow principal mismatch", http.StatusForbidden)
@@ -340,49 +279,10 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 	}
 
-	// conversation_id usually comes from request JSON (Codex often includes it).
-	inspect := bodyBytes
-	if len(inspect) == 0 {
-		inspect = bodySample
-	}
-	inspect = httpwire.BodyForInspection(r, inspect)
-	var originalObject map[string]any
-	originalJSONErr := json.Unmarshal(inspect, &originalObject)
-	if originalJSONErr != nil {
-		originalObject = nil
-	}
-	// Capture client intent before normalization forces upstream streaming or
-	// removes metadata. Routing and timeout must describe the original request.
-	originalModel, _ := originalObject["model"].(string)
-	originalModel = strings.TrimSpace(originalModel)
-	originalStream, _ := originalObject["stream"].(bool)
-	intent := requesttimeout.Intent{Stream: originalStream, Image: requestjson.HasImageGenerationTool(originalObject)}
-	conversationID := requestjson.ConversationIDFromObject(originalObject)
-	if conversationID == "" {
-		conversationID = extractConversationIDFromHeaders(r.Header)
-	}
-	// Use Claude Code session ID as fallback for conversation stickiness
-	if conversationID == "" {
-		for _, key := range []string{"X-Claude-Code-Session-Id", "x-claude-code-session-id"} {
-			if v := strings.TrimSpace(r.Header.Get(key)); v != "" {
-				conversationID = v
-				break
-			}
-		}
-	}
-	if conversationID == "" {
-		conversationID = derivedGeminiConversationID(r.URL.Path, userID, originalObject)
-	}
-	if countTokens {
-		// Counting does not advance a conversation or switch its provider.
-		conversationID = ""
-	}
-	// Traffic-experiment legs run in their own conversation namespace: they
-	// may never pin, rewrite handoff state, or append assistant history to
-	// the production conversation.
-	if internalShadow && conversationID != "" {
-		conversationID = "shadow:" + shadow.experiment + "\x00" + conversationID
-	}
+	inspection := inspectProxyRequest(r, bodyBytes, bodySample, userID, countTokens, shadow, internalShadow)
+	inspect, originalObject, originalJSONErr := inspection.body, inspection.object, inspection.jsonErr
+	originalModel, originalStream, intent := inspection.model, inspection.stream, inspection.intent
+	conversationID := inspection.conversationID
 	if h.cfg.debug.Load() && conversationID == "" && originalJSONErr == nil {
 		keys := make([]string, 0, len(originalObject))
 		for key := range originalObject {
@@ -394,14 +294,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 		log.Printf("[%s] conv_id empty; top-level keys (first %d): %s", reqID, len(keys), strings.Join(keys, ","))
 	}
-	requestedModel := originalModel
-	if countTokens && r.URL.Path == "/v1internal:countTokens" {
-		request, _ := originalObject["request"].(map[string]any)
-		model, _ := request["model"].(string)
-		requestedModel = strings.TrimPrefix(model, "models/")
-	} else if countTokens || requestedModel == "" {
-		requestedModel = antigravityModelFromGeminiPath(r.URL.Path)
-	}
+	requestedModel := inspection.requestedModel
 	if h.pool != nil {
 		requestedModel = antigravityTieredModel(h.pool.antigravity, requestedModel, bodyBytes)
 	}
@@ -621,7 +514,6 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	// --- Format translation: detect mismatch between client format and provider format ---
 	sourceFormat := detectRequestFormat(r.URL.Path)
 	targetFormat := requestFormatForCodec(provider)
-	translateDir := wire.TranslateNone
 	var qwenResponses *qwenResponsesRequest
 	if accountType == AccountTypeQwen && codexrequest.IsResponsesPath(r.URL.Path) {
 		qwenResponses, err = prepareQwenResponsesRequest(r.URL.Path, bodyBytes, requestedModel)
@@ -632,100 +524,23 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		bodyBytes = qwenResponses.Body
 		r.URL.Path = "/v1/chat/completions"
 	}
-	if sourceFormat != wire.FormatUnknown && targetFormat != wire.FormatUnknown && sourceFormat != targetFormat {
-		if sourceFormat == wire.FormatClaude && targetFormat == wire.FormatOpenAI {
-			// Codex backend uses Responses API, not Chat Completions
-			if provider.WireFormat() == WireResponses {
-				translateDir = wire.TranslateClaudeToResponses
-			} else {
-				translateDir = wire.TranslateClaudeToOAI
-			}
-		} else if sourceFormat == wire.FormatOpenAI && targetFormat == wire.FormatClaude {
-			translateDir = wire.TranslateOAIToClaude
-		}
-	}
-	// Special case: Chat Completions -> Codex Responses API
-	// When client sends /v1/chat/completions and provider is Codex, translate to Responses API format.
-	// The Codex upstream (chatgpt.com/backend-api/codex) only speaks Responses API.
-	// Codex always requires streaming, so we track whether the client originally wanted non-streaming.
+	translateDir := translationFor(r.URL.Path, sourceFormat, targetFormat, provider.WireFormat())
+	// Codex always streams, so the pool remembers whether the client asked
+	// for a non-streaming answer. Image requests always get one.
 	clientWantsNonStreaming := originalJSONErr == nil && !originalStream
-	imagesResponseFormat := ""
-	if translateDir == wire.TranslateNone && provider.WireFormat() == WireResponses && (strings.HasPrefix(r.URL.Path, "/v1/images/generations") || strings.HasPrefix(r.URL.Path, "/v1/images/edits")) {
-		translateDir = wire.TranslateImagesToResponses
+	if translateDir == wire.TranslateImagesToResponses {
 		clientWantsNonStreaming = true
 	}
-	if translateDir == wire.TranslateNone && sourceFormat == wire.FormatOpenAI && provider.WireFormat() == WireResponses {
-		if strings.HasPrefix(r.URL.Path, "/v1/completions") && !strings.HasPrefix(r.URL.Path, "/v1/chat/completions") {
-			translateDir = wire.TranslateCompletionsToResponses
-		} else {
-			translateDir = wire.TranslateChatToResponses
-		}
-	}
-	// Special case: Responses API -> Anthropic Messages API.
-	// Route by the provider wire format so Anthropic-compatible providers such as ZAI
-	// receive the same tool-call normalization as native Claude.
-	if translateDir == wire.TranslateNone && shouldTranslateResponsesToAnthropic(r.URL.Path, targetFormat) {
-		translateDir = wire.TranslateResponsesToClaude
-	}
+	imagesResponseFormat := ""
 
 	if translateDir != wire.TranslateNone {
 		logTranslation(reqID, translateDir, h.cfg.debug.Load())
-		var err error
-		switch translateDir {
-		case wire.TranslateClaudeToOAI:
-			bodyBytes, err = wire.AnthropicRequestToOpenAIChat(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/chat/completions"
-		case wire.TranslateOAIToClaude:
-			bodyBytes, err = wire.OpenAIChatRequestToAnthropic(bodyBytes, claudeCanonicalModel)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/messages"
-		case wire.TranslateChatToResponses:
-			bodyBytes, err = wire.OpenAIChatRequestToResponses(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
-		case wire.TranslateCompletionsToResponses:
-			bodyBytes, err = wire.OpenAICompletionsRequestToResponses(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
-		case wire.TranslateImagesToResponses:
-			if strings.HasPrefix(r.URL.Path, "/v1/images/edits") {
-				bodyBytes, imagesResponseFormat, err = wire.ImagesEditRequestToResponses(bodyBytes, r.Header.Get("Content-Type"))
-			} else {
-				bodyBytes, imagesResponseFormat, err = wire.ImagesGenerationRequestToResponses(bodyBytes)
-			}
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
-		case wire.TranslateResponsesToClaude:
-			bodyBytes, err = wire.ResponsesRequestToAnthropic(bodyBytes, claudeCanonicalModel)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/messages"
-		case wire.TranslateClaudeToResponses:
-			bodyBytes, err = wire.AnthropicRequestToResponses(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
+		translated, upstreamPath, responseFormat, err := translateRequestBody(translateDir, r.URL.Path, r.Header.Get("Content-Type"), bodyBytes)
+		if err != nil {
+			http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
+			return
 		}
+		bodyBytes, r.URL.Path, imagesResponseFormat = translated, upstreamPath, responseFormat
 	}
 	imageGenerationRequest := false
 	compactRequest := provider.WireFormat() == WireResponses && r.Method == http.MethodPost && compaction.IsPath(r.URL.Path)
