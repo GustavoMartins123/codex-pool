@@ -98,3 +98,38 @@ func (h *proxyHandler) proxySpooledResponses(w http.ResponseWriter, r *http.Requ
 	h.proxyRequestStreamed(w, r, reqID, userID, originID, provider, targetBase, rt)
 	return true
 }
+
+// readProxyBody reads the request body into memory, bounded for replay, and
+// decodes its content encoding. A large body holds a large-body slot until
+// release is called. When it answers the request itself, or the client is
+// gone, it releases what it took and returns ok=false.
+func (h *proxyHandler) readProxyBody(w http.ResponseWriter, r *http.Request) (bodyBytes, bodySample []byte, release func(), ok bool) {
+	releaseLargeBody, err := h.acquireLargeReplayBody(r.Context(), r.ContentLength)
+	if err != nil {
+		return nil, nil, nil, false
+	}
+	defer func() {
+		if !ok {
+			releaseLargeBody()
+		}
+	}()
+	bodyBytes, bodySample, err = httpwire.ReadBodyForReplay(r.Body, h.cfg.maxInMemoryBodyBytes, h.cfg.logBodies, h.cfg.bodyLogLimit)
+	if err != nil {
+		if errors.Is(err, httpwire.ErrReplayBodyTooLarge) {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
+		return nil, nil, nil, false
+	}
+	if decoded, changed, err := httpwire.DecodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return nil, nil, nil, false
+	} else if changed {
+		bodyBytes = decoded
+		r.Header.Del("Content-Encoding")
+		r.Header.Del("Content-Length")
+		r.ContentLength = int64(len(bodyBytes))
+	}
+	return bodyBytes, bodySample, releaseLargeBody, true
+}

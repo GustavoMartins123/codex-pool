@@ -96,30 +96,13 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		return
 	}
 
-	releaseLargeBody, err := h.acquireLargeReplayBody(r.Context(), r.ContentLength)
-	if err != nil {
+	bodyBytes, bodySample, releaseLargeBody, ok := h.readProxyBody(w, r)
+	if !ok {
 		return
 	}
 	defer releaseLargeBody()
-	bodyBytes, bodySample, err := httpwire.ReadBodyForReplay(r.Body, h.cfg.maxInMemoryBodyBytes, h.cfg.logBodies, h.cfg.bodyLogLimit)
-	if err != nil {
-		if errors.Is(err, httpwire.ErrReplayBodyTooLarge) {
-			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-		} else {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
-		return
-	}
-	if decoded, changed, err := httpwire.DecodeRequestBody(r.Header.Get("Content-Encoding"), bodyBytes, h.cfg.maxInMemoryBodyBytes); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	} else if changed {
-		bodyBytes = decoded
-		r.Header.Del("Content-Encoding")
-		r.Header.Del("Content-Length")
-		r.ContentLength = int64(len(bodyBytes))
-	}
 	if provider.WireFormat() == WireResponses && isCodexLegacyLivePath(r.URL.Path) {
+		var err error
 		bodyBytes, err = codexrequest.RewriteLiveCall(bodyBytes, r.Header.Get("Content-Type"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
