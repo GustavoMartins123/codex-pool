@@ -265,3 +265,71 @@ func injectClaudeModels(rt *antigravityRuntime, body []byte) []byte {
 	}
 	return out
 }
+
+// translationFor returns how the pool translates a request on path, sent in
+// the client protocol source, for a provider that takes target over wire.
+func translationFor(path string, source, target wire.RequestFormat, providerWire WireFormat) wire.TranslateDirection {
+	if source != wire.FormatUnknown && target != wire.FormatUnknown && source != target {
+		if source == wire.FormatClaude && target == wire.FormatOpenAI {
+			// The Codex backend takes the Responses API, not Chat Completions.
+			if providerWire == WireResponses {
+				return wire.TranslateClaudeToResponses
+			}
+			return wire.TranslateClaudeToOAI
+		}
+		if source == wire.FormatOpenAI && target == wire.FormatClaude {
+			return wire.TranslateOAIToClaude
+		}
+	}
+	if providerWire == WireResponses && (strings.HasPrefix(path, "/v1/images/generations") || strings.HasPrefix(path, "/v1/images/edits")) {
+		return wire.TranslateImagesToResponses
+	}
+	// The Codex upstream only takes the Responses API, so Chat Completions
+	// and legacy Completions are translated to it.
+	if source == wire.FormatOpenAI && providerWire == WireResponses {
+		if strings.HasPrefix(path, "/v1/completions") && !strings.HasPrefix(path, "/v1/chat/completions") {
+			return wire.TranslateCompletionsToResponses
+		}
+		return wire.TranslateChatToResponses
+	}
+	// Anthropic-compatible providers such as Z.ai get the same tool-call
+	// normalization as native Claude, so this follows the target format.
+	if shouldTranslateResponsesToAnthropic(path, target) {
+		return wire.TranslateResponsesToClaude
+	}
+	return wire.TranslateNone
+}
+
+// translateRequestBody rewrites body from the client protocol into the
+// provider's, as dir says, and returns the upstream path. For an image request
+// it also returns the response format the client asked for.
+func translateRequestBody(dir wire.TranslateDirection, path, contentType string, body []byte) (translated []byte, upstreamPath, imagesResponseFormat string, err error) {
+	switch dir {
+	case wire.TranslateClaudeToOAI:
+		translated, err = wire.AnthropicRequestToOpenAIChat(body)
+		return translated, "/v1/chat/completions", "", err
+	case wire.TranslateOAIToClaude:
+		translated, err = wire.OpenAIChatRequestToAnthropic(body, claudeCanonicalModel)
+		return translated, "/v1/messages", "", err
+	case wire.TranslateChatToResponses:
+		translated, err = wire.OpenAIChatRequestToResponses(body)
+		return translated, "/v1/responses", "", err
+	case wire.TranslateCompletionsToResponses:
+		translated, err = wire.OpenAICompletionsRequestToResponses(body)
+		return translated, "/v1/responses", "", err
+	case wire.TranslateImagesToResponses:
+		if strings.HasPrefix(path, "/v1/images/edits") {
+			translated, imagesResponseFormat, err = wire.ImagesEditRequestToResponses(body, contentType)
+		} else {
+			translated, imagesResponseFormat, err = wire.ImagesGenerationRequestToResponses(body)
+		}
+		return translated, "/v1/responses", imagesResponseFormat, err
+	case wire.TranslateResponsesToClaude:
+		translated, err = wire.ResponsesRequestToAnthropic(body, claudeCanonicalModel)
+		return translated, "/v1/messages", "", err
+	case wire.TranslateClaudeToResponses:
+		translated, err = wire.AnthropicRequestToResponses(body)
+		return translated, "/v1/responses", "", err
+	}
+	return body, path, "", nil
+}

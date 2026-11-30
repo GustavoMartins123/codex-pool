@@ -514,7 +514,6 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	// --- Format translation: detect mismatch between client format and provider format ---
 	sourceFormat := detectRequestFormat(r.URL.Path)
 	targetFormat := requestFormatForCodec(provider)
-	translateDir := wire.TranslateNone
 	var qwenResponses *qwenResponsesRequest
 	if accountType == AccountTypeQwen && codexrequest.IsResponsesPath(r.URL.Path) {
 		qwenResponses, err = prepareQwenResponsesRequest(r.URL.Path, bodyBytes, requestedModel)
@@ -525,100 +524,23 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		bodyBytes = qwenResponses.Body
 		r.URL.Path = "/v1/chat/completions"
 	}
-	if sourceFormat != wire.FormatUnknown && targetFormat != wire.FormatUnknown && sourceFormat != targetFormat {
-		if sourceFormat == wire.FormatClaude && targetFormat == wire.FormatOpenAI {
-			// Codex backend uses Responses API, not Chat Completions
-			if provider.WireFormat() == WireResponses {
-				translateDir = wire.TranslateClaudeToResponses
-			} else {
-				translateDir = wire.TranslateClaudeToOAI
-			}
-		} else if sourceFormat == wire.FormatOpenAI && targetFormat == wire.FormatClaude {
-			translateDir = wire.TranslateOAIToClaude
-		}
-	}
-	// Special case: Chat Completions -> Codex Responses API
-	// When client sends /v1/chat/completions and provider is Codex, translate to Responses API format.
-	// The Codex upstream (chatgpt.com/backend-api/codex) only speaks Responses API.
-	// Codex always requires streaming, so we track whether the client originally wanted non-streaming.
+	translateDir := translationFor(r.URL.Path, sourceFormat, targetFormat, provider.WireFormat())
+	// Codex always streams, so the pool remembers whether the client asked
+	// for a non-streaming answer. Image requests always get one.
 	clientWantsNonStreaming := originalJSONErr == nil && !originalStream
-	imagesResponseFormat := ""
-	if translateDir == wire.TranslateNone && provider.WireFormat() == WireResponses && (strings.HasPrefix(r.URL.Path, "/v1/images/generations") || strings.HasPrefix(r.URL.Path, "/v1/images/edits")) {
-		translateDir = wire.TranslateImagesToResponses
+	if translateDir == wire.TranslateImagesToResponses {
 		clientWantsNonStreaming = true
 	}
-	if translateDir == wire.TranslateNone && sourceFormat == wire.FormatOpenAI && provider.WireFormat() == WireResponses {
-		if strings.HasPrefix(r.URL.Path, "/v1/completions") && !strings.HasPrefix(r.URL.Path, "/v1/chat/completions") {
-			translateDir = wire.TranslateCompletionsToResponses
-		} else {
-			translateDir = wire.TranslateChatToResponses
-		}
-	}
-	// Special case: Responses API -> Anthropic Messages API.
-	// Route by the provider wire format so Anthropic-compatible providers such as ZAI
-	// receive the same tool-call normalization as native Claude.
-	if translateDir == wire.TranslateNone && shouldTranslateResponsesToAnthropic(r.URL.Path, targetFormat) {
-		translateDir = wire.TranslateResponsesToClaude
-	}
+	imagesResponseFormat := ""
 
 	if translateDir != wire.TranslateNone {
 		logTranslation(reqID, translateDir, h.cfg.debug.Load())
-		var err error
-		switch translateDir {
-		case wire.TranslateClaudeToOAI:
-			bodyBytes, err = wire.AnthropicRequestToOpenAIChat(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/chat/completions"
-		case wire.TranslateOAIToClaude:
-			bodyBytes, err = wire.OpenAIChatRequestToAnthropic(bodyBytes, claudeCanonicalModel)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/messages"
-		case wire.TranslateChatToResponses:
-			bodyBytes, err = wire.OpenAIChatRequestToResponses(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
-		case wire.TranslateCompletionsToResponses:
-			bodyBytes, err = wire.OpenAICompletionsRequestToResponses(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
-		case wire.TranslateImagesToResponses:
-			if strings.HasPrefix(r.URL.Path, "/v1/images/edits") {
-				bodyBytes, imagesResponseFormat, err = wire.ImagesEditRequestToResponses(bodyBytes, r.Header.Get("Content-Type"))
-			} else {
-				bodyBytes, imagesResponseFormat, err = wire.ImagesGenerationRequestToResponses(bodyBytes)
-			}
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
-		case wire.TranslateResponsesToClaude:
-			bodyBytes, err = wire.ResponsesRequestToAnthropic(bodyBytes, claudeCanonicalModel)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/messages"
-		case wire.TranslateClaudeToResponses:
-			bodyBytes, err = wire.AnthropicRequestToResponses(bodyBytes)
-			if err != nil {
-				http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.URL.Path = "/v1/responses"
+		translated, upstreamPath, responseFormat, err := translateRequestBody(translateDir, r.URL.Path, r.Header.Get("Content-Type"), bodyBytes)
+		if err != nil {
+			http.Error(w, "format translation error: "+err.Error(), http.StatusBadRequest)
+			return
 		}
+		bodyBytes, r.URL.Path, imagesResponseFormat = translated, upstreamPath, responseFormat
 	}
 	imageGenerationRequest := false
 	compactRequest := provider.WireFormat() == WireResponses && r.Method == http.MethodPost && compaction.IsPath(r.URL.Path)
