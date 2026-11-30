@@ -412,7 +412,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                   <div className="inspector-alert" role="alert">
                     <b>{selectedAdmin?.awaiting_login ? "Imported without credentials — sign in to activate" : "Credentials rejected — relogin required"}</b>
                     {!selectedAdmin?.awaiting_login && (selectedAdmin?.auth_error || selectedAccount.auth_error) && <span>{selectedAdmin?.auth_error || selectedAccount.auth_error}</span>}
-                    <small>{selectedAdmin?.can_manage ? (selectedAdmin.awaiting_login ? "This account holds no credential and never serves requests. Use Sign in below with the account it lists." : "The access token can keep serving requests, but this account will go offline when it expires. Use Relogin account below to restore it.") : "The account owner needs to sign in again to restore this account."}</small>
+                    <small>{selectedAdmin?.can_manage ? (selectedAdmin.awaiting_login ? "This account holds no credential and never serves requests. Use Sign in below with the account it lists." : selectedAdmin.dead ? "The provider ended this session, so the account no longer serves requests. Use Relogin account below to restore it." : "The access token can keep serving requests, but this account will go offline when it expires. Use Relogin account below to restore it.") : "The account owner needs to sign in again to restore this account."}</small>
                   </div>
                 )}
                 <div className="account-admission">Added {formatAdmission(selectedAccount.account_added_at)} · Spend {money.format(selectedAccount.subscription_spend)}</div>

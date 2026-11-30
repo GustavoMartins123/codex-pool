@@ -54,3 +54,12 @@ it("hides relogin when the user has use access without management permission", (
   render(<Accounts stats={stats} adminAccounts={[admin(false)]} onAccountsChanged={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "Relogin account" })).toBeNull();
 });
+
+it("explains that a revoked session no longer serves requests", () => {
+  const revoked = { ...admin(true), dead: true, auth_error: "upstream token revoked" } as AdminAccount;
+  render(<Accounts stats={stats} adminAccounts={[revoked]} onAccountsChanged={vi.fn()} />);
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("upstream token revoked");
+  expect(alert.textContent).toContain("no longer serves requests");
+  expect(alert.textContent).not.toContain("can keep serving requests");
+});
