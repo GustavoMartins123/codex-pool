@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/compaction"
@@ -233,55 +232,14 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	canaryBypass := internalShadow
-	if r.Header.Get("X-Pool-Canary-Bypass") != "" {
-		if h.isOperatorOrAdmin(r) {
-			canaryBypass = true
-		}
-	}
-	var experiment *experimentAssignment
-	if h.experiments != nil && !canaryBypass {
-		experimentKey := conversationID
-		if experimentKey == "" {
-			experimentKey = firstNonEmpty(userID, originID, reqID)
-		}
-		experiment = h.experiments.Assign(requestedModel, experimentKey)
-		if experiment != nil && experiment.Model != requestedModel {
-			requestedModel = experiment.Model
-			if rewritten := requestjson.RewriteModel(bodyBytes, requestedModel); rewritten != nil {
-				bodyBytes = rewritten
-			}
-		}
-	}
+	experiment, requestedModel, bodyBytes := h.assignRequestExperiment(r, requestedModel, bodyBytes, internalShadow, conversationID, userID, originID, reqID)
 	if !h.enforcePolicy(w, admission, func() error { return admission.CheckModel(requestedModel) }) {
 		return
 	}
 	if experiment != nil {
-		shadowAllowed := admission == nil || admission.CheckModel(experiment.Rule.Candidate) == nil
-		if shadowAllowed {
-			h.maybeStartShadow(r, bodyBytes, experiment, userID, reqID, rt)
-		}
-		experimentStarted := time.Now()
-		experimentWriter := &experimentResponseWriter{ResponseWriter: w}
-		w = experimentWriter
-		w.Header().Set("X-Pool-Experiment", experiment.Name)
-		w.Header().Set("X-Pool-Variant", experiment.Variant)
-		toolRequest := requestUsesTools(bodyBytes)
-		defer func() {
-			status := experimentWriter.status
-			if status == 0 {
-				status = http.StatusServiceUnavailable
-			}
-			ttft := time.Duration(0)
-			if !experimentWriter.firstWrite.IsZero() {
-				ttft = experimentWriter.firstWrite.Sub(experimentStarted)
-			}
-			h.experiments.Record(experiment.Name, experiment.Variant, ExperimentObservation{
-				Status: status, Duration: time.Since(experimentStarted), TTFT: ttft,
-				ResponseBytes: experimentWriter.bytes, StreamError: status >= 500,
-				ToolRequest: toolRequest,
-			})
-		}()
+		var finishExperiment func()
+		w, finishExperiment = h.observeRequestExperiment(w, r, bodyBytes, experiment, admission, userID, reqID, rt)
+		defer finishExperiment()
 	}
 
 	var autoDecisionInfo *AutoDecision
