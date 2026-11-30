@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -134,5 +135,106 @@ func TestProxySpooledResponsesChecksThePolicy(t *testing.T) {
 			requireErrorCode(t, w.Code, w.Body.String(), http.StatusForbidden, tc.wantCode)
 			p.noUpstream()
 		})
+	}
+}
+
+func bodyReader(cfg *config) *proxyHandler {
+	return &proxyHandler{cfg: cfg, largeReplayBodies: make(chan struct{}, 1)}
+}
+
+func TestReadProxyBody(t *testing.T) {
+	h := bodyReader(&config{maxInMemoryBodyBytes: 1024, logBodies: true, bodyLogLimit: 5})
+	sent := []byte(`{"model":"gpt-5.4"}`)
+	w := httptest.NewRecorder()
+	body, sample, release, ok := h.readProxyBody(w, httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(sent)))
+	if !ok || release == nil || w.Body.Len() != 0 {
+		t.Fatalf("ok = %v release = %v response = %d %s", ok, release != nil, w.Code, w.Body.String())
+	}
+	defer release()
+	if !bytes.Equal(body, sent) || string(sample) != `{"mod` {
+		t.Fatalf("body = %s sample = %s", body, sample)
+	}
+}
+
+func TestReadProxyBodyDecodesTheContent(t *testing.T) {
+	h := bodyReader(&config{maxInMemoryBodyBytes: 1024})
+	sent := []byte(`{"model":"gpt-5.4"}`)
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(gzipped(t, sent)))
+	r.Header.Set("Content-Encoding", "gzip")
+	r.Header.Set("Content-Length", "99")
+	body, sample, release, ok := h.readProxyBody(httptest.NewRecorder(), r)
+	if !ok {
+		t.Fatal("the gzip body was refused")
+	}
+	defer release()
+	if !bytes.Equal(body, sent) || sample != nil {
+		t.Fatalf("body = %s sample = %s", body, sample)
+	}
+	if r.Header.Get("Content-Encoding") != "" || r.Header.Get("Content-Length") != "" || r.ContentLength != int64(len(sent)) {
+		t.Fatalf("headers = %v content length = %d", r.Header, r.ContentLength)
+	}
+}
+
+func TestReadProxyBodyAnswersFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       []byte
+		encoding   string
+		wantStatus int
+		wantBody   string
+	}{
+		{"body above the limit", []byte(strings.Repeat("x", 2048)), "", http.StatusRequestEntityTooLarge, "request body exceeds replay buffer limit"},
+		{"invalid gzip", []byte("not gzip"), "gzip", http.StatusBadRequest, "decode gzip request body"},
+		{"decoded body above the limit", gzipped(t, []byte(strings.Repeat("x", 2048))), "gzip", http.StatusBadRequest, "decoded request body exceeds 1024 byte limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := bodyReader(&config{maxInMemoryBodyBytes: 1024})
+			r := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(tc.body))
+			r.Header.Set("Content-Encoding", tc.encoding)
+			// A body of unknown size takes the large-body slot.
+			r.ContentLength = -1
+			w := httptest.NewRecorder()
+			if _, _, release, ok := h.readProxyBody(w, r); ok || release != nil {
+				t.Fatalf("ok = %v release = %v", ok, release != nil)
+			}
+			if w.Code != tc.wantStatus || !strings.Contains(w.Body.String(), tc.wantBody) {
+				t.Fatalf("response = %d %s", w.Code, w.Body.String())
+			}
+			if held := len(h.largeReplayBodies); held != 0 {
+				t.Fatalf("large-body slots held = %d, want 0", held)
+			}
+		})
+	}
+}
+
+func TestReadProxyBodyHoldsTheLargeBodySlot(t *testing.T) {
+	h := bodyReader(&config{maxInMemoryBodyBytes: 1024})
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4"}`))
+	r.ContentLength = -1
+	_, _, release, ok := h.readProxyBody(httptest.NewRecorder(), r)
+	if !ok {
+		t.Fatal("the body was refused")
+	}
+	if held := len(h.largeReplayBodies); held != 1 {
+		t.Fatalf("large-body slots held = %d, want 1", held)
+	}
+	release()
+	if held := len(h.largeReplayBodies); held != 0 {
+		t.Fatalf("large-body slots held after release = %d, want 0", held)
+	}
+}
+
+func TestReadProxyBodyWithoutAClient(t *testing.T) {
+	h := bodyReader(&config{maxInMemoryBodyBytes: 1024})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	if _, _, release, ok := h.readProxyBody(w, r); ok || release != nil {
+		t.Fatalf("ok = %v release = %v", ok, release != nil)
+	}
+	// Nothing is written: the client is gone.
+	if w.Body.Len() != 0 {
+		t.Fatalf("response = %d %s", w.Code, w.Body.String())
 	}
 }
