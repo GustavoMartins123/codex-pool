@@ -384,3 +384,143 @@ func TestFinishDispatchRouteTraceRecordsError(t *testing.T) {
 		t.Fatalf("trace status=%d error=%q duration=%v", trace.StatusCode, trace.Error, trace.DurationMs)
 	}
 }
+
+func accountPenalty(acc *Account) float64 {
+	acc.mu.Lock()
+	defer acc.mu.Unlock()
+	return acc.Penalty
+}
+
+func accountDead(acc *Account) bool {
+	acc.mu.Lock()
+	defer acc.mu.Unlock()
+	return acc.Dead
+}
+
+func assertPenalty(t *testing.T, acc *Account, want float64) {
+	t.Helper()
+	if got := accountPenalty(acc); got < want-1e-9 || got > want+1e-9 {
+		t.Fatalf("account %s penalty = %v, want %v", acc.ID, got, want)
+	}
+}
+
+func twoDispatchAccounts() (*Account, *Account) {
+	return dispatchCodexAccount("first", 0.1), dispatchCodexAccount("second", 0.5)
+}
+
+// failoverCase runs one scripted first-account error and expects the second
+// account to serve the request.
+func failoverCase(t *testing.T, first dispatchReply) (*dispatchFixture, *Account) {
+	t.Helper()
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": first})
+	rr := fx.send(t)
+	if rr.Code != http.StatusOK || rr.Body.String() != `{"ok":true}` {
+		t.Fatalf("status = %d body = %q, want the second account's answer", rr.Code, rr.Body.String())
+	}
+	if got := fx.tried(); got != "first,second" {
+		t.Fatalf("accounts tried = %q, want first,second", got)
+	}
+	return fx, a
+}
+
+// relayCase runs one scripted first-account error and expects it to reach the
+// client unchanged, without trying another account.
+func relayCase(t *testing.T, first dispatchReply) (*dispatchFixture, *Account) {
+	t.Helper()
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": first})
+	rr := fx.send(t)
+	if rr.Code != first.status || rr.Body.String() != first.body {
+		t.Fatalf("status = %d body = %q, want the upstream %d %q relayed", rr.Code, rr.Body.String(), first.status, first.body)
+	}
+	if got := fx.tried(); got != "first" {
+		t.Fatalf("accounts tried = %q, want first only", got)
+	}
+	return fx, a
+}
+
+func TestDispatchFailsOverOnServerError(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusInternalServerError, body: `{"error":"boom"}`})
+	assertPenalty(t, first, 0.3)
+}
+
+func TestDispatchFailsOverOnQuotaRateLimit(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusTooManyRequests, body: quotaRateLimitBody, header: http.Header{"Retry-After": []string{"120"}}})
+	assertPenalty(t, first, 0.2)
+	first.mu.Lock()
+	until := first.RateLimitUntil
+	first.mu.Unlock()
+	if until.Before(time.Now().Add(100 * time.Second)) {
+		t.Fatalf("rate limited account cooldown ends at %s, want about two minutes from now", until)
+	}
+}
+
+// A 429 whose body does not name a rate or quota limit is relayed as is:
+// no cooldown and no other account. This includes the Codex
+// usage_limit_reached answer.
+func TestDispatchRelaysUnrecognizedRateLimit(t *testing.T) {
+	_, first := relayCase(t, dispatchReply{status: http.StatusTooManyRequests,
+		body: `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`})
+	first.mu.Lock()
+	until := first.RateLimitUntil
+	first.mu.Unlock()
+	if !until.IsZero() {
+		t.Fatalf("relayed 429 cooled the account until %s", until)
+	}
+	assertPenalty(t, first, 0)
+}
+
+func TestDispatchRelaysInvalidRequest(t *testing.T) {
+	relayCase(t, dispatchReply{status: http.StatusBadRequest, body: `{"error":{"message":"bad input"}}`})
+}
+
+func TestDispatchRelaysItemReferenceNotFound(t *testing.T) {
+	_, first := relayCase(t, dispatchReply{status: http.StatusNotFound,
+		body: `{"error":{"message":"Item with id 'rs_1' not found. Items are not persisted when store is false."}}`})
+	assertPenalty(t, first, 0)
+}
+
+func TestDispatchRelaysVoiceAccessDenied(t *testing.T) {
+	relayCase(t, dispatchReply{status: http.StatusForbidden, body: `{"error":{"message":"Voice session access denied"}}`})
+}
+
+func TestDispatchFailsOverOnPlainNotFound(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusNotFound, body: `{"error":"missing"}`})
+	assertPenalty(t, first, 0.1)
+}
+
+func TestDispatchFailsOverOnUnavailableModel(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusBadRequest, body: `{"error":{"code":"model_not_found"}}`})
+	assertPenalty(t, first, 0.1)
+}
+
+func TestDispatchFailsOverOnCloudflareChallengeAsTransient(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusForbidden, body: "<html>challenge</html>",
+		header: http.Header{"Cf-Mitigated": []string{"challenge"}}})
+	assertPenalty(t, first, 0.3)
+}
+
+func TestDispatchFailsOverOnCodexAuthFailure(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusUnauthorized, body: `{"error":"expired"}`})
+	assertPenalty(t, first, 0.2)
+	if accountDead(first) {
+		t.Fatal("a proxied Codex 401 must not retire the account")
+	}
+}
+
+func TestDispatchMarksDeactivatedWorkspaceDead(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusPaymentRequired, body: `{"error":{"code":"deactivated_workspace"}}`})
+	if !accountDead(first) {
+		t.Fatal("deactivated workspace did not mark the account dead")
+	}
+	assertPenalty(t, first, 100)
+}
+
+func TestDispatchFailsOverOnOtherPaymentError(t *testing.T) {
+	_, first := failoverCase(t, dispatchReply{status: http.StatusPaymentRequired, body: `{"error":"payment needed later"}`})
+	assertPenalty(t, first, 50)
+	if accountDead(first) {
+		t.Fatal("a plain payment error must not retire the account")
+	}
+}
