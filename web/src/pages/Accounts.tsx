@@ -266,7 +266,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
     setMessage(null);
     try {
       await exportAccounts();
-      setMessage({ tone: "success", text: "Account list exported. It holds no credential, and only a pool with this pool's signing secret can import it." });
+      setMessage({ tone: "success", text: "Account list exported. It is encrypted and holds no credential; only a pool with this pool's secret can open it." });
     } catch (cause) {
       setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Export failed" });
     } finally {
@@ -337,7 +337,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
         <h1>Accounts</h1>
         <div className="account-title-actions">
           <button className="contribute-button" onClick={() => { setReloginAccountID(null); setReloginProvider("codex"); setContributing(true); }}>Add pool account</button>
-          {operator && <button className="operator-badge" disabled={busy || exporting || importing} onClick={exportAccountList} title="Download the list of sign-in accounts without any credential. Another pool with the same signing secret can import it.">{exporting ? "Exporting…" : "Export accounts"}</button>}
+          {operator && <button className="operator-badge" disabled={busy || exporting || importing} onClick={exportAccountList} title="Download the list of sign-in accounts, encrypted and without any credential. Another pool with the same secret can import it.">{exporting ? "Exporting…" : "Export accounts"}</button>}
           {operator && <button className="operator-badge" disabled={busy || exporting || importing} onClick={() => importInput.current?.click()} title="Add every account of an exported list as waiting for its sign-in. Accounts already present are left alone.">{importing ? "Importing…" : "Import accounts"}</button>}
           <input ref={importInput} type="file" accept="application/json,.json" hidden onChange={importAccountList} aria-label="Account list to import" />
           <button className="operator-badge" disabled={busy} onClick={reloadPool}>{busy ? "Reloading…" : "Reload pool"}</button>
