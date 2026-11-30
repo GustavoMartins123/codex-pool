@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -94,6 +95,59 @@ func TestVerifyAccountAccessCodexRateLimitedIsNotHealthy(t *testing.T) {
 	}
 	if !accountCoolingDownLocked(account, time.Now()) {
 		t.Fatal("a 429 probe must leave the account cooling down")
+	}
+}
+
+func TestVerifyAccountAccessCodexTokenRevokedNeedsRelogin(t *testing.T) {
+	account := accountVerifyTestAccount(t, AccountTypeCodex, "cx-revoked")
+	account.RefreshToken = "refresh"
+	account.ExpiresAt = time.Now().Add(5 * 24 * time.Hour)
+	var calls int
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if !strings.HasSuffix(req.URL.Path, "/wham/usage") {
+			t.Fatalf("a revoked session must not spend the refresh token: %s %s", req.Method, req.URL)
+		}
+		body := `{"error":{"message":"Encountered invalidated oauth token for user, failing request","type":null,"code":"token_revoked","param":null},"status":401}`
+		return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})
+	h := accountVerifyFixtureHandler(t, []*Account{account}, transport)
+
+	result := h.verifyAccountAccess(context.Background(), account)
+
+	if result.Status != "revoked" {
+		t.Fatalf("status = %q, want revoked (detail %q)", result.Status, result.Detail)
+	}
+	if calls != 1 {
+		t.Fatalf("upstream calls = %d, want the single usage probe", calls)
+	}
+	if !account.Dead || !account.NeedsLogin {
+		t.Fatalf("dead=%v needs_login=%v, want a retired account that asks for relogin", account.Dead, account.NeedsLogin)
+	}
+	account.mu.Lock()
+	routable := accountAvailableForRoutingLocked(h.pool.antigravity, account, time.Now())
+	account.mu.Unlock()
+	if routable {
+		t.Fatal("a revoked Codex session must stop routing")
+	}
+}
+
+func TestVerifyAccountAccessCodexPlainUnauthorizedKeepsRouting(t *testing.T) {
+	account := accountVerifyTestAccount(t, AccountTypeCodex, "cx-401")
+	account.RefreshToken = "refresh"
+	account.ExpiresAt = time.Now().Add(5 * 24 * time.Hour)
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: io.NopCloser(strings.NewReader(`{"detail":"Unauthorized"}`)), Header: make(http.Header)}, nil
+	})
+	h := accountVerifyFixtureHandler(t, []*Account{account}, transport)
+
+	result := h.verifyAccountAccess(context.Background(), account)
+
+	if result.Status != "error" {
+		t.Fatalf("status = %q, want error (detail %q)", result.Status, result.Detail)
+	}
+	if account.Dead || account.NeedsLogin {
+		t.Fatal("a 401 without token_revoked must not retire the account")
 	}
 }
 

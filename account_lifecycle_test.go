@@ -31,6 +31,18 @@ func TestUpstreamTokenRevoked(t *testing.T) {
 	}
 }
 
+func TestUpstreamBodyTokenRevoked(t *testing.T) {
+	revoked := `{"error":{"message":"Encountered invalidated oauth token for user, failing request","type":null,"code":"token_revoked","param":null},"status":401}`
+	if !upstreamBodyTokenRevoked([]byte(revoked)) {
+		t.Fatal("token_revoked body was not recognized")
+	}
+	for _, body := range []string{``, `not json`, `{"error":{"code":"invalid_api_key"}}`, `{"detail":"Unauthorized"}`} {
+		if upstreamBodyTokenRevoked([]byte(body)) {
+			t.Fatalf("body %q was treated as token revoked", body)
+		}
+	}
+}
+
 func TestApplyProxyAuthFailure(t *testing.T) {
 	t.Run("codex proxy auth failure stays lightweight", func(t *testing.T) {
 		acc := &Account{Type: AccountTypeCodex}

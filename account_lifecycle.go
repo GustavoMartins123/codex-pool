@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,21 @@ func upstreamTokenRevoked(resp *http.Response) bool {
 		}
 	}
 	return false
+}
+
+// upstreamBodyTokenRevoked reports whether a 401 body carries the
+// token_revoked error code. The WHAM usage endpoint reports a revoked session
+// only in the JSON body, without the IDE error-code headers.
+func upstreamBodyTokenRevoked(body []byte) bool {
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(payload.Error.Code), "token_revoked")
 }
 
 func codexAccessLive(a *Account, now time.Time) bool {

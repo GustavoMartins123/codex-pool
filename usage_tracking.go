@@ -439,8 +439,17 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		// Codex 401s with a still-valid access JWT are not a refresh signal.
 		accType := a.Type
+		// A revoked session cannot be recovered by the access token or a
+		// refresh: retire the account so it stops routing and asks for relogin.
+		if accType == AccountTypeCodex && resp.StatusCode == http.StatusUnauthorized {
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if upstreamTokenRevoked(resp) || upstreamBodyTokenRevoked(httpwire.BodyForInspection(nil, errBody)) {
+				u.pool.disableAccountPermanently(a, "", "upstream token revoked")
+				return fmt.Errorf("usage unauthorized: upstream token revoked")
+			}
+		}
+		// Codex 401s with a still-valid access JWT are not a refresh signal.
 		if accType == AccountTypeCodex && codexAccessFarFromExpiry(a, now) {
 			return fmt.Errorf("usage unauthorized: %s", resp.Status)
 		}
