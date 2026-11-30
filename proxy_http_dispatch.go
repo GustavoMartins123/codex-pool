@@ -75,7 +75,6 @@ func (h *proxyHandler) dispatchProxyHTTP(
 	cyberAccessRetry := false
 	requiredPlan := requiredPlanForRequest(accountType, r, requestedModel)
 
-	const maxCooldownWait = 10 * time.Second // max time to wait for a rate-limited account
 	imageFanoutChild := h.isValidImageFanout(r)
 	imageFanoutIndex, _ := strconv.Atoi(r.Header.Get("X-Codex-Pool-Image-Fanout-Index"))
 	accountRouting := proxyHTTPAccountRouting{
@@ -113,56 +112,18 @@ func (h *proxyHandler) dispatchProxyHTTP(
 		selection := h.selectProxyHTTPAccount(accountRouting, attempt, cyberAccessRetry)
 		acc := selection.Account
 		if acc == nil {
-			if err := h.checkAccountRoutingAccess(userID, accountType, requestedModel); err != nil {
-				respondPolicyError(w, err)
-				return
-			}
-			waitExclude := h.pool.capacityWaitExclusions(userID, conversationID, hardExclude, accountType, requiredPlan, originIP, requestedModel)
-			if reset, known := h.pool.nearestUsageReset(accountType, waitExclude); known && reset > h.capacityWaitBudget(ctx) {
-				respondCapacityError(w, "provider_quota_exhausted", reset)
-				return
-			}
-			// All accounts excluded or rate-limited. If there are rate-limited
-			// accounts, wait for the shortest cooldown instead of 503 immediately.
-			if cooldown := h.pool.nearestCooldown(accountType, waitExclude); cooldown > 0 {
-				wait := cooldown
-				if wait > maxCooldownWait {
-					respondCapacityError(w, "provider_rate_limited", cooldown)
-					return
-				}
-				if h.cfg.debug.Load() {
-					log.Printf("[%s] all %s accounts exhausted, waiting %s for cooldown", reqID, accountType, wait)
-				}
-				select {
-				case <-time.After(wait):
-					// Retry with fresh exclude set.
-					exclude = map[string]bool{}
-					continue
-				case <-ctx.Done():
-				}
-			}
-
-			// All accounts usage-exhausted (primary/secondary windows at the
-			// hard-exclude thresholds). Hold the request until a window resets
-			// instead of failing fast, bounded by exhaustion_wait and the
-			// request deadline.
-			if h.cfg.exhaustionWait > 0 && exhaustionRetries < 3 && h.waitForUsageReset(ctx, accountType, reqID, waitExclude) {
+			switch h.waitForDispatchCapacity(ctx, w, inputs.response, hardExclude, requiredPlan, exhaustionRetries, lastErr) {
+			case dispatchCapacityCooled:
+				// Retry with fresh exclude set.
+				exclude = map[string]bool{}
+				continue
+			case dispatchCapacityUsageReset:
 				exhaustionRetries++
 				exclude = map[string]bool{}
 				if attempt == attempts {
 					attempts++
 				}
 				continue
-			}
-
-			if lastErr != nil {
-				http.Error(w, lastErr.Error(), http.StatusServiceUnavailable)
-			} else {
-				if requiredPlan != "" {
-					http.Error(w, fmt.Sprintf("no live %s %s accounts for model %s", accountType, requiredPlan, requestedModel), http.StatusServiceUnavailable)
-				} else {
-					http.Error(w, fmt.Sprintf("no live %s accounts", accountType), http.StatusServiceUnavailable)
-				}
 			}
 			return
 		}
@@ -256,6 +217,78 @@ func respondAllAttemptsFailed(ctx context.Context, w http.ResponseWriter, lastEr
 		lastErr = errors.New("all attempts failed")
 	}
 	http.Error(w, lastErr.Error(), status)
+}
+
+// dispatchCapacityOutcome tells the dispatch loop what follows a round in
+// which no account could be selected.
+type dispatchCapacityOutcome int
+
+const (
+	// dispatchCapacityAnswered means the client already got its answer.
+	dispatchCapacityAnswered dispatchCapacityOutcome = iota
+	// dispatchCapacityCooled means a short account cooldown ended.
+	dispatchCapacityCooled
+	// dispatchCapacityUsageReset means a usage window reset during the hold.
+	dispatchCapacityUsageReset
+)
+
+// waitForDispatchCapacity handles a round without a selectable account. It
+// rejects the request when access, a distant usage reset or a long cooldown
+// rule it out, holds it for a short cooldown or a usage window reset, and
+// otherwise answers 503 with the last error or the missing account kind.
+func (h *proxyHandler) waitForDispatchCapacity(
+	ctx context.Context, w http.ResponseWriter, response proxyHTTPResponse,
+	hardExclude map[string]bool, requiredPlan string, exhaustionRetries int, lastErr error,
+) dispatchCapacityOutcome {
+	accountType, reqID, userID, originIP := response.accountType, response.requestID, response.userID, response.originIP
+	conversationID, requestedModel := response.conversationID, response.model
+	const maxCooldownWait = 10 * time.Second // max time to wait for a rate-limited account
+
+	if err := h.checkAccountRoutingAccess(userID, accountType, requestedModel); err != nil {
+		respondPolicyError(w, err)
+		return dispatchCapacityAnswered
+	}
+	waitExclude := h.pool.capacityWaitExclusions(userID, conversationID, hardExclude, accountType, requiredPlan, originIP, requestedModel)
+	if reset, known := h.pool.nearestUsageReset(accountType, waitExclude); known && reset > h.capacityWaitBudget(ctx) {
+		respondCapacityError(w, "provider_quota_exhausted", reset)
+		return dispatchCapacityAnswered
+	}
+	// All accounts excluded or rate-limited. If there are rate-limited
+	// accounts, wait for the shortest cooldown instead of 503 immediately.
+	if cooldown := h.pool.nearestCooldown(accountType, waitExclude); cooldown > 0 {
+		wait := cooldown
+		if wait > maxCooldownWait {
+			respondCapacityError(w, "provider_rate_limited", cooldown)
+			return dispatchCapacityAnswered
+		}
+		if h.cfg.debug.Load() {
+			log.Printf("[%s] all %s accounts exhausted, waiting %s for cooldown", reqID, accountType, wait)
+		}
+		select {
+		case <-time.After(wait):
+			return dispatchCapacityCooled
+		case <-ctx.Done():
+		}
+	}
+
+	// All accounts usage-exhausted (primary/secondary windows at the
+	// hard-exclude thresholds). Hold the request until a window resets
+	// instead of failing fast, bounded by exhaustion_wait and the
+	// request deadline.
+	if h.cfg.exhaustionWait > 0 && exhaustionRetries < 3 && h.waitForUsageReset(ctx, accountType, reqID, waitExclude) {
+		return dispatchCapacityUsageReset
+	}
+
+	if lastErr != nil {
+		http.Error(w, lastErr.Error(), http.StatusServiceUnavailable)
+	} else {
+		if requiredPlan != "" {
+			http.Error(w, fmt.Sprintf("no live %s %s accounts for model %s", accountType, requiredPlan, requestedModel), http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, fmt.Sprintf("no live %s accounts", accountType), http.StatusServiceUnavailable)
+		}
+	}
+	return dispatchCapacityAnswered
 }
 
 // startDispatchRouteTrace records the routing decision for one attempt and
