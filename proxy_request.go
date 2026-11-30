@@ -11,15 +11,12 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/compaction"
-	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
-	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/requesttimeout"
@@ -229,197 +226,41 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 		log.Printf("[%s] conv_id empty; top-level keys (first %d): %s", reqID, len(keys), strings.Join(keys, ","))
 	}
-	requestedModel := inspection.requestedModel
-	if h.pool != nil {
-		requestedModel = antigravityTieredModel(h.pool.antigravity, requestedModel, bodyBytes)
-	}
-
-	// Resolve model aliases before routing.
-	if requestedModel != "" {
-		requestedModel, bodyBytes = modelalias.Apply(h.aliases, requestedModel, bodyBytes, h.cfg.debug.Load(), reqID)
-	}
-	routingProfile, routedModel, routedBody, routingErr := resolveRequestRouting(h.pool, r, requestedModel, bodyBytes)
-	if routingErr != nil {
-		http.Error(w, routingErr.Error(), http.StatusBadRequest)
+	requestedModel, bodyBytes, routingProfile, err := h.resolveRequestedModel(r, inspection.requestedModel, bodyBytes, reqID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	requestedModel, bodyBytes = routedModel, routedBody
-	canaryBypass := internalShadow
-	if r.Header.Get("X-Pool-Canary-Bypass") != "" {
-		if h.isOperatorOrAdmin(r) {
-			canaryBypass = true
-		}
-	}
-	var experiment *experimentAssignment
-	if h.experiments != nil && !canaryBypass {
-		experimentKey := conversationID
-		if experimentKey == "" {
-			experimentKey = firstNonEmpty(userID, originID, reqID)
-		}
-		experiment = h.experiments.Assign(requestedModel, experimentKey)
-		if experiment != nil && experiment.Model != requestedModel {
-			requestedModel = experiment.Model
-			if rewritten := requestjson.RewriteModel(bodyBytes, requestedModel); rewritten != nil {
-				bodyBytes = rewritten
-			}
-		}
-	}
+	experiment, requestedModel, bodyBytes := h.assignRequestExperiment(r, requestedModel, bodyBytes, internalShadow, conversationID, userID, originID, reqID)
 	if !h.enforcePolicy(w, admission, func() error { return admission.CheckModel(requestedModel) }) {
 		return
 	}
 	if experiment != nil {
-		shadowAllowed := admission == nil || admission.CheckModel(experiment.Rule.Candidate) == nil
-		if shadowAllowed {
-			h.maybeStartShadow(r, bodyBytes, experiment, userID, reqID, rt)
-		}
-		experimentStarted := time.Now()
-		experimentWriter := &experimentResponseWriter{ResponseWriter: w}
-		w = experimentWriter
-		w.Header().Set("X-Pool-Experiment", experiment.Name)
-		w.Header().Set("X-Pool-Variant", experiment.Variant)
-		toolRequest := requestUsesTools(bodyBytes)
-		defer func() {
-			status := experimentWriter.status
-			if status == 0 {
-				status = http.StatusServiceUnavailable
-			}
-			ttft := time.Duration(0)
-			if !experimentWriter.firstWrite.IsZero() {
-				ttft = experimentWriter.firstWrite.Sub(experimentStarted)
-			}
-			h.experiments.Record(experiment.Name, experiment.Variant, ExperimentObservation{
-				Status: status, Duration: time.Since(experimentStarted), TTFT: ttft,
-				ResponseBytes: experimentWriter.bytes, StreamError: status >= 500,
-				ToolRequest: toolRequest,
-			})
-		}()
+		var finishExperiment func()
+		w, finishExperiment = h.observeRequestExperiment(w, r, bodyBytes, experiment, admission, userID, reqID, rt)
+		defer finishExperiment()
 	}
 
 	var autoDecisionInfo *AutoDecision
 	if isPoolAutoModel(requestedModel) {
-		if h.poolAuto == nil {
-			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "pool/auto is not configured")
-			return
-		}
-		profile := parsePoolAutoProfile(requestedModel)
-		reqCaps := extractRequestCapabilities(r.URL.Path, bodyBytes, r.Header)
-		var conversation *ConversationState
-		if state, ok := h.contextHandoff.State(conversationScopedKey(userID, conversationID)); ok {
-			conversation = &state
-		}
-		dec, err := h.poolAuto.OrchestrateWithTransition(profile, reqCaps, conversationID, h.pool, h.pool.circuitBreakers, h.pricing, h.metrics, conversation)
-		if err != nil {
-			http.Error(w, "pool/auto orchestration error: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		autoDecisionInfo = &dec
-		requestedModel = dec.SelectedModel
-		if !h.enforcePolicy(w, admission, func() error {
-			if err := admission.CheckModel(requestedModel); err != nil {
-				return err
-			}
-			return admission.CheckProvider(dec.SelectedProvider)
-		}) {
-			return
-		}
-		if rewritten := requestjson.RewriteModel(bodyBytes, requestedModel); rewritten != nil {
-			bodyBytes = rewritten
-		}
-		if h.cfg.debug.Load() {
-			log.Printf("[%s] pool/auto (%s) selected model=%s provider=%s score=%.2f",
-				reqID, profile, dec.SelectedModel, dec.SelectedProvider, dec.Score)
-		}
-	}
-
-	// AI Studio keys share the native Gemini conversion with Antigravity but
-	// call the public Gemini API, so their prefixed models are routed first.
-	if requestedModel != "" && isAIStudioModel(requestedModel) {
-		if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(AccountTypeAIStudio) }) {
-			return
-		}
-		bodyBytes, err = h.prepareProviderContextHandoff(w, userID, conversationID, AccountTypeAIStudio, r.URL.Path, bodyBytes)
-		if err != nil {
-			http.Error(w, "context handoff error: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		if h.handleAIStudioProxy(w, r, bodyBytes, requestedModel, conversationID, userID, originID, originIP, reqID) {
+		autoDecisionInfo, requestedModel, bodyBytes, ok = h.choosePoolAutoModel(w, r, admission, requestedModel, bodyBytes, userID, conversationID, reqID)
+		if !ok {
 			return
 		}
 	}
 
-	// Antigravity owns its complete upstream envelope and protocol conversion.
-	// Handle it before the generic provider translator so every public protocol
-	// consumes the same model registry and quota scheduler.
-	if requestedModel != "" && shouldRouteAntigravityModel(h.pool.antigravity, requestedModel) {
-		if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(AccountTypeAntigravity) }) {
-			return
-		}
-		if !countTokens {
-			bodyBytes, err = h.prepareProviderContextHandoff(w, userID, conversationID, AccountTypeAntigravity, r.URL.Path, bodyBytes)
-			if err != nil {
-				http.Error(w, "context handoff error: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
-		if h.handleAntigravityProxy(w, r, bodyBytes, requestedModel, conversationID, userID, originID, originIP, reqID, routingProfile) {
-			return
-		}
-	}
-
-	if requestedModel != "" && isOpenAIModel(requestedModel) {
-		var baseModel string
-		bodyBytes, baseModel = applyCodexModelSuffixControls(bodyBytes, requestedModel)
-		requestedModel = baseModel
-		// Applied after suffix controls so a "-xhigh" model name cannot escape
-		// the cap. inspect is the routing/analytics view of the body and must
-		// stay consistent with what is actually sent upstream.
-		if limit := h.effortCap.LimitFor(userID, originIP); limit != "" {
-			capped, previous, changed := effortcap.CapBody(bodyBytes, limit)
-			if changed {
-				bodyBytes = capped
-				inspect = httpwire.BodyForInspection(r, capped)
-				if json.Unmarshal(inspect, &originalObject) != nil {
-					originalObject = nil
-				}
-				if r.ContentLength >= 0 {
-					r.ContentLength = int64(len(bodyBytes))
-					r.Header.Del("Content-Length")
-				}
-				log.Printf("[%s] effort cap: %s -> %s (user=%s origin=%s model=%s)", reqID, previous, limit, userID, originID, requestedModel)
-			}
-		}
-	}
-
-	// Parse thinking budget suffix before routing (e.g. "claude-sonnet-4-5(16384)").
-	// Strip suffix so routing sees the base model name.
-	if requestedModel != "" {
-		baseName, _, hasSuffix := parseThinkingSuffix(requestedModel)
-		if hasSuffix {
-			requestedModel = baseName
-			// Rewrite model in body to the base name for model routing to work.
-			if rewritten := requestjson.RewriteModel(bodyBytes, baseName); rewritten != nil {
-				bodyBytes = rewritten
-			}
-		}
-	}
-
-	// Model-based provider override: route to external providers by model name.
-	if requestedModel != "" {
-		if overrideProvider, overrideBase, rewrittenBody := h.modelRouteOverride(r.URL.Path, requestedModel, bodyBytes); overrideProvider != nil {
-			provider = overrideProvider
-			targetBase = overrideBase
-			accountType = overrideProvider.Type()
-			if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(accountType) }) {
-				return
-			}
-			if rewrittenBody != nil {
-				bodyBytes = rewrittenBody
-			}
-		}
-	}
-	if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(accountType) }) {
+	bodyBytes, handled := h.handOffModelRoute(w, r, admission, requestedModel, bodyBytes, countTokens, conversationID, userID, originID, originIP, reqID, routingProfile)
+	if handled {
 		return
 	}
+
+	requestedModel, bodyBytes, inspect, originalObject = h.applyOpenAIModelControls(r, requestedModel, bodyBytes, inspect, originalObject, userID, originID, originIP, reqID)
+
+	provider, targetBase, requestedModel, bodyBytes, ok = h.selectProviderForModel(w, r.URL.Path, admission, provider, targetBase, requestedModel, bodyBytes)
+	if !ok {
+		return
+	}
+	accountType = provider.Type()
 
 	preparation = requestPreparationFor(provider)
 	if setConversationHeaders := preparation.conversationHeaders; setConversationHeaders != nil {
