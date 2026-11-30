@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,7 +48,8 @@ type exportedAccount struct {
 	OperatorManaged bool   `json:"operator_managed,omitempty"`
 }
 
-// accountsExport is the file an export writes and an import reads. Signature
+// accountsExport is the list an export carries and an import reads. It never
+// reaches a file as it is: sealAccountsExport encrypts it. Signature
 // authenticates every other field: only a pool with the same signing secret
 // produces a signature an import accepts.
 type accountsExport struct {
@@ -122,12 +127,117 @@ func verifyAccountsExport(file accountsExport, secret string) error {
 }
 
 func accountsExportMAC(payload []byte, secret string) []byte {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(accountsExportSigningLabel))
-	signingKey := mac.Sum(nil)
-	mac = hmac.New(sha256.New, signingKey)
+	mac := hmac.New(sha256.New, accountsExportKey(secret, accountsExportSigningLabel))
 	mac.Write(payload)
 	return mac.Sum(nil)
+}
+
+// accountsExportKey derives a 32-byte key from the pool's JWT secret under a
+// label, so the signature, the encryption and the tokens the same secret
+// signs never share a key.
+func accountsExportKey(secret, label string) []byte {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(label))
+	return mac.Sum(nil)
+}
+
+const (
+	// accountsExportEnvelopeFormat identifies the file an export writes.
+	accountsExportEnvelopeFormat  = "codex-pool-accounts-encrypted"
+	accountsExportEnvelopeVersion = 1
+	// accountsExportEncryptionLabel separates the export encryption key from
+	// the export signing key.
+	accountsExportEncryptionLabel = "codex-pool-accounts-export-encryption/v1"
+)
+
+// accountsExportEnvelope is the file an export writes and an import reads:
+// the signed list sealed with AES-256-GCM under a key derived from the pool's
+// JWT secret. Nothing in it is readable outside a pool with that secret.
+type accountsExportEnvelope struct {
+	Format     string `json:"format"`
+	Version    int    `json:"version"`
+	Nonce      string `json:"nonce"`
+	Ciphertext string `json:"ciphertext"`
+}
+
+var (
+	errExportNotEncrypted = errors.New("not an encrypted codex-pool accounts export: export the accounts again on the pool that holds them")
+	errExportSealed       = errors.New("the account export cannot be opened: it was not exported by a pool with this pool's secret, or it changed afterwards")
+)
+
+func accountsExportEnvelopeAAD() []byte {
+	return []byte(fmt.Sprintf("%s/%d", accountsExportEnvelopeFormat, accountsExportEnvelopeVersion))
+}
+
+// sealAccountsExport encrypts a signed export. A fresh random nonce per file
+// keeps two exports of the same list from looking alike, and the envelope
+// format is authenticated with the content.
+func sealAccountsExport(file accountsExport, secret string) (accountsExportEnvelope, error) {
+	if strings.TrimSpace(secret) == "" {
+		return accountsExportEnvelope{}, errExportSigningUnavailable
+	}
+	payload, err := json.Marshal(file)
+	if err != nil {
+		return accountsExportEnvelope{}, err
+	}
+	gcm, err := accountsExportGCM(secret)
+	if err != nil {
+		return accountsExportEnvelope{}, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return accountsExportEnvelope{}, err
+	}
+	sealed := gcm.Seal(nil, nonce, payload, accountsExportEnvelopeAAD())
+	return accountsExportEnvelope{
+		Format:     accountsExportEnvelopeFormat,
+		Version:    accountsExportEnvelopeVersion,
+		Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
+		Ciphertext: base64.RawURLEncoding.EncodeToString(sealed),
+	}, nil
+}
+
+// openAccountsExport decrypts an export envelope and refuses anything that
+// was not sealed by a pool with the same secret or that changed afterwards.
+func openAccountsExport(envelope accountsExportEnvelope, secret string) (accountsExport, error) {
+	var file accountsExport
+	if envelope.Format != accountsExportEnvelopeFormat || envelope.Version != accountsExportEnvelopeVersion {
+		return file, errExportNotEncrypted
+	}
+	if strings.TrimSpace(secret) == "" {
+		return file, errExportSigningUnavailable
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(envelope.Nonce)
+	if err != nil {
+		return file, errExportSealed
+	}
+	sealed, err := base64.RawURLEncoding.DecodeString(envelope.Ciphertext)
+	if err != nil {
+		return file, errExportSealed
+	}
+	gcm, err := accountsExportGCM(secret)
+	if err != nil {
+		return file, err
+	}
+	if len(nonce) != gcm.NonceSize() {
+		return file, errExportSealed
+	}
+	payload, err := gcm.Open(nil, nonce, sealed, accountsExportEnvelopeAAD())
+	if err != nil {
+		return file, errExportSealed
+	}
+	if err := json.Unmarshal(payload, &file); err != nil {
+		return file, errExportSealed
+	}
+	return file, nil
+}
+
+func accountsExportGCM(secret string) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(accountsExportKey(secret, accountsExportEncryptionLabel))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
 }
 
 // maxImportedAccounts bounds one import so a crafted file cannot fill the pool

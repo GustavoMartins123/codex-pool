@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -136,10 +137,21 @@ func TestAccountsExportCarriesNoCredentials(t *testing.T) {
 			t.Fatalf("the export carries %q:\n%s", secret, body)
 		}
 	}
+	// The file is sealed: not even an e-mail, an account id or the list
+	// itself is readable in it.
+	for _, readable := range []string{`"accounts"`, `"signature"`, `"format":"` + accountsExportFormat + `"`, "a@example.com", "person@example.com", "codex_live", "antigravity_person", "user-a", "2026-10-01"} {
+		if strings.Contains(body, readable) {
+			t.Fatalf("the export file is readable, it carries %q:\n%s", readable, body)
+		}
+	}
 
-	var file accountsExport
-	if err := json.Unmarshal(response.Body.Bytes(), &file); err != nil {
+	var envelope accountsExportEnvelope
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
 		t.Fatal(err)
+	}
+	file, err := openAccountsExport(envelope, transferTestSecret)
+	if err != nil {
+		t.Fatalf("the export cannot be opened with this pool's secret: %v", err)
 	}
 	if err := verifyAccountsExport(file, transferTestSecret); err != nil {
 		t.Fatalf("the export is not signed for this pool's secret: %v", err)
@@ -194,13 +206,17 @@ func TestAccountsExportRequiresAnOperator(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/admin/accounts/export", nil)
 	request.Header.Set("X-Admin-Token", "break-glass-token")
 	h.ServeHTTP(breakGlass, request)
-	if breakGlass.Code != http.StatusOK || !strings.Contains(breakGlass.Body.String(), `"signature"`) {
+	if breakGlass.Code != http.StatusOK || !strings.Contains(breakGlass.Body.String(), accountsExportEnvelopeFormat) {
 		t.Fatalf("break-glass status=%d body=%s", breakGlass.Code, breakGlass.Body.String())
 	}
 	// The break-glass credential stands in for the operator role: it also
 	// exports an operator's private account, but never a member's.
-	var breakGlassFile accountsExport
-	if err := json.Unmarshal(breakGlass.Body.Bytes(), &breakGlassFile); err != nil {
+	var breakGlassEnvelope accountsExportEnvelope
+	if err := json.Unmarshal(breakGlass.Body.Bytes(), &breakGlassEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	breakGlassFile, err := openAccountsExport(breakGlassEnvelope, transferTestSecret)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := exportedAccountNames(breakGlassFile.Accounts), []string{"antigravity/antigravity_person", "codex/codex_live", "codex/codex_theirs"}; strings.Join(got, ",") != strings.Join(want, ",") {
@@ -293,7 +309,103 @@ func TestAccountsExportSignature(t *testing.T) {
 	}
 }
 
+func TestAccountsExportEnvelope(t *testing.T) {
+	signed := accountsExport{Format: accountsExportFormat, Version: accountsExportVersion, ExportedAt: "2026-11-30T12:00:00Z", Accounts: []exportedAccount{{Provider: "codex", ID: "codex_a", Email: "a@example.com"}}}
+	if err := signAccountsExport(&signed, transferTestSecret); err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := sealAccountsExport(signed, transferTestSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Format != accountsExportEnvelopeFormat || envelope.Version != accountsExportEnvelopeVersion || envelope.Nonce == "" || envelope.Ciphertext == "" {
+		t.Fatalf("envelope=%+v", envelope)
+	}
+	encoded := mustExportEnvelopeJSON(t, envelope)
+	for _, readable := range []string{"a@example.com", "codex_a", `"format":"` + accountsExportFormat + `"`, signed.Signature} {
+		if bytes.Contains(encoded, []byte(readable)) {
+			t.Fatalf("the sealed file carries %q", readable)
+		}
+	}
+	opened, err := openAccountsExport(envelope, transferTestSecret)
+	if err != nil {
+		t.Fatalf("a fresh export cannot be opened: %v", err)
+	}
+	if err := verifyAccountsExport(opened, transferTestSecret); err != nil || exportedAccountNames(opened.Accounts)[0] != "codex/codex_a" {
+		t.Fatalf("opened list=%+v err=%v", opened, err)
+	}
+
+	// A fresh nonce per file: two exports of the same list do not look alike.
+	again, err := sealAccountsExport(signed, transferTestSecret)
+	if err != nil || again.Nonce == envelope.Nonce || again.Ciphertext == envelope.Ciphertext {
+		t.Fatalf("two exports of one list share a nonce or ciphertext: %v", err)
+	}
+
+	if _, err := sealAccountsExport(signed, ""); !errors.Is(err, errExportSigningUnavailable) {
+		t.Fatalf("sealing without a secret: %v", err)
+	}
+	if _, err := openAccountsExport(envelope, ""); !errors.Is(err, errExportSigningUnavailable) {
+		t.Fatalf("opening without a secret: %v", err)
+	}
+	if _, err := openAccountsExport(envelope, "another-secret-"+strings.Repeat("y", 32)); !errors.Is(err, errExportSealed) {
+		t.Fatalf("another pool's secret opened the export: %v", err)
+	}
+
+	flip := func(value string) string {
+		if strings.HasPrefix(value, "A") {
+			return "B" + value[1:]
+		}
+		return "A" + value[1:]
+	}
+	for name, changed := range map[string]accountsExportEnvelope{
+		"changed ciphertext":      {Format: envelope.Format, Version: envelope.Version, Nonce: envelope.Nonce, Ciphertext: flip(envelope.Ciphertext)},
+		"extended ciphertext":     {Format: envelope.Format, Version: envelope.Version, Nonce: envelope.Nonce, Ciphertext: envelope.Ciphertext + "AAAA"},
+		"changed nonce":           {Format: envelope.Format, Version: envelope.Version, Nonce: flip(envelope.Nonce), Ciphertext: envelope.Ciphertext},
+		"short nonce":             {Format: envelope.Format, Version: envelope.Version, Nonce: "AAAA", Ciphertext: envelope.Ciphertext},
+		"nonce of another format": {Format: envelope.Format, Version: envelope.Version, Nonce: base64.StdEncoding.EncodeToString([]byte("not a nonce")), Ciphertext: envelope.Ciphertext},
+		"ciphertext not base64":   {Format: envelope.Format, Version: envelope.Version, Nonce: envelope.Nonce, Ciphertext: "not base64!"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := openAccountsExport(changed, transferTestSecret); !errors.Is(err, errExportSealed) {
+				t.Fatalf("a changed export was accepted: %v", err)
+			}
+		})
+	}
+	for name, notEncrypted := range map[string]accountsExportEnvelope{
+		"empty":            {},
+		"plain list":       {Format: accountsExportFormat, Version: accountsExportVersion},
+		"another version":  {Format: accountsExportEnvelopeFormat, Version: accountsExportEnvelopeVersion + 1, Nonce: envelope.Nonce, Ciphertext: envelope.Ciphertext},
+		"another envelope": {Format: "something-else", Version: accountsExportEnvelopeVersion, Nonce: envelope.Nonce, Ciphertext: envelope.Ciphertext},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := openAccountsExport(notEncrypted, transferTestSecret); !errors.Is(err, errExportNotEncrypted) {
+				t.Fatalf("a file that is not an encrypted export was accepted: %v", err)
+			}
+		})
+	}
+	// Sealing the envelope fields with the content binds the list to the
+	// envelope format: the same ciphertext is refused under another AAD.
+	nonce, _ := base64.RawURLEncoding.DecodeString(envelope.Nonce)
+	sealed, _ := base64.RawURLEncoding.DecodeString(envelope.Ciphertext)
+	gcm, err := accountsExportGCM(transferTestSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gcm.Open(nil, nonce, sealed, []byte(accountsExportEnvelopeFormat+"/999")); err == nil {
+		t.Fatal("the ciphertext opened under another envelope format")
+	}
+}
+
 const sha256Size = 32
+
+func mustExportEnvelopeJSON(t *testing.T, envelope accountsExportEnvelope) []byte {
+	t.Helper()
+	raw, err := json.MarshalIndent(envelope, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
 
 func mustExportJSON(t *testing.T, file accountsExport) []byte {
 	t.Helper()
@@ -488,10 +600,11 @@ func TestAccountsImportRejectsUnusableEntries(t *testing.T) {
 func TestAccountsImportHTTP(t *testing.T) {
 	source := seededTransferHandler(t)
 	exported := source.exportAccounts("operator")
-	var body bytes.Buffer
-	if err := json.Indent(&body, mustExportJSON(t, exported), "", "  "); err != nil {
+	envelope, err := sealAccountsExport(exported, transferTestSecret)
+	if err != nil {
 		t.Fatal(err)
 	}
+	body := bytes.NewBuffer(mustExportEnvelopeJSON(t, envelope))
 
 	target := transferTestHandler(t)
 	session, csrf := addTestPassportOperator(t, target.passport, "operator")
@@ -534,32 +647,42 @@ func TestAccountsImportHTTP(t *testing.T) {
 		}
 		return changed
 	}
+	ciphertext := func(document map[string]any) string { return document["ciphertext"].(string) }
+	changedCiphertext := func(mutate func(string) string) func(map[string]any) {
+		return func(document map[string]any) { document["ciphertext"] = mutate(ciphertext(document)) }
+	}
 	for name, changed := range map[string][]byte{
-		"changed account": tamper(func(document map[string]any) { document["accounts"].([]any)[0].(map[string]any)["id"] = "codex_evil" }),
-		"no signature":    tamper(func(document map[string]any) { delete(document, "signature") }),
-		"added account": tamper(func(document map[string]any) {
-			document["accounts"] = append(document["accounts"].([]any), map[string]any{"provider": "codex", "id": "codex_evil"})
-		}),
+		"changed ciphertext":  tamper(changedCiphertext(func(value string) string { return "B" + value[1:] })),
+		"extended ciphertext": tamper(changedCiphertext(func(value string) string { return value + "AAAA" })),
+		"changed nonce":       tamper(func(document map[string]any) { document["nonce"] = "B" + document["nonce"].(string)[1:] }),
+		"no ciphertext":       tamper(func(document map[string]any) { delete(document, "ciphertext") }),
 	} {
 		refused := httptest.NewRecorder()
 		target.ServeHTTP(refused, passportContributionRequest(http.MethodPost, "/admin/accounts/import", session, csrf, changed))
-		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "signature") {
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "cannot be opened") {
 			t.Fatalf("%s: status=%d body=%s", name, refused.Code, refused.Body.String())
 		}
+	}
+	// A list that is signed but not sealed is no longer an export file.
+	plain := httptest.NewRecorder()
+	target.ServeHTTP(plain, passportContributionRequest(http.MethodPost, "/admin/accounts/import", session, csrf, mustExportJSON(t, exported)))
+	if plain.Code != http.StatusBadRequest || !strings.Contains(plain.Body.String(), "not an encrypted") {
+		t.Fatalf("plain signed list: status=%d body=%s", plain.Code, plain.Body.String())
 	}
 
 	target.passportConfig = passportConfig{jwtSecret: "another-secret-" + strings.Repeat("z", 32)}
 	otherSecret := httptest.NewRecorder()
 	target.ServeHTTP(otherSecret, passportContributionRequest(http.MethodPost, "/admin/accounts/import", session, csrf, body.Bytes()))
-	if otherSecret.Code != http.StatusBadRequest || !strings.Contains(otherSecret.Body.String(), "signature") {
+	if otherSecret.Code != http.StatusBadRequest || !strings.Contains(otherSecret.Body.String(), "cannot be opened") {
 		t.Fatalf("another pool's secret: status=%d body=%s", otherSecret.Code, otherSecret.Body.String())
 	}
 
 	for name, invalid := range map[string][]byte{
 		"not an export":  []byte(`{"format":"something-else","version":1}`),
-		"newer version":  []byte(`{"format":"` + accountsExportFormat + `","version":99}`),
+		"newer envelope": []byte(`{"format":"` + accountsExportEnvelopeFormat + `","version":99,"nonce":"AAAA","ciphertext":"AAAA"}`),
 		"not json":       []byte("accounts"),
-		"truncated list": []byte(`{"format":"` + accountsExportFormat + `","version":1,"accounts":[{"provider":"codex"`),
+		"truncated":      []byte(`{"format":"` + accountsExportEnvelopeFormat + `","version":1,"nonce":"AAAA","ciphertext":"AA`),
+		"envelope array": []byte(`[{"format":"` + accountsExportEnvelopeFormat + `"}]`),
 	} {
 		refused := httptest.NewRecorder()
 		target.ServeHTTP(refused, passportContributionRequest(http.MethodPost, "/admin/accounts/import", session, csrf, invalid))
@@ -568,12 +691,21 @@ func TestAccountsImportHTTP(t *testing.T) {
 		}
 	}
 
-	tooMany, err := json.Marshal(accountsExport{Format: accountsExportFormat, Version: accountsExportVersion})
+	// The size limit is checked after the seal is opened, on the real list.
+	target.passportConfig = passportConfig{jwtSecret: transferTestSecret}
+	tooMany := accountsExport{Format: accountsExportFormat, Version: accountsExportVersion, Accounts: make([]exportedAccount, maxImportedAccounts+1)}
+	for i := range tooMany.Accounts {
+		tooMany.Accounts[i] = exportedAccount{Provider: "codex", ID: fmt.Sprintf("codex_%04d", i)}
+	}
+	if err := signAccountsExport(&tooMany, transferTestSecret); err != nil {
+		t.Fatal(err)
+	}
+	tooManyEnvelope, err := sealAccountsExport(tooMany, transferTestSecret)
 	if err != nil {
 		t.Fatal(err)
 	}
 	oversized := httptest.NewRecorder()
-	target.ServeHTTP(oversized, passportContributionRequest(http.MethodPost, "/admin/accounts/import", session, csrf, append(tooMany[:len(tooMany)-1], []byte(`,"accounts":[`+strings.Repeat(`{"provider":"codex","id":"x"},`, maxImportedAccounts)+`{"provider":"codex","id":"y"}]}`)...)))
+	target.ServeHTTP(oversized, passportContributionRequest(http.MethodPost, "/admin/accounts/import", session, csrf, mustExportEnvelopeJSON(t, tooManyEnvelope)))
 	if oversized.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized status=%d body=%s", oversized.Code, oversized.Body.String())
 	}
