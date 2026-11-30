@@ -18,6 +18,7 @@ import (
 )
 
 func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqID string, rt requestlog.Runtime) {
+	r = withRequestLogID(r, reqID)
 	start := rt.Now()
 	caller, ok := h.authenticateProxyCaller(w, r, reqID, start, rt)
 	if !ok {
@@ -280,4 +281,14 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			runtime: rt, startedAt: start,
 		},
 	})
+}
+
+// withRequestLogID makes r's context carry reqID, so records logged with it
+// name the request being served. Shadow and bridge requests have IDs of their
+// own, while their context still carries the ID of the request they came from.
+func withRequestLogID(r *http.Request, reqID string) *http.Request {
+	if requestlog.RequestID(r.Context()) == reqID {
+		return r
+	}
+	return r.WithContext(requestlog.WithRequestID(r.Context(), reqID))
 }
