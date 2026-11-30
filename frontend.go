@@ -2301,7 +2301,9 @@ func (h *proxyHandler) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 		healthBlocked := accountHealthBlockedLocked(acc)
 		needsLogin := acc.NeedsLogin
 		needsVerification := acc.NeedsVerification || strings.TrimSpace(acc.VerificationURL) != ""
-		if acc.Dead || acc.Disabled {
+		// A retired account that only a relogin recovers (revoked session)
+		// reads as relogin; an operator switch-off keeps reading as offline.
+		if (acc.Dead || acc.Disabled) && !(acc.Dead && needsLogin) {
 			status = "dead"
 		} else if needsLogin {
 			status = "needs_login"
