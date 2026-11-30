@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -358,5 +359,107 @@ func TestApplyOpenAIModelControlsEffortCap(t *testing.T) {
 				t.Fatalf("content length = %d header = %q, want %d", r.ContentLength, r.Header.Get("Content-Length"), len(body))
 			}
 		})
+	}
+}
+
+func providerSelectionHandler(t *testing.T) (*proxyHandler, map[string]*url.URL) {
+	t.Helper()
+	bases := map[string]*url.URL{}
+	for _, name := range []string{"codex", "claude", "gemini", "kimi", "grok"} {
+		bases[name] = mustParse("https://" + name + ".test")
+	}
+	h := &proxyHandler{
+		cfg: &config{},
+		pool: newPoolState([]*Account{
+			{Type: AccountTypeCodex, ID: "codex", AccessToken: "codex-token", PlanType: "pro"},
+			{Type: AccountTypeClaude, ID: "claude", AccessToken: "sk-ant-api03-test", PlanType: "max"},
+			{Type: AccountTypeKimi, ID: "kimi", AccessToken: "kimi-token", PlanType: "kimi"},
+			{Type: AccountTypeGrok, ID: "grok", AccessToken: "grok-token", PlanType: "grok"},
+		}, false),
+		registry: NewProviderRegistry(
+			NewCodexProvider(bases["codex"], bases["codex"], bases["codex"]),
+			NewClaudeProvider(bases["claude"]),
+			NewGeminiProvider(bases["gemini"], bases["gemini"]),
+			NewKimiProvider(bases["kimi"]),
+			NewGrokProvider(bases["grok"]),
+		),
+	}
+	return h, bases
+}
+
+func TestSelectProviderForModel(t *testing.T) {
+	h, bases := providerSelectionHandler(t)
+	codex := h.registry.ForType(AccountTypeCodex)
+	for _, tc := range []struct {
+		name         string
+		model        string
+		wantProvider AccountType
+		wantHost     string
+		wantModel    string
+		wantBody     string
+	}{
+		{"path provider kept for an unknown model", "mystery-model", AccountTypeCodex, "codex.test", "mystery-model", "mystery-model"},
+		{"no model", "", AccountTypeCodex, "codex.test", "", ""},
+		{"Codex model", "gpt-5.4", AccountTypeCodex, "codex.test", "gpt-5.4", "gpt-5.4"},
+		{"Claude model", "claude-sonnet-4-5", AccountTypeClaude, "claude.test", "claude-sonnet-4-5", "claude-sonnet-4-5"},
+		{"thinking suffix stripped", "claude-sonnet-4-5(16384)", AccountTypeClaude, "claude.test", "claude-sonnet-4-5", "claude-sonnet-4-5"},
+		{"Kimi model", "kimi-for-coding", AccountTypeKimi, "kimi.test", "kimi-for-coding", "kimi-for-coding"},
+		{"provider rewrites the body", "grok-4.5-build", AccountTypeGrok, "grok.test", "grok-4.5-build", "grok-4.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			provider, base, model, body, ok := h.selectProviderForModel(w, "/v1/chat/completions", nil, codex, bases["codex"], tc.model, []byte(`{"model":"`+tc.model+`"}`))
+			if !ok || w.Body.Len() != 0 {
+				t.Fatalf("ok = %v response = %d %s", ok, w.Code, w.Body.String())
+			}
+			if provider.Type() != tc.wantProvider || base == nil || base.Host != tc.wantHost {
+				t.Fatalf("provider = %s base = %v, want %s %s", provider.Type(), base, tc.wantProvider, tc.wantHost)
+			}
+			if model != tc.wantModel || bodyModel(t, body) != tc.wantBody {
+				t.Fatalf("model = %q body = %s, want %q %q", model, body, tc.wantModel, tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestSelectProviderForModelChecksThePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		deny  string
+		model string
+	}{
+		{"routed provider denied", "kimi", "kimi-for-coding"},
+		{"path provider denied", "codex", "mystery-model"},
+		{"overridden path provider denied", "codex", "gpt-5.4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, bases := providerSelectionHandler(t)
+			passport, client := testPolicyPassport(t)
+			h.passport = passport
+			admission, err := passport.beginPolicyRequest("policy-user", client.ID, map[string]ClientPolicy{client.ID: {Providers: PolicySelector{Deny: []string{tc.deny}}}}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer admission.Release()
+			w := httptest.NewRecorder()
+			_, _, _, _, ok := h.selectProviderForModel(w, "/v1/chat/completions", admission, h.registry.ForType(AccountTypeCodex), bases["codex"], tc.model, []byte(`{"model":"`+tc.model+`"}`))
+			if ok {
+				t.Fatal("blocked request was admitted")
+			}
+			requireErrorCode(t, w.Code, w.Body.String(), http.StatusForbidden, "policy_provider_denied")
+		})
+	}
+
+	h, bases := providerSelectionHandler(t)
+	passport, client := testPolicyPassport(t)
+	h.passport = passport
+	admission, err := passport.beginPolicyRequest("policy-user", client.ID, map[string]ClientPolicy{client.ID: {Providers: PolicySelector{Deny: []string{"codex"}}}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admission.Release()
+	provider, _, _, _, ok := h.selectProviderForModel(httptest.NewRecorder(), "/v1/chat/completions", admission, h.registry.ForType(AccountTypeCodex), bases["codex"], "kimi-for-coding", []byte(`{"model":"kimi-for-coding"}`))
+	if !ok || provider.Type() != AccountTypeKimi {
+		t.Fatalf("a request routed away from a denied path provider: ok = %v provider = %s", ok, provider.Type())
 	}
 }
