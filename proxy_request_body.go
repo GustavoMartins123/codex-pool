@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -78,7 +77,7 @@ func (h *proxyHandler) proxySpooledResponses(w http.ResponseWriter, r *http.Requ
 				return true
 			}
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] oversized Responses model-route: model=%s provider=%s", reqID, spooled.Model, accountType)
+				logger.InfoContext(r.Context(), "oversized Responses model route", "model", spooled.Model, "provider", string(accountType))
 			}
 		} else if provider.WireFormat() == WireResponses && !isOpenAIModel(spooled.Model) {
 			http.Error(w, fmt.Sprintf("oversized Responses model %q has no routable provider", spooled.Model), http.StatusBadRequest)
@@ -100,8 +99,8 @@ func (h *proxyHandler) proxySpooledResponses(w http.ResponseWriter, r *http.Requ
 	r.ContentLength = spooled.Size
 	r.Header.Del("Content-Length")
 	r.Header.Set("Content-Type", "application/json")
-	log.Printf("[%s] disk-streaming Responses request: bytes=%d model=%s provider=%s transform_ms=%d",
-		reqID, spooled.Size, spooled.Model, accountType, rt.Now().Sub(spoolStarted).Milliseconds())
+	logger.InfoContext(r.Context(), "disk-streaming Responses request",
+		"bytes", spooled.Size, "model", spooled.Model, "provider", string(accountType), "transform_ms", rt.Now().Sub(spoolStarted).Milliseconds())
 	h.proxyRequestStreamed(w, r, reqID, userID, originID, provider, targetBase, rt)
 	return true
 }

@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -229,7 +229,7 @@ func (h *proxyHandler) runDispatchAttempt(
 		}
 		h.recent.Add(err.Error())
 		if h.cfg.debug.Load() {
-			log.Printf("[%s] attempt %d/%d account=%s failed: %v", reqID, attempt, loop.attempts, acc.ID, err)
+			logger.WarnContext(ctx, "attempt failed", "attempt", attempt, "attempts", loop.attempts, "account", acc.ID, "error", err)
 		}
 		return dispatchNextAttempt
 	}
@@ -315,7 +315,7 @@ func (h *proxyHandler) waitForDispatchCapacity(
 			return dispatchCapacityAnswered
 		}
 		if h.cfg.debug.Load() {
-			log.Printf("[%s] all %s accounts exhausted, waiting %s for cooldown", reqID, accountType, wait)
+			logger.InfoContext(ctx, "all accounts exhausted, waiting for cooldown", "provider", string(accountType), "wait", wait)
 		}
 		select {
 		case <-time.After(wait):
@@ -452,7 +452,7 @@ func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Accoun
 			errClass = errclass.Invalid
 			recordClass = errclass.None
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] reclassified codex 404 as item-reference error (invalid input) for account %s", reqID, acc.ID)
+				logger.Info("reclassified codex 404 as item-reference error", "request_id", reqID, "account", acc.ID)
 			}
 		}
 		if recordClass != errclass.None {
@@ -474,7 +474,7 @@ func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Accoun
 				h.metrics.incCyberPolicy(acc.ID, "retry_4xx")
 			}
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] retrying cyber_policy response from account %s on a cyber_access account", reqID, acc.ID)
+				logger.Info("retrying cyber_policy response on a cyber_access account", "request_id", reqID, "account", acc.ID)
 			}
 			return upstreamResponseVerdict{retry: true, err: lastErr, cyberRetry: true}
 		}
@@ -483,7 +483,7 @@ func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Accoun
 		if provider.WireFormat() == WireResponses && errClass == errclass.Invalid && errclass.IsCodexModelUnavailable(errBody) {
 			errClass = errclass.NotFound
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] reclassified codex 400 as model/account mismatch for account %s", reqID, acc.ID)
+				logger.Info("reclassified codex 400 as model/account mismatch", "request_id", reqID, "account", acc.ID)
 			}
 		}
 		if acc.Type == AccountTypeClaude && errclass.IsClaudeOrganizationDisabled(errBody) {
@@ -505,7 +505,7 @@ func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Accoun
 		if errClass == errclass.Auth && errclass.IsCloudflareChallenge(errBody, resp.Header) {
 			errClass = errclass.Transient
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] reclassified 403 as cloudflare challenge for account %s", reqID, acc.ID)
+				logger.Info("reclassified 403 as cloudflare challenge", "request_id", reqID, "account", acc.ID)
 			}
 		}
 
@@ -514,9 +514,9 @@ func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Accoun
 			acc.Dead = true
 			acc.Penalty += 100.0
 			acc.mu.Unlock()
-			log.Printf("[%s] marking account %s as DEAD: %s", reqID, acc.ID, logredact.SafeText(errBody))
+			logger.Warn("marking account as DEAD", "request_id", reqID, "account", acc.ID, "body", logredact.SafeText(errBody))
 			if err := saveAccount(h.pool.antigravity, acc); err != nil {
-				log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
+				logger.Warn("failed to save dead account", "request_id", reqID, "account", acc.ID, "error", err)
 			}
 			lastErr = fmt.Errorf("account deactivated: %s", logredact.SafeText(errBody))
 			h.recent.Add(lastErr.Error())
@@ -533,17 +533,18 @@ func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Accoun
 		case errclass.Auth:
 			markedDead, penaltyNow := applyProxyAuthFailure(acc, refreshFailed, h.registry)
 			if markedDead {
-				log.Printf("[%s] account %s DEAD: %d refresh failed, body=%s", reqID, acc.ID, resp.StatusCode, logredact.SafeText(errBody))
+				logger.Warn("account DEAD: refresh failed", "request_id", reqID, "account", acc.ID, "status", resp.StatusCode, "body", logredact.SafeText(errBody))
 				if err := saveAccount(h.pool.antigravity, acc); err != nil {
-					log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
+					logger.Warn("failed to save dead account", "request_id", reqID, "account", acc.ID, "error", err)
 				}
 			} else {
 				// Upstream auth failures run on the hot path and can happen
 				// several times per request. Summarize the headers instead
 				// of dumping them: the response may carry Set-Cookie or
 				// provider token headers that must never reach the log.
-				log.Printf("[%s] account %s got %d, penalty now %.1f, body=%s, resp_headers=%v",
-					reqID, acc.ID, resp.StatusCode, penaltyNow, logredact.SafeText(errBody), httpwire.DebugHeaderSummary(resp.Header))
+				logger.Warn("upstream auth failure", "request_id", reqID, "account", acc.ID, "status", resp.StatusCode,
+					"penalty", math.Round(penaltyNow*10)/10, "body", logredact.SafeText(errBody),
+					"resp_headers", strings.Join(httpwire.DebugHeaderSummary(resp.Header), " "))
 			}
 
 		case errclass.Payment:
@@ -573,8 +574,8 @@ func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Accoun
 			}
 			h.recent.Add(lastErr.Error())
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] attempt %d/%d account=%s status=%d class=%s refreshFailed=%v",
-					reqID, attempt, attempts, acc.ID, resp.StatusCode, errClass, refreshFailed)
+				logger.Warn("attempt failed", "request_id", reqID, "attempt", attempt, "attempts", attempts, "account", acc.ID,
+					"status", resp.StatusCode, "class", errClass.String(), "refresh_failed", refreshFailed)
 			}
 			return upstreamResponseVerdict{retry: true, err: lastErr}
 		}
@@ -622,7 +623,7 @@ func (h *proxyHandler) selectProxyHTTPAccount(options proxyHTTPAccountRouting, a
 			}).Account
 			if acc != nil {
 				if h.cfg.debug.Load() {
-					log.Printf("[%s] routing image generation request to codex account %s", options.requestID, acc.ID)
+					logger.Info("routing image generation request to codex account", "request_id", options.requestID, "account", acc.ID)
 				}
 				return routeSelection{Policy: "balanced", Account: acc}
 			}
@@ -634,7 +635,7 @@ func (h *proxyHandler) selectProxyHTTPAccount(options proxyHTTPAccountRouting, a
 			Provider: request.Provider, RequiredPlan: request.RequiredPlan, ClientIP: request.ClientIP,
 		}).Account
 		if acc != nil && h.cfg.debug.Load() {
-			log.Printf("[%s] routing cyber_policy retry to %s account %s", options.requestID, request.Provider, acc.ID)
+			logger.Info("routing cyber_policy retry", "request_id", options.requestID, "provider", string(request.Provider), "account", acc.ID)
 		}
 		return routeSelection{Policy: "balanced", Account: acc}
 	}

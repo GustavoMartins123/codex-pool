@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -100,7 +99,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 		if readErr == nil {
 			modified, err := finalizeCodexModelCatalog(injectClaudeModels(h.pool.antigravity, respBody), codexCatalogDescriptors(h.pool))
 			if err != nil {
-				log.Printf("[%s] %v", opts.requestID, err)
+				logger.WarnContext(ctx, "invalid Codex model catalog", "error", err)
 				httpwire.RespondJSONError(w, http.StatusBadGateway, "invalid Codex model catalog")
 				return false
 			}
@@ -141,7 +140,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 		applyStreamingResponseHeaders(w.Header())
 	}
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] response: isSSE=%v content-type=%s translateDir=%d status=%d", opts.requestID, opts.isSSE, respContentType, opts.translation, resp.StatusCode)
+		logger.InfoContext(ctx, "upstream response", "sse", opts.isSSE, "content_type", respContentType, "translate_dir", int(opts.translation), "status", resp.StatusCode)
 	}
 
 	// Client wanted non-streaming but Codex requires streaming:
@@ -446,7 +445,7 @@ func (h *proxyHandler) writeTranslatedProxyHTTPJSON(w http.ResponseWriter, resp 
 	}
 	if translateErr != nil {
 		if h.cfg.debug.Load() {
-			log.Printf("[%s] response translation error (direction=%d): %v", opts.requestID, opts.translation, translateErr)
+			logger.Warn("response translation error", "request_id", opts.requestID, "translate_dir", int(opts.translation), "error", translateErr)
 		}
 		h.metrics.inc("error", acc.ID)
 		w.Header().Del("Content-Encoding")
@@ -495,7 +494,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 			var arr []map[string]any
 			if err2 := json.Unmarshal(data, &arr); err2 != nil || len(arr) == 0 {
 				if h.cfg.debug.Load() {
-					log.Printf("[%s] SSE callback: failed to parse JSON: %v", opts.requestID, err)
+					logger.WarnContext(ctx, "SSE callback failed to parse JSON", "error", err)
 				}
 				return
 			}
@@ -627,7 +626,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 			h.metrics.inc("error", acc.ID)
 		}
 		if idleReader != nil {
-			log.Printf("[%s] SSE stream error (account=%s): %v", opts.requestID, acc.ID, copyErr)
+			logger.WarnContext(ctx, "SSE stream error", "account", acc.ID, "error", copyErr)
 		}
 		return false
 	}
@@ -640,7 +639,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 		if opts.provider.WireFormat() == WireResponses {
 			respSample = hostedmcp.FilterResponseSample(respSample, opts.isSSE)
 		}
-		log.Printf("[%s] response body sample (%d bytes): %s", opts.requestID, len(respSample), logredact.SafeText(respSample))
+		logger.InfoContext(ctx, "response body sample", "bytes", len(respSample), "body", logredact.SafeText(respSample))
 	}
 	if !opts.codexJSON && !opts.isSSE && len(respSample) > 0 {
 		h.updateUsageFromBody(acc, respSample, opts.userID, opts.originID, opts.admission)

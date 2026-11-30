@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"log"
+	"math"
 	"net/http"
 	"net/url"
 
@@ -65,8 +65,8 @@ func (h *proxyHandler) choosePoolAutoModel(w http.ResponseWriter, r *http.Reques
 		bodyBytes = rewritten
 	}
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] pool/auto (%s) selected model=%s provider=%s score=%.2f",
-			reqID, profile, dec.SelectedModel, dec.SelectedProvider, dec.Score)
+		logger.InfoContext(r.Context(), "pool auto selected model", "profile", profile,
+			"model", dec.SelectedModel, "provider", string(dec.SelectedProvider), "score", math.Round(dec.Score*100)/100)
 	}
 	return &dec, requestedModel, bodyBytes, true
 }
@@ -139,7 +139,7 @@ func (h *proxyHandler) applyOpenAIModelControls(r *http.Request, requestedModel 
 					r.ContentLength = int64(len(bodyBytes))
 					r.Header.Del("Content-Length")
 				}
-				log.Printf("[%s] effort cap: %s -> %s (user=%s origin=%s model=%s)", reqID, previous, limit, userID, originID, requestedModel)
+				logger.InfoContext(r.Context(), "effort cap applied", "from", previous, "to", limit, "user_id", userID, "origin_id", originID, "model", requestedModel)
 			}
 		}
 	}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -18,6 +17,7 @@ import (
 )
 
 func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqID string, rt requestlog.Runtime) {
+	r = withRequestLogID(r, reqID)
 	start := rt.Now()
 	caller, ok := h.authenticateProxyCaller(w, r, reqID, start, rt)
 	if !ok {
@@ -84,8 +84,8 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	}
 	if streamBody {
 		if h.cfg.debug.Load() {
-			log.Printf("[%s] streaming request body: method=%s path=%s provider=%s content-length=%d",
-				reqID, r.Method, r.URL.Path, accountType, r.ContentLength)
+			logger.InfoContext(r.Context(), "streaming request body",
+				"method", r.Method, "path", r.URL.Path, "provider", string(accountType), "content_length", r.ContentLength)
 		}
 		h.proxyRequestStreamed(w, r, reqID, userID, originID, provider, targetBase, rt)
 		return
@@ -127,7 +127,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		if len(keys) > 30 {
 			keys = keys[:30]
 		}
-		log.Printf("[%s] conv_id empty; top-level keys (first %d): %s", reqID, len(keys), strings.Join(keys, ","))
+		logger.InfoContext(r.Context(), "conversation id empty", "top_level_keys", strings.Join(keys, ","))
 	}
 	requestedModel, bodyBytes, routingProfile, err := h.resolveRequestedModel(r, inspection.requestedModel, bodyBytes, reqID)
 	if err != nil {
@@ -184,7 +184,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			if hasSuffix && budget > 0 {
 				bodyBytes = injectThinkingBudget(bodyBytes, accountType, budget)
 				if h.cfg.debug.Load() {
-					log.Printf("[%s] thinking suffix: budget=%d provider=%s", reqID, budget, accountType)
+					logger.InfoContext(r.Context(), "thinking suffix", "budget", budget, "provider", string(accountType))
 				}
 			}
 		}
@@ -250,7 +250,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 				logSample = logSample[:h.cfg.bodyLogLimit]
 			}
 		}
-		log.Printf("[%s] request body sample (%d bytes): %s", reqID, len(logSample), logredact.SafeText(logSample))
+		logger.InfoContext(r.Context(), "request body sample", "bytes", len(logSample), "body", logredact.SafeText(logSample))
 	}
 
 	// Determine timeout: honour X-Stainless-Timeout from the Anthropic SDK when present,
@@ -280,4 +280,14 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 			runtime: rt, startedAt: start,
 		},
 	})
+}
+
+// withRequestLogID makes r's context carry reqID, so records logged with it
+// name the request being served. Shadow and bridge requests have IDs of their
+// own, while their context still carries the ID of the request they came from.
+func withRequestLogID(r *http.Request, reqID string) *http.Request {
+	if requestlog.RequestID(r.Context()) == reqID {
+		return r
+	}
+	return r.WithContext(requestlog.WithRequestID(r.Context(), reqID))
 }

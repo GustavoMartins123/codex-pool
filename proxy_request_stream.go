@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -113,7 +112,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 				refreshFailed = true
 			}
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] refresh %s failed before streamed request: %v", reqID, acc.ID, err)
+				logger.WarnContext(ctx, "refresh failed before streamed request", "account", acc.ID, "error", err)
 			}
 		}
 	}
@@ -217,7 +216,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	outReq.Header.Set("Accept-Encoding", "identity")
 
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] streamed -> %s %s (account=%s)", reqID, outReq.Method, outReq.URL.String(), acc.ID)
+		logger.InfoContext(ctx, "streamed upstream request", "method", outReq.Method, "url", outReq.URL.String(), "account", acc.ID)
 	}
 
 	outReq.GetBody = r.GetBody
@@ -277,17 +276,17 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		markedDead, _ := applyProxyAuthFailure(acc, refreshFailed, h.registry)
 		if markedDead {
 			if err := saveAccount(h.pool.antigravity, acc); err != nil {
-				log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
+				logger.WarnContext(ctx, "failed to save dead account", "account", acc.ID, "error", err)
 			}
 		}
-		log.Printf("[%s] upstream authentication unavailable: account=%s path=streamed", reqID, acc.ID)
+		logger.WarnContext(ctx, "upstream authentication unavailable", "account", acc.ID, "path", "streamed")
 		h.metrics.inc(strconv.Itoa(http.StatusServiceUnavailable), acc.ID)
 		writeUpstreamAuthError(w)
 		return
 	}
 
 	if h.cfg.logBodies && reqSample != nil && reqSample.Len() > 0 {
-		log.Printf("[%s] request body sample (%d bytes): %s", reqID, reqSample.Len(), logredact.SafeText(reqSample.Bytes()))
+		logger.InfoContext(ctx, "request body sample", "bytes", reqSample.Len(), "body", logredact.SafeText(reqSample.Bytes()))
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -300,14 +299,14 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		// Log the error body for debugging
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		decompressed := httpwire.BodyForInspection(nil, errBody) // nil request - will auto-detect gzip
-		log.Printf("[%s] account %s got %d from %s, body=%s", reqID, acc.ID, resp.StatusCode, outReq.URL.Host, logredact.SafeText(decompressed))
+		logger.WarnContext(ctx, "upstream forbidden", "account", acc.ID, "status", resp.StatusCode, "host", outReq.URL.Host, "body", logredact.SafeText(decompressed))
 		// Replace body so client still gets the error
 		resp.Body = io.NopCloser(bytes.NewReader(errBody))
 
 		markedDead, _ := applyProxyAuthFailure(acc, refreshFailed, h.registry)
 		if markedDead {
 			if err := saveAccount(h.pool.antigravity, acc); err != nil {
-				log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
+				logger.WarnContext(ctx, "failed to save dead account", "account", acc.ID, "error", err)
 			}
 		}
 	} else if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
@@ -532,7 +531,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 			h.metrics.inc("error", acc.ID)
 		}
 		if idleReader != nil {
-			log.Printf("[%s] SSE stream error (account=%s): %v", reqID, acc.ID, copyErr)
+			logger.WarnContext(ctx, "SSE stream error", "account", acc.ID, "error", copyErr)
 		}
 		return
 	}
@@ -542,7 +541,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		if provider.WireFormat() == WireResponses {
 			respSample = hostedmcp.FilterResponseSample(respSample, isSSE)
 		}
-		log.Printf("[%s] response body sample (%d bytes): %s", reqID, len(respSample), logredact.SafeText(respSample))
+		logger.InfoContext(ctx, "response body sample", "bytes", len(respSample), "body", logredact.SafeText(respSample))
 	}
 	if !codexJSON && !isSSE && len(respSample) > 0 {
 		h.updateUsageFromBody(acc, respSample, userID, originID)
@@ -631,7 +630,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 	}
 
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] passthrough streamed -> %s %s", reqID, outReq.Method, outReq.URL.String())
+		logger.InfoContext(ctx, "passthrough streamed upstream request", "method", outReq.Method, "url", outReq.URL.String())
 	}
 
 	resp, err := h.transport.RoundTrip(outReq)
@@ -661,7 +660,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 	}
 
 	if h.cfg.logBodies && reqSample != nil && reqSample.Len() > 0 {
-		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, reqSample.Len(), logredact.SafeText(reqSample.Bytes()))
+		logger.InfoContext(ctx, "passthrough request body sample", "bytes", reqSample.Len(), "body", logredact.SafeText(reqSample.Bytes()))
 	}
 
 	respContentType := resp.Header.Get("Content-Type")
@@ -711,7 +710,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 		h.recent.Add(copyErr.Error())
 		h.metrics.inc("error", "passthrough")
 		if idleReader != nil {
-			log.Printf("[%s] passthrough streamed SSE error: %v", reqID, copyErr)
+			logger.WarnContext(ctx, "passthrough streamed SSE error", "error", copyErr)
 		}
 		return
 	}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -65,7 +64,7 @@ func (h *proxyHandler) logRateLimitResponseHeaders(reqID string, accountType Acc
 	if len(parts) == 0 {
 		return
 	}
-	log.Printf("[%s] upstream %s rate-limit headers: %s", reqID, accountType, strings.Join(parts, ", "))
+	logger.Info("upstream rate-limit headers", "request_id", reqID, "provider", string(accountType), "headers", strings.Join(parts, ", "))
 }
 
 func parseRetryAfter(h http.Header) (time.Duration, bool) {
