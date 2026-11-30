@@ -410,6 +410,13 @@ func (h *proxyHandler) replaceCodexAccountCredentials(accountID string, tokens *
 		"access_token":  tokens.AccessToken,
 		"refresh_token": tokens.RefreshToken,
 	}
+	// A revoked session is switched off by the pool, not the operator, so the
+	// relogin that recovers it also switches it back on. An operator
+	// switch-off carries no retirement marker and survives the relogin.
+	retiredByPool := existing["dead"] == true && existing["needs_login"] == true
+	if retiredByPool {
+		delete(existing, "disabled")
+	}
 	delete(existing, "dead")
 	delete(existing, "last_refresh")
 	delete(existing, "needs_login")
@@ -428,6 +435,12 @@ func (h *proxyHandler) replaceCodexAccountCredentials(accountID string, tokens *
 	target.NeedsLogin = false
 	target.AuthError = ""
 	target.placeholder = false
+	target.Dead = false
+	if retiredByPool {
+		target.Disabled = false
+	}
+	// The penalty punished the rejected credentials, not the fresh ones.
+	target.Penalty = 0
 	target.mu.Unlock()
 
 	log.Printf("codex relogin: replaced credentials for account %s (%s)", accountID, authFile)

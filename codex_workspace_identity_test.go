@@ -164,3 +164,58 @@ func TestCodexReloginRejectsAnotherWorkspaceMember(t *testing.T) {
 		t.Fatalf("own relogin did not persist: %v", err)
 	}
 }
+
+func TestCodexReloginRestoresAccountRetiredForRevokedSession(t *testing.T) {
+	cases := []struct {
+		name         string
+		file         map[string]any
+		wantDisabled bool
+	}{
+		{"retired by the pool", map[string]any{"disabled": true, "dead": true, "needs_login": true, "auth_error": "upstream token revoked"}, false},
+		{"switched off by the operator", map[string]any{"disabled": true}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			original := codexTestTokens(t, testCodexWorkspace, "user-a", "a@example.com")
+			tc.file["tokens"] = map[string]any{"id_token": original.IDToken, "access_token": original.AccessToken, "refresh_token": original.RefreshToken}
+			raw, err := json.Marshal(tc.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "member.json")
+			if err := os.WriteFile(file, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			account := &Account{
+				Type: AccountTypeCodex, ID: "member", File: file, IDToken: original.IDToken, vault: plainTestVault(),
+				Disabled: true, Dead: tc.file["dead"] == true, NeedsLogin: tc.file["needs_login"] == true, Penalty: 500,
+			}
+			account.codex.AccountID = testCodexWorkspace
+			h := &proxyHandler{pool: newPoolState([]*Account{account}, false)}
+
+			if err := h.replaceCodexAccountCredentials("member", codexTestTokens(t, testCodexWorkspace, "user-a", "a@example.com")); err != nil {
+				t.Fatalf("relogin: %v", err)
+			}
+
+			if account.Disabled != tc.wantDisabled || account.Dead || account.NeedsLogin || account.Penalty != 0 {
+				t.Fatalf("disabled=%t dead=%t needs_login=%t penalty=%v", account.Disabled, account.Dead, account.NeedsLogin, account.Penalty)
+			}
+			var persisted map[string]any
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if got := persisted["disabled"] == true; got != tc.wantDisabled {
+				t.Fatalf("persisted disabled = %t, want %t", got, tc.wantDisabled)
+			}
+			for _, key := range []string{"dead", "needs_login", "auth_error"} {
+				if _, ok := persisted[key]; ok {
+					t.Fatalf("relogin kept %q in the account file", key)
+				}
+			}
+		})
+	}
+}
