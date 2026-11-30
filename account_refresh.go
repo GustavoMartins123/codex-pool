@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -261,7 +260,7 @@ func (r *accountRefresher) refreshOnce(ctx context.Context, a *Account) error {
 		}
 		a.mu.Unlock()
 		if saveErr := saveAccount(r.files, a); saveErr != nil {
-			log.Printf("warning: failed to save account %s after refresh: %v", a.ID, saveErr)
+			logger.Warn("failed to save account after refresh", "account", a.ID, "error", saveErr)
 		}
 	}
 

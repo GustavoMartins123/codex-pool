@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -119,7 +118,7 @@ func (u *usagePoller) poll() {
 			resetCreditsFresh := !resetCreditsRetrievedAt.IsZero() && now.Sub(resetCreditsRetrievedAt) < resetCreditPollInterval
 			if !resetCreditsFresh {
 				if err := u.fetchCodexResetCredits(a); err != nil && u.cfg.debug.Load() {
-					log.Printf("reset credit fetch %s failed: %v", a.ID, err)
+					logger.Warn("reset credit fetch failed", "account", a.ID, "error", err)
 				}
 			}
 		}
@@ -134,13 +133,13 @@ func (u *usagePoller) poll() {
 						a.applyRateLimit(nil, u.cfg.debug.Load())
 					}
 					if u.cfg.debug.Load() {
-						log.Printf("grok refresh %s failed: %v", a.ID, err)
+						logger.Warn("grok refresh failed", "account", a.ID, "error", err)
 					}
 				}
 			}
 			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
 				if err := u.fetchGrokUsage(now, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("grok usage fetch %s failed: %v", a.ID, err)
+					logger.Warn("grok usage fetch failed", "account", a.ID, "error", err)
 				}
 			}
 			continue
@@ -164,7 +163,7 @@ func (u *usagePoller) poll() {
 			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= qwenCreditPollInterval {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				if err := u.fetchQwenCreditUsage(ctx, now, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("qwen credit fetch %s failed: %v", a.ID, err)
+					logger.Warn("qwen credit fetch failed", "account", a.ID, "error", err)
 				}
 				cancel()
 			}
@@ -181,7 +180,7 @@ func (u *usagePoller) poll() {
 		if accType == AccountTypeOpencodeGo {
 			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= opencodeGoUsagePollInterval {
 				if err := u.fetchOpencodeGoUsage(now, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("opencode-go usage fetch %s failed: %v", a.ID, err)
+					logger.Warn("opencode-go usage fetch failed", "account", a.ID, "error", err)
 				}
 			}
 			continue
@@ -198,16 +197,16 @@ func (u *usagePoller) poll() {
 					if isPermanentRefreshTokenError(err) {
 						markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
 					}
-					log.Printf("proactive refresh for %s failed: %v", a.ID, err)
+					logger.Warn("proactive refresh failed", "account", a.ID, "error", err)
 				} else {
 					a.mu.Lock()
 					if a.Dead {
-						log.Printf("resurrecting account %s after successful refresh", a.ID)
+						logger.Info("resurrecting account after successful refresh", "account", a.ID)
 						a.Dead = false
 						a.Penalty = 0
 					}
 					a.mu.Unlock()
-					log.Printf("google refresh %s: success", a.ID)
+					logger.Info("google refresh succeeded", "account", a.ID)
 				}
 			}
 			if accType == AccountTypeAntigravity {
@@ -226,7 +225,7 @@ func (u *usagePoller) poll() {
 			// authoritative and clears stale retirement state.
 			if dead || retrievedAt.IsZero() {
 				if err := u.seedMinimaxUsage(now, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("minimax usage seed %s failed: %v", a.ID, err)
+					logger.Warn("minimax usage seed failed", "account", a.ID, "error", err)
 				}
 			}
 			continue
@@ -235,7 +234,7 @@ func (u *usagePoller) poll() {
 		if accType == AccountTypeZAI {
 			if dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
 				if err := u.syncZAIUsage(now, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("zai usage sync %s failed: %v", a.ID, err)
+					logger.Warn("zai usage sync failed", "account", a.ID, "error", err)
 				}
 			}
 			continue
@@ -245,7 +244,7 @@ func (u *usagePoller) poll() {
 		if accType == AccountTypeKimi {
 			if dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
 				if err := u.fetchKimiUsage(now, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("kimi usage fetch %s failed: %v", a.ID, err)
+					logger.Warn("kimi usage fetch failed", "account", a.ID, "error", err)
 				}
 			}
 			continue
@@ -273,31 +272,31 @@ func (u *usagePoller) poll() {
 					if isPermanentRefreshTokenError(err) {
 						markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
 					}
-					log.Printf("proactive refresh for %s failed: %v", a.ID, err)
+					logger.Warn("proactive refresh failed", "account", a.ID, "error", err)
 				} else {
 					a.mu.Lock()
 					if a.Dead {
-						log.Printf("resurrecting account %s after successful refresh", a.ID)
+						logger.Info("resurrecting account after successful refresh", "account", a.ID)
 						a.Dead = false
 						a.Penalty = 0
 					}
 					a.mu.Unlock()
 					if u.cfg.debug.Load() {
-						log.Printf("claude refresh %s: success", a.ID)
+						logger.Info("claude refresh succeeded", "account", a.ID)
 					}
 				}
 			}
 			if accountPlanCheckDue(a, now) {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				if err := u.checkClaudePlan(ctx, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("claude plan check %s failed: %v", a.ID, err)
+					logger.Warn("claude plan check failed", "account", a.ID, "error", err)
 				}
 				cancel()
 			}
 			// Fetch Claude usage if stale
 			if retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
 				if err := u.fetchClaudeUsage(now, a); err != nil && u.cfg.debug.Load() {
-					log.Printf("claude usage fetch %s failed: %v", a.ID, err)
+					logger.Warn("claude usage fetch failed", "account", a.ID, "error", err)
 				}
 			}
 			continue
@@ -307,7 +306,7 @@ func (u *usagePoller) poll() {
 			continue
 		}
 		if err := u.fetchUsage(now, a); err != nil && u.cfg.debug.Load() {
-			log.Printf("usage fetch %s failed: %v", a.ID, err)
+			logger.Warn("usage fetch failed", "account", a.ID, "error", err)
 		}
 	}
 }
@@ -330,7 +329,7 @@ func (u *usagePoller) fetchGrokUsage(now time.Time, a *Account) error {
 	a.mu.Lock()
 	a.Usage = mergeUsage(a.Usage, snap)
 	a.mu.Unlock()
-	log.Printf("grok usage fetch %s: monthly=%.1f%% weekly=%.1f%%", a.ID, usagePrimaryUsed(snap)*100, usageSecondaryUsed(snap)*100)
+	logger.Info("grok usage fetch", "account", a.ID, "monthly_pct", percent(usagePrimaryUsed(snap)), "weekly_pct", percent(usageSecondaryUsed(snap)))
 	restoreValidatedAccount(u.pool.antigravity, a, "Grok billing API")
 	return nil
 }
@@ -374,7 +373,7 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 		if err := u.refresher.refresh(context.Background(), a); err != nil {
 			errStr := err.Error()
 			if u.cfg.debug.Load() {
-				log.Printf("proactive refresh for %s failed: %v", a.ID, errStr)
+				logger.Warn("proactive refresh failed", "account", a.ID, "error", errStr)
 			}
 			if errclass.IsRateLimit(err) {
 				a.applyRateLimit(nil, u.cfg.debug.Load())
@@ -389,7 +388,7 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 				a.RefreshBlocked = true
 				a.mu.Unlock()
 				markAccountNeedsLogin(u.pool.antigravity, a, errStr)
-				log.Printf("codex refresh token invalid for %s; continuing with live access token", a.ID)
+				logger.Warn("codex refresh token invalid; continuing with the live access token", "account", a.ID)
 			}
 			// If refresh was rate limited, skip this usage fetch cycle entirely.
 			if strings.Contains(errStr, "rate limited") {
@@ -399,7 +398,7 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 			// Refresh succeeded - resurrect the account if it was dead
 			a.mu.Lock()
 			if a.Dead {
-				log.Printf("resurrecting account %s after successful refresh", a.ID)
+				logger.Info("resurrecting account after successful refresh", "account", a.ID)
 				a.Dead = false
 				a.Penalty = 0
 			}
@@ -470,7 +469,7 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 					a.mu.Lock()
 					a.Penalty += 5.0
 					a.mu.Unlock()
-					log.Printf("account %s usage 401/403 after successful refresh, adding penalty (not marking dead)", a.ID)
+					logger.Warn("usage 401/403 after a successful refresh; adding penalty, not marking dead", "account", a.ID)
 					return fmt.Errorf("usage unauthorized after refresh: %s", resp.Status)
 				}
 			} else {
@@ -520,7 +519,7 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 	if planType, ok := payload["plan_type"].(string); ok && planType != "" {
 		updateAccountPlan(u.pool.antigravity, a, account.NormalizeCodexPlanType(planType))
 	}
-	log.Printf("usage fetch %s: 5hr=%.1f%% weekly=%.1f%%", a.ID, usagePrimaryUsed(whamSnap)*100, usageSecondaryUsed(whamSnap)*100)
+	logger.Info("usage fetch", "account", a.ID, "five_hour_pct", percent(usagePrimaryUsed(whamSnap)), "weekly_pct", percent(usageSecondaryUsed(whamSnap)))
 	a.mu.Lock()
 	a.Usage = mergeUsage(a.Usage, whamSnap)
 	a.mu.Unlock()
@@ -674,8 +673,8 @@ func (u *usagePoller) consumeEarliestCodexResetCredit(a *Account) (resetCreditCo
 		return resetCreditConsumption{}, err
 	}
 	result := resetCreditConsumption{CreditID: credit.ID, Code: code, WindowsReset: windowsReset}
-	log.Printf("reset credit consumed %s: credit=%s expires_in=%s code=%s windows_reset=%d",
-		a.ID, credit.ID, formatDuration(credit.ExpiresAt.Sub(now)), code, windowsReset)
+	logger.Info("reset credit consumed", "account", a.ID, "credit", credit.ID,
+		"expires_in", formatDuration(credit.ExpiresAt.Sub(now)), "code", code, "windows_reset", windowsReset)
 
 	creditsErr := u.fetchCodexResetCredits(a)
 	usageErr := u.fetchUsage(time.Now(), a)
@@ -871,9 +870,9 @@ func (u *usagePoller) fetchClaudeUsage(now time.Time, a *Account) error {
 			a.mu.Unlock()
 			if u.cfg.debug.Load() {
 				if refreshAttempted && refreshSucceeded {
-					log.Printf("claude usage fetch %s got 401/403 even after refresh; keeping account alive and adding penalty", a.ID)
+					logger.Warn("claude usage 401/403 even after a refresh; keeping the account alive and adding penalty", "account", a.ID)
 				} else {
-					log.Printf("claude usage fetch %s got 401/403, refresh not attempted or rate limited, adding penalty", a.ID)
+					logger.Warn("claude usage 401/403 without a refresh; adding penalty", "account", a.ID)
 				}
 			}
 			return fmt.Errorf("claude usage unauthorized (not marking dead): %s", resp.Status)
@@ -975,10 +974,9 @@ func (u *usagePoller) fetchClaudeUsage(now time.Time, a *Account) error {
 		}
 	}
 
-	log.Printf("claude usage fetch %s: 5hr=%.1f%% 7day=%.1f%%",
-		a.ID,
-		snap.PrimaryUsedPercent*100,
-		snap.SecondaryUsedPercent*100)
+	logger.Info("claude usage fetch", "account", a.ID,
+		"five_hour_pct", percent(snap.PrimaryUsedPercent),
+		"seven_day_pct", percent(snap.SecondaryUsedPercent))
 
 	a.mu.Lock()
 	a.Usage = mergeUsage(a.Usage, snap)
@@ -1267,9 +1265,9 @@ func (u *usagePoller) fetchKimiUsage(now time.Time, a *Account) error {
 		a.Dead = true
 		a.Penalty += 100.0
 		a.mu.Unlock()
-		log.Printf("marking kimi account %s as dead: usage returned %d", a.ID, resp.StatusCode)
+		logger.Warn("marking kimi account as dead", "account", a.ID, "usage_status", resp.StatusCode)
 		if err := saveAccount(u.pool.antigravity, a); err != nil {
-			log.Printf("warning: failed to save dead kimi account %s: %v", a.ID, err)
+			logger.Warn("failed to save dead kimi account", "account", a.ID, "error", err)
 		}
 		return fmt.Errorf("kimi usage unauthorized: %s", resp.Status)
 	}
@@ -1337,10 +1335,9 @@ func (u *usagePoller) fetchKimiUsage(now time.Time, a *Account) error {
 		}
 	}
 
-	log.Printf("kimi usage fetch %s: primary=%.1f%% secondary=%.1f%%",
-		a.ID,
-		snap.PrimaryUsedPercent*100,
-		snap.SecondaryUsedPercent*100)
+	logger.Info("kimi usage fetch", "account", a.ID,
+		"primary_pct", percent(snap.PrimaryUsedPercent),
+		"secondary_pct", percent(snap.SecondaryUsedPercent))
 
 	a.mu.Lock()
 	a.Usage = mergeUsage(a.Usage, snap)
@@ -1379,9 +1376,9 @@ func (u *usagePoller) seedMinimaxUsage(now time.Time, a *Account) error {
 		a.Dead = true
 		a.Penalty += 100.0
 		a.mu.Unlock()
-		log.Printf("marking minimax account %s as dead: seed returned %d", a.ID, resp.StatusCode)
+		logger.Warn("marking minimax account as dead", "account", a.ID, "seed_status", resp.StatusCode)
 		if err := saveAccount(u.pool.antigravity, a); err != nil {
-			log.Printf("warning: failed to save dead minimax account %s: %v", a.ID, err)
+			logger.Warn("failed to save dead minimax account", "account", a.ID, "error", err)
 		}
 		return fmt.Errorf("minimax seed unauthorized: %s", resp.Status)
 	}
@@ -1421,9 +1418,9 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 		a.Dead = true
 		a.Penalty += 100.0
 		a.mu.Unlock()
-		log.Printf("marking zai account %s as dead: models returned %d", a.ID, resp.StatusCode)
+		logger.Warn("marking zai account as dead", "account", a.ID, "models_status", resp.StatusCode)
 		if err := saveAccount(u.pool.antigravity, a); err != nil {
-			log.Printf("warning: failed to save dead zai account %s: %v", a.ID, err)
+			logger.Warn("failed to save dead zai account", "account", a.ID, "error", err)
 		}
 		return fmt.Errorf("zai models unauthorized: %s", resp.Status)
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log"
 	"math"
 	"sort"
 	"strings"
@@ -98,7 +97,7 @@ func (s *signalRoom) refreshQuota() {
 
 	requests, err := s.usage.getRecentRequestUsage(30)
 	if err != nil {
-		log.Printf("quota intelligence refresh failed: %v", err)
+		logger.Warn("quota intelligence refresh failed", "error", err)
 		return
 	}
 	metadata := make(map[string]quotaAccountMeta)
@@ -122,7 +121,7 @@ func (s *signalRoom) refreshQuota() {
 		modelEfficiency: modelEfficiency,
 		resetEvents:     resetEvents,
 	})
-	log.Printf("quota intelligence refreshed: requests=%d capacity=%d models=%d resets=%d duration=%s", len(requests), len(capacity), len(modelEfficiency), len(resetEvents), time.Since(started).Round(time.Millisecond))
+	logger.Info("quota intelligence refreshed", "requests", len(requests), "capacity", len(capacity), "models", len(modelEfficiency), "resets", len(resetEvents), "duration", time.Since(started).Round(time.Millisecond))
 }
 
 type QuotaCapacityPoint struct {
