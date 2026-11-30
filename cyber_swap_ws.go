@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -166,7 +165,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 				// account reasons must not read as a pool credential failure.
 				if upstreamResp.StatusCode == http.StatusUnauthorized {
 					_ = upstreamResp.Body.Close()
-					log.Printf("[%s] upstream authentication unavailable: account=%s path=websocket", opts.ReqID, opts.InitialAccount.ID)
+					logger.WarnContext(ctx, "upstream authentication unavailable", "account", opts.InitialAccount.ID, "path", "websocket")
 					writeUpstreamAuthError(w)
 					return codexCyberSwapResult{statusCode: http.StatusServiceUnavailable, finalAccount: opts.InitialAccount}
 				}
@@ -202,7 +201,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 	session := registry.Register(clientConn)
 	defer registry.Unregister(session)
 
-	log.Printf("[ws-relay %s] connected to %s, relaying messages (codex cyber-aware)", opts.LogLabel, opts.InitialOutURL.Host)
+	logger.InfoContext(ctx, "websocket relay connected", "relay", opts.LogLabel, "host", opts.InitialOutURL.Host, "cyber_aware", true)
 
 	// Long-lived relay context. The reader goroutines bind to this so
 	// they survive across swap rounds; per-round writers/inspectors are
@@ -346,7 +345,7 @@ func (s *codexRelayState) run() (int, error) {
 						continue
 					}
 					if errors.Is(doErr, errCodexReplayUnavailable) {
-						log.Printf("[%s] swap to %s needs a chain the pool cannot replay; asking the client to reconnect", s.opts.ReqID, swap.next.ID)
+						logger.InfoContext(s.ctx, "swap needs a chain the pool cannot replay; asking the client to reconnect", "next_account", swap.next.ID)
 						reconnect := &reconnectPendingErr{next: swap.next, conversationID: swap.conversationID, reason: "account changed"}
 						s.pinHandOff(reconnect)
 						return 101, reconnect
@@ -355,11 +354,11 @@ func (s *codexRelayState) run() (int, error) {
 						return 101, doErr
 					}
 					if swap.quota {
-						log.Printf("[%s] quota swap dial failed: %v; forwarding upstream error frame", s.opts.ReqID, doErr)
+						logger.WarnContext(s.ctx, "quota swap dial failed; forwarding upstream error frame", "error", doErr)
 						s.forwardCyberPolicy(swap.frame)
 						return 101, nil
 					}
-					log.Printf("[%s] account swap dial failed: %v; forwarding upstream cyber_policy frame", s.opts.ReqID, doErr)
+					logger.WarnContext(s.ctx, "account swap dial failed; forwarding upstream cyber_policy frame", "error", doErr)
 					s.forwardCyberPolicy(swap.frame)
 					s.legacyPin(swap.conversationID)
 					return 101, nil
@@ -387,7 +386,7 @@ func (s *codexRelayState) pinHandOff(reconnect *reconnectPendingErr) {
 		return
 	}
 	if err := s.h.pool.pinForUser(s.owner, conversationID, reconnect.next.ID); err != nil {
-		log.Printf("[%s] handoff pin to account %s failed: %v", s.opts.ReqID, reconnect.next.ID, err)
+		logger.WarnContext(s.ctx, "handoff pin failed", "next_account", reconnect.next.ID, "error", err)
 	}
 }
 
@@ -396,7 +395,7 @@ func (s *codexRelayState) pinHandOff(reconnect *reconnectPendingErr) {
 // heartbeat goroutine that may also be writing.
 func (s *codexRelayState) forwardCyberPolicy(frame []byte) {
 	if err := s.clientWriter.Write(s.ctx, websocket.MessageText, frame); err != nil {
-		log.Printf("[%s] forward cyber_policy frame to client failed: %v", s.opts.ReqID, err)
+		logger.WarnContext(s.ctx, "forward cyber_policy frame to client failed", "error", err)
 	}
 }
 
@@ -617,15 +616,15 @@ func (s *codexRelayState) inspectUpstream(data []byte) ([]byte, error) {
 		cand := s.pickQuotaSwapCandidate(turn.model)
 		switch {
 		case cand == nil:
-			log.Printf("[%s] quota exhausted on account %s and no replacement available; forwarding upstream error", s.opts.ReqID, s.activeAccount.ID)
+			logger.WarnContext(s.ctx, "quota exhausted and no replacement available; forwarding upstream error", "account", s.activeAccount.ID)
 		case turn.replayable() && !turn.outputForwarded:
-			log.Printf("[%s] quota exhausted on account %s; swapping to %s and replaying turn", s.opts.ReqID, s.activeAccount.ID, cand.ID)
+			logger.InfoContext(s.ctx, "quota exhausted; swapping account and replaying turn", "account", s.activeAccount.ID, "next_account", cand.ID)
 			return nil, &swapPendingErr{next: cand, frame: data, conversationID: turn.conversationID, quota: true}
 		default:
 			// A replay would lose the chain or duplicate output the client
 			// already has. Codex treats usage_limit_reached as final, but
 			// resends the turn after a dropped connection.
-			log.Printf("[%s] quota exhausted on account %s and the turn cannot be replayed; asking the client to reconnect onto %s", s.opts.ReqID, s.activeAccount.ID, cand.ID)
+			logger.InfoContext(s.ctx, "quota exhausted and the turn cannot be replayed; asking the client to reconnect", "account", s.activeAccount.ID, "next_account", cand.ID)
 			return nil, &reconnectPendingErr{next: cand, conversationID: turn.conversationID, reason: "account quota exhausted"}
 		}
 	}
@@ -639,7 +638,7 @@ func (s *codexRelayState) inspectUpstream(data []byte) ([]byte, error) {
 		}
 		return data, nil
 	}
-	log.Printf("[%s] cyber_policy frame from account %s", s.opts.ReqID, s.activeAccount.ID)
+	logger.InfoContext(s.ctx, "cyber_policy frame", "account", s.activeAccount.ID)
 	if s.h != nil && s.h.metrics != nil {
 		s.h.metrics.incCyberPolicy(s.activeAccount.ID, "suppressed_ws")
 	}
@@ -719,8 +718,8 @@ func (s *codexRelayState) inspectClient(data []byte) ([]byte, error) {
 		}
 		data = rewritten
 		if s.h.cfg != nil && s.h.cfg.debug.Load() && (result.Switched || result.Compacted || len(result.Warnings) > 0) {
-			log.Printf("[%s] websocket context handoff switched=%v compacted=%v warnings=%v",
-				s.opts.ReqID, result.Switched, result.Compacted, result.Warnings)
+			logger.InfoContext(s.ctx, "websocket context handoff",
+				"switched", result.Switched, "compacted", result.Compacted, "warnings", fmt.Sprint(result.Warnings))
 		}
 	}
 	model := extractCodexWebSocketRequestedModel(data)
@@ -771,9 +770,9 @@ func (s *codexRelayState) inspectClient(data []byte) ([]byte, error) {
 		if !turn.replayable() {
 			// The threshold sits below a hard rejection, so the account can
 			// still serve this turn; a swap would strand the chain.
-			log.Printf("[%s] account %s is at the usage threshold, but the turn continues a chain the pool cannot replay; keeping it", s.opts.ReqID, s.activeAccount.ID)
+			logger.InfoContext(s.ctx, "account at the usage threshold, keeping it for a chain the pool cannot replay", "account", s.activeAccount.ID)
 		} else if cand := s.pickQuotaSwapCandidate(model); cand != nil {
-			log.Printf("[%s] account %s is at the usage threshold before turn; swapping to %s", s.opts.ReqID, s.activeAccount.ID, cand.ID)
+			logger.InfoContext(s.ctx, "account at the usage threshold before turn; swapping", "account", s.activeAccount.ID, "next_account", cand.ID)
 			return nil, &swapPendingErr{next: cand, quota: true}
 		}
 	}
@@ -935,7 +934,7 @@ func applyModelAliasToJSONFrame(h *proxyHandler, reqID string, data []byte) []by
 	}
 	if rewritten := requestjson.RewriteModel(data, resolved); rewritten != nil {
 		if h.cfg != nil && h.cfg.debug.Load() {
-			log.Printf("[%s] ws model alias: %s -> %s", reqID, model, resolved)
+			logger.Info("websocket model alias", "request_id", reqID, "from", model, "to", resolved)
 		}
 		return rewritten
 	}
@@ -958,7 +957,7 @@ func applyEffortCapToJSONFrame(h *proxyHandler, reqID, userID, clientIP string, 
 	if !changed {
 		return data
 	}
-	log.Printf("[%s] ws effort cap: %s -> %s (user=%s ip=%s)", reqID, previous, limit, userID, clientIP)
+	logger.Info("websocket effort cap applied", "request_id", reqID, "from", previous, "to", limit, "user_id", userID, "client_ip", clientIP)
 	return capped
 }
 
@@ -1021,7 +1020,7 @@ func (s *codexRelayState) doSwap(cand *Account) error {
 		newConn.CloseNow()
 		return fmt.Errorf("replay client request to swap upstream: %w", err)
 	}
-	log.Printf("[%s] silently swapping codex upstream to account %s (was %s)", s.opts.ReqID, cand.ID, s.activeAccount.ID)
+	logger.InfoContext(s.ctx, "silently swapping codex upstream", "account", s.activeAccount.ID, "next_account", cand.ID)
 	if s.h != nil && s.h.metrics != nil {
 		s.h.metrics.incCyberPolicy(cand.ID, "swap_succeeded")
 	}
@@ -1187,7 +1186,7 @@ func (c *cyberPolicyHTTPSuppressor) onEvent(eventData []byte) (drop bool, termin
 	if !errclass.IsCyberPolicy(eventData) {
 		return false, false
 	}
-	log.Printf("[%s] cyber_policy SSE event from account %s; pinning conversation, forwarding error", c.reqID, c.accountID)
+	logger.Info("cyber_policy SSE event; pinning conversation, forwarding error", "request_id", c.reqID, "account", c.accountID)
 	if c.h != nil && c.h.metrics != nil {
 		c.h.metrics.incCyberPolicy(c.accountID, "suppressed_sse")
 	}
@@ -1265,7 +1264,7 @@ func (h *proxyHandler) dialSwappedUpstream(
 	if !h.cfg.disableRefresh && accountNeedsRefresh(acc) {
 		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] swap account %s refresh failed: %v", opts.ReqID, acc.ID, err)
+				logger.WarnContext(ctx, "swap account refresh failed", "account", acc.ID, "error", err)
 			}
 		}
 	}
