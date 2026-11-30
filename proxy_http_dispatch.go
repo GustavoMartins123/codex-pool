@@ -42,10 +42,9 @@ func (h *proxyHandler) dispatchProxyHTTP(
 	inputs proxyHTTPDispatch,
 ) {
 	response := inputs.response
-	provider, accountType := response.provider, response.accountType
-	reqID, userID, originID, originIP := response.requestID, response.userID, response.originID, response.originIP
-	conversationID, requestedModel, translateDir := response.conversationID, response.model, response.translation
-	rt, start := response.runtime, response.startedAt
+	accountType := response.accountType
+	reqID, userID, originIP := response.requestID, response.userID, response.originIP
+	conversationID, requestedModel := response.conversationID, response.model
 	imageGenerationRequest := inputs.imageGeneration
 
 	attempts := h.cfg.maxAttempts
@@ -68,11 +67,6 @@ func (h *proxyHandler) dispatchProxyHTTP(
 	if inputs.internalShadow {
 		h.markShadowAccountExclusions(hardExclude, inputs.shadowAccounts)
 	}
-	exclude := map[string]bool{}
-	exhaustionRetries := 0
-	var lastErr error
-	var lastStatus int
-	cyberAccessRetry := false
 	requiredPlan := requiredPlanForRequest(accountType, r, requestedModel)
 
 	imageFanoutChild := h.isValidImageFanout(r)
@@ -90,115 +84,174 @@ func (h *proxyHandler) dispatchProxyHTTP(
 		accountRouting.request.ConversationID = ""
 	}
 
-	for attempt := 1; attempt <= attempts; attempt++ {
-		for id, denied := range h.pool.accountExclusions(userID, nil) {
-			hardExclude[id] = denied
-		}
-		candidateExclude := exclude
-		if imageGenerationRequest || len(hardExclude) > 0 {
-			candidateExclude = make(map[string]bool, len(exclude)+len(hardExclude)+h.pool.countByType(accountType))
-			for id, excluded := range hardExclude {
-				candidateExclude[id] = excluded
-			}
-			for id, excluded := range exclude {
-				candidateExclude[id] = excluded
-			}
-			h.pool.excludeImageIncapable(candidateExclude)
-			if imageFanoutChild && attempt == 1 {
-				h.pool.excludeInflightWhenIdleAvailable(accountType, candidateExclude)
-			}
-		}
-		accountRouting.request.Exclude = candidateExclude
-		selection := h.selectProxyHTTPAccount(accountRouting, attempt, cyberAccessRetry)
-		acc := selection.Account
-		if acc == nil {
-			switch h.waitForDispatchCapacity(ctx, w, inputs.response, hardExclude, requiredPlan, exhaustionRetries, lastErr) {
-			case dispatchCapacityCooled:
-				// Retry with fresh exclude set.
-				exclude = map[string]bool{}
-				continue
-			case dispatchCapacityUsageReset:
-				exhaustionRetries++
-				exclude = map[string]bool{}
-				if attempt == attempts {
-					attempts++
-				}
-				continue
-			}
+	loop := &dispatchLoop{
+		inputs: inputs, attempts: attempts, hardExclude: hardExclude, exclude: map[string]bool{},
+		requiredPlan: requiredPlan, accountRouting: accountRouting, imageFanoutChild: imageFanoutChild,
+	}
+	for attempt := 1; attempt <= loop.attempts; attempt++ {
+		step := h.runDispatchAttempt(ctx, cancel, w, r, loop, attempt)
+		if step == dispatchAnswered {
 			return
 		}
-		exclude[acc.ID] = true
-
-		trace := h.startDispatchRouteTrace(w, inputs, selection, acc, attempt)
-
-		if err := h.checkAccountUse(userID, acc); err != nil {
-			respondPolicyError(w, err)
-			return
+		if step == dispatchStopAttempts {
+			break
 		}
-		atomic.AddInt64(&acc.Inflight, 1)
-		atomic.AddInt64(&h.inflight, 1)
-
-		resp, sampleBuf, refreshFailed, err := h.tryOnce(ctx, r, inputs.body, inputs.baseURL, provider, acc, reqID, translateDir, requestedModel, userID, originID, conversationID)
-
-		atomic.AddInt64(&acc.Inflight, -1)
-		atomic.AddInt64(&h.inflight, -1)
-
-		var policyBlocked *policyError
-		if errors.As(err, &policyBlocked) {
-			h.auditPolicyDecision(response.admission, "policy.request_blocked", policyBlocked)
-			respondPolicyError(w, policyBlocked)
-			return
-		}
-		h.finishDispatchRouteTrace(trace, inputs.response, acc, attempt, resp, err)
-
-		reqCaps := extractRequestCapabilities(r.URL.Path, inputs.body, r.Header)
-		if err != nil {
-			errClass := errclass.Transient
-			if ctx.Err() != nil || isContextError(err) {
-				errClass = errclass.None
-			}
-			h.pool.circuitBreakers.RecordFailure(string(accountType), acc.ID, requestedModel, reqCaps.Modalities, errClass.Retryable())
-			if isContextError(err) {
-				writeContextError(w, err)
-				return
-			}
-			lastErr = err
-			// Don't retry if client already disconnected — context is dead,
-			// every subsequent tryOnce will also fail instantly.
-			if ctx.Err() != nil {
-				rt.LogRequest(ctx, reqID, "proxy request interrupted",
-					slog.String("account", acc.ID), slog.Int64("duration_ms", rt.Now().Sub(start).Milliseconds()),
-					slog.String("error", ctx.Err().Error()))
-				break
-			}
-			h.recent.Add(err.Error())
-			if h.cfg.debug.Load() {
-				log.Printf("[%s] attempt %d/%d account=%s failed: %v", reqID, attempt, attempts, acc.ID, err)
-			}
-			continue
-		}
-		lastStatus = resp.StatusCode
-
-		verdict := h.classifyUpstreamResponse(resp, acc, inputs, reqCaps, attempt, attempts, refreshFailed)
-		if verdict.cyberRetry {
-			cyberAccessRetry = true
-		}
-		if verdict.retry {
-			lastErr = verdict.err
-			continue
-		}
-
-		response.account, response.sample = acc, sampleBuf
-		response.requiredPlan = requiredPlan
-		response.attempt, response.attempts = attempt, attempts
-		if h.writeProxyHTTPResponse(ctx, cancel, w, r, resp, response) {
-			cyberAccessRetry = true
-			continue
-		}
-		return
 	}
 
-	respondAllAttemptsFailed(ctx, w, lastErr, lastStatus)
+	respondAllAttemptsFailed(ctx, w, loop.lastErr, loop.lastStatus)
+}
+
+// dispatchLoop holds what the dispatch attempts share: the inputs, the
+// attempt budget, the exclusions and the last failure.
+type dispatchLoop struct {
+	inputs proxyHTTPDispatch
+
+	attempts          int
+	hardExclude       map[string]bool
+	exclude           map[string]bool
+	exhaustionRetries int
+	lastErr           error
+	lastStatus        int
+	cyberAccessRetry  bool
+
+	requiredPlan     string
+	accountRouting   proxyHTTPAccountRouting
+	imageFanoutChild bool
+}
+
+// dispatchStep tells the dispatch loop how to go on after one attempt.
+type dispatchStep int
+
+const (
+	// dispatchNextAttempt moves to the next attempt.
+	dispatchNextAttempt dispatchStep = iota
+	// dispatchStopAttempts ends the loop; the caller answers that every
+	// attempt failed.
+	dispatchStopAttempts
+	// dispatchAnswered means the client already got its answer.
+	dispatchAnswered
+)
+
+// runDispatchAttempt runs one dispatch attempt: it selects an account or
+// waits for capacity, records the route trace, sends the request upstream and
+// either classifies the failure for the next attempt or writes the response.
+func (h *proxyHandler) runDispatchAttempt(
+	ctx context.Context, cancel context.CancelFunc, w http.ResponseWriter, r *http.Request,
+	loop *dispatchLoop, attempt int,
+) dispatchStep {
+	inputs := loop.inputs
+	response := inputs.response
+	provider, accountType := response.provider, response.accountType
+	reqID, userID, originID := response.requestID, response.userID, response.originID
+	conversationID, requestedModel, translateDir := response.conversationID, response.model, response.translation
+	rt, start := response.runtime, response.startedAt
+	imageGenerationRequest := inputs.imageGeneration
+
+	for id, denied := range h.pool.accountExclusions(userID, nil) {
+		loop.hardExclude[id] = denied
+	}
+	candidateExclude := loop.exclude
+	if imageGenerationRequest || len(loop.hardExclude) > 0 {
+		candidateExclude = make(map[string]bool, len(loop.exclude)+len(loop.hardExclude)+h.pool.countByType(accountType))
+		for id, excluded := range loop.hardExclude {
+			candidateExclude[id] = excluded
+		}
+		for id, excluded := range loop.exclude {
+			candidateExclude[id] = excluded
+		}
+		h.pool.excludeImageIncapable(candidateExclude)
+		if loop.imageFanoutChild && attempt == 1 {
+			h.pool.excludeInflightWhenIdleAvailable(accountType, candidateExclude)
+		}
+	}
+	loop.accountRouting.request.Exclude = candidateExclude
+	selection := h.selectProxyHTTPAccount(loop.accountRouting, attempt, loop.cyberAccessRetry)
+	acc := selection.Account
+	if acc == nil {
+		switch h.waitForDispatchCapacity(ctx, w, inputs.response, loop.hardExclude, loop.requiredPlan, loop.exhaustionRetries, loop.lastErr) {
+		case dispatchCapacityCooled:
+			// Retry with fresh exclude set.
+			loop.exclude = map[string]bool{}
+			return dispatchNextAttempt
+		case dispatchCapacityUsageReset:
+			loop.exhaustionRetries++
+			loop.exclude = map[string]bool{}
+			if attempt == loop.attempts {
+				loop.attempts++
+			}
+			return dispatchNextAttempt
+		}
+		return dispatchAnswered
+	}
+	loop.exclude[acc.ID] = true
+
+	trace := h.startDispatchRouteTrace(w, inputs, selection, acc, attempt)
+
+	if err := h.checkAccountUse(userID, acc); err != nil {
+		respondPolicyError(w, err)
+		return dispatchAnswered
+	}
+	atomic.AddInt64(&acc.Inflight, 1)
+	atomic.AddInt64(&h.inflight, 1)
+
+	resp, sampleBuf, refreshFailed, err := h.tryOnce(ctx, r, inputs.body, inputs.baseURL, provider, acc, reqID, translateDir, requestedModel, userID, originID, conversationID)
+
+	atomic.AddInt64(&acc.Inflight, -1)
+	atomic.AddInt64(&h.inflight, -1)
+
+	var policyBlocked *policyError
+	if errors.As(err, &policyBlocked) {
+		h.auditPolicyDecision(response.admission, "policy.request_blocked", policyBlocked)
+		respondPolicyError(w, policyBlocked)
+		return dispatchAnswered
+	}
+	h.finishDispatchRouteTrace(trace, inputs.response, acc, attempt, resp, err)
+
+	reqCaps := extractRequestCapabilities(r.URL.Path, inputs.body, r.Header)
+	if err != nil {
+		errClass := errclass.Transient
+		if ctx.Err() != nil || isContextError(err) {
+			errClass = errclass.None
+		}
+		h.pool.circuitBreakers.RecordFailure(string(accountType), acc.ID, requestedModel, reqCaps.Modalities, errClass.Retryable())
+		if isContextError(err) {
+			writeContextError(w, err)
+			return dispatchAnswered
+		}
+		loop.lastErr = err
+		// Don't retry if client already disconnected — context is dead,
+		// every subsequent tryOnce will also fail instantly.
+		if ctx.Err() != nil {
+			rt.LogRequest(ctx, reqID, "proxy request interrupted",
+				slog.String("account", acc.ID), slog.Int64("duration_ms", rt.Now().Sub(start).Milliseconds()),
+				slog.String("error", ctx.Err().Error()))
+			return dispatchStopAttempts
+		}
+		h.recent.Add(err.Error())
+		if h.cfg.debug.Load() {
+			log.Printf("[%s] attempt %d/%d account=%s failed: %v", reqID, attempt, loop.attempts, acc.ID, err)
+		}
+		return dispatchNextAttempt
+	}
+	loop.lastStatus = resp.StatusCode
+
+	verdict := h.classifyUpstreamResponse(resp, acc, inputs, reqCaps, attempt, loop.attempts, refreshFailed)
+	if verdict.cyberRetry {
+		loop.cyberAccessRetry = true
+	}
+	if verdict.retry {
+		loop.lastErr = verdict.err
+		return dispatchNextAttempt
+	}
+
+	response.account, response.sample = acc, sampleBuf
+	response.requiredPlan = loop.requiredPlan
+	response.attempt, response.attempts = attempt, loop.attempts
+	if h.writeProxyHTTPResponse(ctx, cancel, w, r, resp, response) {
+		loop.cyberAccessRetry = true
+		return dispatchNextAttempt
+	}
+	return dispatchAnswered
 }
 
 // respondAllAttemptsFailed answers after the dispatch loop ran out of
