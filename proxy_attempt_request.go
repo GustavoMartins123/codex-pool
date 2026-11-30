@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -78,7 +77,7 @@ func upstreamAttemptURL(in *http.Request, targetBase *url.URL, provider Provider
 // account's current credentials. A retry after a refresh builds it again.
 func (a *accountAttempt) buildUpstreamRequest() (*http.Request, error) {
 	h, ctx, in, targetBase, outURL := a.h, a.ctx, a.in, a.targetBase, a.outURL
-	provider, acc, reqID, translateDir := a.provider, a.acc, a.reqID, a.translateDir
+	provider, acc, translateDir := a.provider, a.acc, a.translateDir
 	requestedModel, userID, conversationID := a.requestedModel, a.userID, a.conversationID
 	preparation, contextBody, contextObject := a.preparation, a.contextBody, a.contextObject
 	if err := h.checkAccountUse(userID, acc); err != nil {
@@ -318,7 +317,7 @@ func (a *accountAttempt) buildUpstreamRequest() (*http.Request, error) {
 		if normalized, hits, changed := dateline.Normalize(a.body); changed {
 			a.body = normalized
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] normalized %d Anthropic dateline fingerprint(s)", reqID, len(hits))
+				logger.InfoContext(ctx, "normalized Anthropic dateline fingerprints", "count", len(hits))
 			}
 		}
 	}
@@ -335,7 +334,7 @@ func (a *accountAttempt) buildUpstreamRequest() (*http.Request, error) {
 	}
 
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] outgoing headers (%s): %v", reqID, provider.Type(), httpwire.DebugHeaderSummary(outReq.Header))
+		logger.InfoContext(ctx, "outgoing headers", "provider", string(provider.Type()), "headers", strings.Join(httpwire.DebugHeaderSummary(outReq.Header), " "))
 	}
 
 	// Keep the original User-Agent from the client - don't override it

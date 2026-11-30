@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 
@@ -86,7 +85,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 				acc.applyRateLimit(nil, h.cfg.debug.Load())
 			}
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] refresh %s failed: %v (continuing with existing token)", reqID, acc.ID, err)
+				logger.WarnContext(ctx, "refresh failed, continuing with existing token", "account", acc.ID, "error", err)
 			}
 		}
 	}
@@ -130,7 +129,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 
 	if h.cfg.debug.Load() {
 		acc.mu.Lock()
-		log.Printf("[%s] -> %s %s (account=%s account_id=%s)", reqID, outReq.Method, outReq.URL.String(), acc.ID, acc.codex.AccountID)
+		logger.InfoContext(ctx, "upstream request", "method", outReq.Method, "url", outReq.URL.String(), "account", acc.ID, "account_id", acc.codex.AccountID)
 		acc.mu.Unlock()
 	}
 
@@ -168,7 +167,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 			resp.Status = "200 OK"
 			resp.Header.Set("Content-Type", "application/sdp")
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] pinned realtime call %s to account %s", reqID, callID, acc.ID)
+				logger.InfoContext(ctx, "pinned realtime call", "call_id", callID, "account", acc.ID)
 			}
 		}
 	}

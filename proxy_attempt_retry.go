@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -36,7 +35,7 @@ func (a *accountAttempt) retryAfterAuthFailure(outReq *http.Request, resp *http.
 	// Log the error response body for debugging
 	if h.cfg.debug.Load() {
 		decompressed := httpwire.BodyForInspection(nil, errBody)
-		log.Printf("[%s] got %d from upstream, body: %s", reqID, resp.StatusCode, logredact.SafeText(decompressed))
+		logger.WarnContext(ctx, "upstream auth error", "status", resp.StatusCode, "body", logredact.SafeText(decompressed))
 	}
 	acc.mu.Lock()
 	hasRefresh := acc.RefreshToken != ""
@@ -52,7 +51,7 @@ func (a *accountAttempt) retryAfterAuthFailure(outReq *http.Request, resp *http.
 			}
 			if h.cfg.debug.Load() {
 				acc.mu.Lock()
-				log.Printf("[%s] retry after refresh -> %s %s (account=%s account_id=%s)", reqID, outReq.Method, outReq.URL.String(), acc.ID, acc.codex.AccountID)
+				logger.InfoContext(ctx, "retry after refresh", "method", outReq.Method, "url", outReq.URL.String(), "account", acc.ID, "account_id", acc.codex.AccountID)
 				acc.mu.Unlock()
 			}
 			resp, err = h.policyRoundTrip(outReq, provider.Type(), policyAdmissionFromRequest(in))
@@ -75,7 +74,7 @@ func (a *accountAttempt) retryAfterAuthFailure(outReq *http.Request, resp *http.
 				retryErrBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 				_ = resp.Body.Close()
 				decompressed := httpwire.BodyForInspection(nil, retryErrBody)
-				log.Printf("[%s] after refresh retry got %d, body: %s", reqID, resp.StatusCode, logredact.SafeText(decompressed))
+				logger.WarnContext(ctx, "retry after refresh still rejected", "status", resp.StatusCode, "body", logredact.SafeText(decompressed))
 				// Recreate body for downstream processing
 				resp.Body = io.NopCloser(bytes.NewReader(retryErrBody))
 			}
@@ -97,7 +96,7 @@ func (a *accountAttempt) retryAfterAuthFailure(outReq *http.Request, resp *http.
 				refreshFailed = true
 			}
 			if h.cfg.debug.Load() {
-				log.Printf("[%s] refresh failed for %s: %v (refreshFailed=%v)", reqID, acc.ID, err, refreshFailed)
+				logger.WarnContext(ctx, "refresh failed", "account", acc.ID, "error", err, "refresh_failed", refreshFailed)
 			}
 		}
 	} else {
