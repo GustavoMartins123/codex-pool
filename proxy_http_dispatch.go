@@ -437,7 +437,13 @@ func (h *proxyHandler) dispatchProxyHTTP(
 		return
 	}
 
-	// All attempts failed.
+	respondAllAttemptsFailed(ctx, w, lastErr, lastStatus)
+}
+
+// respondAllAttemptsFailed answers after the dispatch loop ran out of
+// attempts: 429 when the last upstream status was 429, 502 otherwise, with
+// the last error as the body. A client that already went away gets nothing.
+func respondAllAttemptsFailed(ctx context.Context, w http.ResponseWriter, lastErr error, lastStatus int) {
 	if ctx.Err() != nil {
 		// Client disconnected — no point sending an error response.
 		return
