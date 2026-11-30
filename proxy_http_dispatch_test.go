@@ -87,6 +87,7 @@ func newDispatchFixture(t *testing.T, accounts []*Account, replies map[string]di
 		registry:         NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
 		metrics:          newMetrics(),
 		recent:           recenterrors.New(8),
+		routeTraces:      newRouteTraceStore(64),
 	}
 	return fx
 }
@@ -676,4 +677,132 @@ func TestClassifyUpstreamResponseRetiresAccountAfterFailedRefresh(t *testing.T) 
 		t.Fatal("a failed refresh after 401 must mark the account dead")
 	}
 	assertPenalty(t, acc, 1)
+}
+
+// dispatch calls dispatchProxyHTTP directly for a Codex request, so a test can
+// set dispatch inputs that the handler derives elsewhere.
+func (fx *dispatchFixture) dispatch(t *testing.T, model string, adjust func(*proxyHTTPDispatch)) *httptest.ResponseRecorder {
+	t.Helper()
+	base, _ := url.Parse("https://chatgpt.com/backend-api")
+	body := []byte(`{"model":"` + model + `","input":"hi"}`)
+	r := httptest.NewRequest(http.MethodPost, "/backend-api/test", bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	inputs := proxyHTTPDispatch{body: body, baseURL: base, response: proxyHTTPResponse{
+		provider: fx.handler.registry.ForType(AccountTypeCodex), accountType: AccountTypeCodex,
+		requestID: "req-direct", userID: "direct-user", model: model,
+		runtime: requestlog.System(), startedAt: time.Now(),
+	}}
+	if adjust != nil {
+		adjust(&inputs)
+	}
+	rr := httptest.NewRecorder()
+	fx.handler.dispatchProxyHTTP(ctx, cancel, rr, r.WithContext(ctx), inputs)
+	return rr
+}
+
+func coolingCodexAccount(id string, usage float64, cooldown time.Duration) *Account {
+	acc := dispatchCodexAccount(id, usage)
+	acc.RateLimitUntil = time.Now().Add(cooldown)
+	return acc
+}
+
+func TestDispatchWithoutAccountsOfTypeAnswersNoLiveAccounts(t *testing.T) {
+	claude := &Account{Type: AccountTypeClaude, ID: "claude", AccessToken: "sk-ant-api-test"}
+	fx := newDispatchFixture(t, []*Account{claude}, nil)
+	rr := fx.dispatch(t, "gpt-5.5", nil)
+	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "no live codex accounts\n" {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+
+	rr = fx.dispatch(t, "gpt-5.3-codex-spark", nil)
+	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "no live codex pro accounts for model gpt-5.3-codex-spark\n" {
+		t.Fatalf("plan-bound model: got %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// When no account is left after a failure, the last error is answered as 503.
+func TestDispatchAnswersLastErrorWhenAccountsRunOut(t *testing.T) {
+	claude := &Account{Type: AccountTypeClaude, ID: "claude", AccessToken: "sk-ant-api-test"}
+	fx := newDispatchFixture(t, []*Account{dispatchCodexAccount("only", 0.1), claude},
+		map[string]dispatchReply{"only": {status: http.StatusInternalServerError, body: `{"error":"down"}`}})
+	rr := fx.dispatch(t, "gpt-5.5", nil)
+	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "upstream 500 Internal Server Error: {\"error\":\"down\"}\n" {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	if got := fx.tried(); got != "only" {
+		t.Fatalf("accounts tried = %q", got)
+	}
+}
+
+func TestDispatchRejectsLongCooldown(t *testing.T) {
+	fx := newDispatchFixture(t, []*Account{coolingCodexAccount("cooling", 0.1, 30*time.Second)}, nil)
+	start := time.Now()
+	rr := fx.dispatch(t, "gpt-5.5", nil)
+	if rr.Code != http.StatusTooManyRequests || !strings.Contains(rr.Body.String(), "provider_rate_limited") {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Retry-After"); got != "30" {
+		t.Fatalf("Retry-After = %q, want 30", got)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("a long cooldown was waited for (%s)", elapsed)
+	}
+	if got := fx.tried(); got != "" {
+		t.Fatalf("accounts tried = %q, want none", got)
+	}
+}
+
+func TestDispatchWaitsForShortCooldown(t *testing.T) {
+	fx := newDispatchFixture(t, []*Account{
+		coolingCodexAccount("first", 0.1, 200*time.Millisecond),
+		coolingCodexAccount("second", 0.5, 200*time.Millisecond),
+	}, nil)
+	start := time.Now()
+	rr := fx.dispatch(t, "gpt-5.5", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+		t.Fatalf("request was not held for the cooldown (%s)", elapsed)
+	}
+	if got := fx.tried(); got != "first" {
+		t.Fatalf("accounts tried = %q, want first", got)
+	}
+}
+
+// The cooldown hold uses up an attempt, so a pool with one account answers
+// "all attempts failed" after waiting instead of retrying it.
+func TestDispatchShortCooldownOnSingleAccountUsesItsOnlyAttempt(t *testing.T) {
+	fx := newDispatchFixture(t, []*Account{coolingCodexAccount("only", 0.1, 150*time.Millisecond)}, nil)
+	start := time.Now()
+	rr := fx.dispatch(t, "gpt-5.5", nil)
+	if rr.Code != http.StatusBadGateway || rr.Body.String() != "all attempts failed\n" {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Fatalf("request was not held for the cooldown (%s)", elapsed)
+	}
+	if got := fx.tried(); got != "" {
+		t.Fatalf("accounts tried = %q, want none", got)
+	}
+}
+
+// Shadow account restrictions are hard exclusions: they survive the fresh
+// exclude set that follows a cooldown hold.
+func TestDispatchHardExclusionSurvivesCooldownReset(t *testing.T) {
+	preferred := dispatchCodexAccount("preferred", 0.1)
+	allowed := coolingCodexAccount("allowed", 0.5, 200*time.Millisecond)
+	fx := newDispatchFixture(t, []*Account{preferred, allowed}, nil)
+	fx.handler.trafficShadow = &trafficShadowRuntime{}
+	rr := fx.dispatch(t, "gpt-5.5", func(inputs *proxyHTTPDispatch) {
+		inputs.internalShadow = true
+		inputs.shadowAccounts = []string{"allowed"}
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	if got := fx.tried(); got != "allowed" {
+		t.Fatalf("accounts tried = %q, want only the allowed shadow account", got)
+	}
 }
