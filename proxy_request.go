@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/compaction"
 	"codex-pool-proxy/internal/effortcap"
@@ -40,15 +39,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		return
 	}
 	defer release()
-	originID := clientip.OriginID(r, h.originHashSalt())
-	originIP := clientip.Get(r)
-	if h.store != nil && originID != "" && originIP != "" {
-		storedIP := originIP
-		if h.cfg.ipPrivacy {
-			storedIP = ""
-		}
-		h.store.enqueueOriginMetadata(originID, storedIP, userID, r.UserAgent(), r.URL.Path, time.Now())
-	}
+	originID, originIP := h.recordRequestOrigin(r, userID)
 
 	provider, targetBase := h.pickUpstream(r.URL.Path, r.Header)
 	if provider == nil || targetBase == nil {

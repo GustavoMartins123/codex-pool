@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/httpwire"
 )
 
@@ -91,4 +92,20 @@ func (h *proxyHandler) admitProxyRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	return r, admission, release, true
+}
+
+// recordRequestOrigin returns the hashed origin and the IP of the client and
+// queues the origin's metadata for storage, without the IP when IP privacy
+// is on.
+func (h *proxyHandler) recordRequestOrigin(r *http.Request, userID string) (originID, originIP string) {
+	originID = clientip.OriginID(r, h.originHashSalt())
+	originIP = clientip.Get(r)
+	if h.store != nil && originID != "" && originIP != "" {
+		storedIP := originIP
+		if h.cfg.ipPrivacy {
+			storedIP = ""
+		}
+		h.store.enqueueOriginMetadata(originID, storedIP, userID, r.UserAgent(), r.URL.Path, time.Now())
+	}
+	return originID, originIP
 }
