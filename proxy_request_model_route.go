@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 
 	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/httpwire"
@@ -143,4 +144,44 @@ func (h *proxyHandler) applyOpenAIModelControls(r *http.Request, requestedModel 
 		}
 	}
 	return requestedModel, bodyBytes, inspect, originalObject
+}
+
+// selectProviderForModel strips a thinking budget suffix such as
+// "claude-sonnet-4-5(16384)" so routing sees the base model, moves the
+// request to the provider that serves the model when it is not the one the
+// path picked, and checks the final provider against the client's policy.
+// It returns ok=false after answering a blocked request.
+func (h *proxyHandler) selectProviderForModel(w http.ResponseWriter, path string, admission *policyAdmission, provider ProviderDriver, targetBase *url.URL, requestedModel string, bodyBytes []byte) (ProviderDriver, *url.URL, string, []byte, bool) {
+	accountType := provider.Type()
+	// Parse thinking budget suffix before routing (e.g. "claude-sonnet-4-5(16384)").
+	// Strip suffix so routing sees the base model name.
+	if requestedModel != "" {
+		baseName, _, hasSuffix := parseThinkingSuffix(requestedModel)
+		if hasSuffix {
+			requestedModel = baseName
+			// Rewrite model in body to the base name for model routing to work.
+			if rewritten := requestjson.RewriteModel(bodyBytes, baseName); rewritten != nil {
+				bodyBytes = rewritten
+			}
+		}
+	}
+
+	// Model-based provider override: route to external providers by model name.
+	if requestedModel != "" {
+		if overrideProvider, overrideBase, rewrittenBody := h.modelRouteOverride(path, requestedModel, bodyBytes); overrideProvider != nil {
+			provider = overrideProvider
+			targetBase = overrideBase
+			accountType = overrideProvider.Type()
+			if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(accountType) }) {
+				return provider, targetBase, requestedModel, bodyBytes, false
+			}
+			if rewrittenBody != nil {
+				bodyBytes = rewrittenBody
+			}
+		}
+	}
+	if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(accountType) }) {
+		return provider, targetBase, requestedModel, bodyBytes, false
+	}
+	return provider, targetBase, requestedModel, bodyBytes, true
 }

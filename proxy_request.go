@@ -256,36 +256,11 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 
 	requestedModel, bodyBytes, inspect, originalObject = h.applyOpenAIModelControls(r, requestedModel, bodyBytes, inspect, originalObject, userID, originID, originIP, reqID)
 
-	// Parse thinking budget suffix before routing (e.g. "claude-sonnet-4-5(16384)").
-	// Strip suffix so routing sees the base model name.
-	if requestedModel != "" {
-		baseName, _, hasSuffix := parseThinkingSuffix(requestedModel)
-		if hasSuffix {
-			requestedModel = baseName
-			// Rewrite model in body to the base name for model routing to work.
-			if rewritten := requestjson.RewriteModel(bodyBytes, baseName); rewritten != nil {
-				bodyBytes = rewritten
-			}
-		}
-	}
-
-	// Model-based provider override: route to external providers by model name.
-	if requestedModel != "" {
-		if overrideProvider, overrideBase, rewrittenBody := h.modelRouteOverride(r.URL.Path, requestedModel, bodyBytes); overrideProvider != nil {
-			provider = overrideProvider
-			targetBase = overrideBase
-			accountType = overrideProvider.Type()
-			if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(accountType) }) {
-				return
-			}
-			if rewrittenBody != nil {
-				bodyBytes = rewrittenBody
-			}
-		}
-	}
-	if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(accountType) }) {
+	provider, targetBase, requestedModel, bodyBytes, ok = h.selectProviderForModel(w, r.URL.Path, admission, provider, targetBase, requestedModel, bodyBytes)
+	if !ok {
 		return
 	}
+	accountType = provider.Type()
 
 	preparation = requestPreparationFor(provider)
 	if setConversationHeaders := preparation.conversationHeaders; setConversationHeaders != nil {
