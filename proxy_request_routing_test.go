@@ -280,9 +280,15 @@ func TestProxyRequestPolicyChecksTheRoutedModelAndProvider(t *testing.T) {
 			resp, body := p.send("routing-policy", tc.path, tc.body)
 			requireErrorCode(t, resp.StatusCode, body, http.StatusForbidden, tc.wantCode)
 			p.noUpstreamCall()
-			entries := policyAuditEntries(t, p.handler.passport, clientID)
-			if len(entries) == 0 || entries[0].Action != "policy.request_blocked" {
-				t.Fatalf("audit = %+v", entries)
+			// The request is admitted first, then blocked by the routing
+			// check; both events can carry the same timestamp, so their
+			// order in the audit log is not fixed.
+			blocked := false
+			for _, entry := range policyAuditEntries(t, p.handler.passport, clientID) {
+				blocked = blocked || entry.Action == "policy.request_blocked"
+			}
+			if !blocked {
+				t.Fatalf("audit = %+v", policyAuditEntries(t, p.handler.passport, clientID))
 			}
 		})
 	}
