@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
 )
@@ -263,5 +267,96 @@ func TestHandOffModelRouteHandsTheContextOver(t *testing.T) {
 		if !handled || w.Code != tc.wantStatus || !strings.Contains(w.Body.String(), tc.wantResponse) {
 			t.Fatalf("%s count=%v: handled = %v response = %d %s", tc.model, tc.countTokens, handled, w.Code, w.Body.String())
 		}
+	}
+}
+
+func reasoningEffort(t *testing.T, body []byte) string {
+	t.Helper()
+	var decoded struct {
+		Reasoning struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("body is not JSON: %s", body)
+	}
+	return decoded.Reasoning.Effort
+}
+
+func openAIControlsRequest(body []byte) (*http.Request, []byte, map[string]any) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	var object map[string]any
+	_ = json.Unmarshal(body, &object)
+	return r, body, object
+}
+
+func TestApplyOpenAIModelControlsSuffixes(t *testing.T) {
+	h := &proxyHandler{}
+	in := []byte(`{"model":"gpt-5.5-xhigh","input":"hi"}`)
+	r, inspect, object := openAIControlsRequest(in)
+	model, body, gotInspect, gotObject := h.applyOpenAIModelControls(r, "gpt-5.5-xhigh", in, inspect, object, "user", "origin", "203.0.113.7", "controls-test")
+	if model != "gpt-5.5" || bodyModel(t, body) != "gpt-5.5" || reasoningEffort(t, body) != "xhigh" {
+		t.Fatalf("model = %q body = %s", model, body)
+	}
+	// Without a cap the routing view keeps the client's body.
+	if string(gotInspect) != string(in) || gotObject["model"] != "gpt-5.5-xhigh" || r.ContentLength != int64(len(in)) {
+		t.Fatalf("inspect = %s object = %v content length = %d", gotInspect, gotObject, r.ContentLength)
+	}
+}
+
+func TestApplyOpenAIModelControlsLeavesOtherModels(t *testing.T) {
+	h := &proxyHandler{effortCap: effortcap.New(map[string]string{"user": "low"}, nil)}
+	for _, model := range []string{"", "claude-sonnet-4-5-xhigh", "kimi-for-coding"} {
+		in := []byte(`{"model":"` + model + `","reasoning":{"effort":"xhigh"}}`)
+		r, inspect, object := openAIControlsRequest(in)
+		gotModel, body, gotInspect, gotObject := h.applyOpenAIModelControls(r, model, in, inspect, object, "user", "origin", "", "controls-test")
+		if gotModel != model || string(body) != string(in) || string(gotInspect) != string(in) || gotObject["model"] != model {
+			t.Fatalf("%q: model = %q body = %s inspect = %s object = %v", model, gotModel, body, gotInspect, gotObject)
+		}
+	}
+}
+
+func TestApplyOpenAIModelControlsEffortCap(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cap           *effortcap.Cap
+		model         string
+		body          string
+		contentLength int64
+		wantEffort    string
+	}{
+		{"user cap", effortcap.New(map[string]string{"user": "medium"}, nil), "gpt-5.5", `{"model":"gpt-5.5","reasoning":{"effort":"xhigh"}}`, 0, "medium"},
+		{"origin cap", effortcap.New(nil, map[string]string{"203.0.113.7": "low"}), "gpt-5.5", `{"model":"gpt-5.5","reasoning":{"effort":"high"}}`, 0, "low"},
+		{"suffix capped too", effortcap.New(map[string]string{"user": "medium"}, nil), "gpt-5.5-xhigh", `{"model":"gpt-5.5-xhigh"}`, 0, "medium"},
+		{"chunked body keeps its length", effortcap.New(map[string]string{"user": "medium"}, nil), "gpt-5.5", `{"model":"gpt-5.5","reasoning":{"effort":"xhigh"}}`, -1, "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &proxyHandler{effortCap: tc.cap}
+			r, inspect, object := openAIControlsRequest([]byte(tc.body))
+			if tc.contentLength < 0 {
+				r.ContentLength = -1
+			}
+			_, body, gotInspect, gotObject := h.applyOpenAIModelControls(r, tc.model, []byte(tc.body), inspect, object, "user", "origin", "203.0.113.7", "controls-test")
+			if got := reasoningEffort(t, body); got != tc.wantEffort {
+				t.Fatalf("effort = %q, want %q: %s", got, tc.wantEffort, body)
+			}
+			if string(gotInspect) != string(body) {
+				t.Fatalf("inspect = %s, want the capped body %s", gotInspect, body)
+			}
+			reasoning, _ := gotObject["reasoning"].(map[string]any)
+			if reasoning["effort"] != tc.wantEffort {
+				t.Fatalf("object = %v", gotObject)
+			}
+			if tc.contentLength < 0 {
+				if r.ContentLength != -1 || r.Header.Get("Content-Length") == "" {
+					t.Fatalf("content length = %d header = %q", r.ContentLength, r.Header.Get("Content-Length"))
+				}
+				return
+			}
+			if r.ContentLength != int64(len(body)) || r.Header.Get("Content-Length") != "" {
+				t.Fatalf("content length = %d header = %q, want %d", r.ContentLength, r.Header.Get("Content-Length"), len(body))
+			}
+		})
 	}
 }
