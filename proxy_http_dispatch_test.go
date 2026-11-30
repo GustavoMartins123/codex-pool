@@ -806,3 +806,108 @@ func TestDispatchHardExclusionSurvivesCooldownReset(t *testing.T) {
 		t.Fatalf("accounts tried = %q, want only the allowed shadow account", got)
 	}
 }
+
+func capacityResponse() proxyHTTPResponse {
+	return proxyHTTPResponse{accountType: AccountTypeCodex, requestID: "req-capacity", userID: "capacity-user", model: "gpt-5.5"}
+}
+
+func TestWaitForDispatchCapacityAnswersMissingAccounts(t *testing.T) {
+	h := newDispatchFixture(t, nil, nil).handler
+	rr := httptest.NewRecorder()
+	if got := h.waitForDispatchCapacity(context.Background(), rr, capacityResponse(), map[string]bool{}, "", 0, nil); got != dispatchCapacityAnswered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "no live codex accounts\n" {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	h.waitForDispatchCapacity(context.Background(), rr, capacityResponse(), map[string]bool{}, "", 0, errors.New("upstream 500"))
+	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "upstream 500\n" {
+		t.Fatalf("last error: got %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+func TestWaitForDispatchCapacityHoldsForShortCooldown(t *testing.T) {
+	h := newDispatchFixture(t, []*Account{coolingCodexAccount("cooling", 0.1, 120*time.Millisecond)}, nil).handler
+	rr := httptest.NewRecorder()
+	start := time.Now()
+	if got := h.waitForDispatchCapacity(context.Background(), rr, capacityResponse(), map[string]bool{}, "", 0, nil); got != dispatchCapacityCooled {
+		t.Fatalf("outcome = %v, want cooled", got)
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Fatalf("returned after %s, before the cooldown ended", elapsed)
+	}
+	if rr.Body.Len() != 0 {
+		t.Fatalf("a cooldown hold must not answer, got %q", rr.Body.String())
+	}
+}
+
+func TestWaitForDispatchCapacityIgnoresHardExcludedCooldown(t *testing.T) {
+	h := newDispatchFixture(t, []*Account{coolingCodexAccount("cooling", 0.1, 5*time.Second)}, nil).handler
+	rr := httptest.NewRecorder()
+	start := time.Now()
+	if got := h.waitForDispatchCapacity(context.Background(), rr, capacityResponse(), map[string]bool{"cooling": true}, "", 0, nil); got != dispatchCapacityAnswered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second || rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("got %d after %s, want an immediate 503", rr.Code, elapsed)
+	}
+}
+
+// A client that goes away during the cooldown hold still gets the 503 write.
+func TestWaitForDispatchCapacityAnswersAfterCanceledHold(t *testing.T) {
+	h := newDispatchFixture(t, []*Account{coolingCodexAccount("cooling", 0.1, 5*time.Second)}, nil).handler
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	rr := httptest.NewRecorder()
+	if got := h.waitForDispatchCapacity(ctx, rr, capacityResponse(), map[string]bool{}, "", 0, nil); got != dispatchCapacityAnswered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "no live codex accounts\n" {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+func TestWaitForDispatchCapacityRejectsLongCooldown(t *testing.T) {
+	h := newDispatchFixture(t, []*Account{coolingCodexAccount("cooling", 0.1, 20*time.Second)}, nil).handler
+	rr := httptest.NewRecorder()
+	if got := h.waitForDispatchCapacity(context.Background(), rr, capacityResponse(), map[string]bool{}, "", 0, nil); got != dispatchCapacityAnswered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if rr.Code != http.StatusTooManyRequests || !strings.Contains(rr.Body.String(), "provider_rate_limited") || rr.Header().Get("Retry-After") != "20" {
+		t.Fatalf("got %d %q retry-after=%q", rr.Code, rr.Body.String(), rr.Header().Get("Retry-After"))
+	}
+}
+
+func TestWaitForDispatchCapacityHoldsForUsageReset(t *testing.T) {
+	account := exhaustedCodexAccount("exhausted", 0.96, 300*time.Millisecond)
+	h := newDispatchFixture(t, []*Account{account}, nil).handler
+	h.cfg.exhaustionWait = 2 * time.Second
+	recoverExhaustedAccountAfter(t, account, 80*time.Millisecond)
+	rr := httptest.NewRecorder()
+	if got := h.waitForDispatchCapacity(context.Background(), rr, capacityResponse(), map[string]bool{}, "", 0, nil); got != dispatchCapacityUsageReset {
+		t.Fatalf("outcome = %v, want usage reset (body %q)", got, rr.Body.String())
+	}
+	if rr.Body.Len() != 0 {
+		t.Fatalf("a usage hold must not answer, got %q", rr.Body.String())
+	}
+}
+
+// After three usage holds the request is answered instead of held again.
+func TestWaitForDispatchCapacityStopsAfterThreeUsageHolds(t *testing.T) {
+	account := exhaustedCodexAccount("exhausted", 0.96, 300*time.Millisecond)
+	h := newDispatchFixture(t, []*Account{account}, nil).handler
+	h.cfg.exhaustionWait = 2 * time.Second
+	rr := httptest.NewRecorder()
+	start := time.Now()
+	if got := h.waitForDispatchCapacity(context.Background(), rr, capacityResponse(), map[string]bool{}, "", 3, nil); got != dispatchCapacityAnswered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond || rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("got %d after %s, want an immediate 503", rr.Code, elapsed)
+	}
+}
