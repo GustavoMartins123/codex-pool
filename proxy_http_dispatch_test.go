@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 
 	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/wire"
 )
 
 // dispatchReply is one scripted upstream answer for a Codex account.
@@ -523,4 +525,155 @@ func TestDispatchFailsOverOnOtherPaymentError(t *testing.T) {
 	if accountDead(first) {
 		t.Fatal("a plain payment error must not retire the account")
 	}
+}
+
+func newClassifyHandler(accounts ...*Account) *proxyHandler {
+	base, _ := url.Parse("https://upstream.example")
+	return &proxyHandler{
+		cfg:      &config{},
+		pool:     newPoolState(accounts, false),
+		registry: NewProviderRegistry(NewCodexProvider(base, base, base), NewClaudeProvider(base), NewGeminiProvider(base, base)),
+		metrics:  newMetrics(),
+		recent:   recenterrors.New(8),
+	}
+}
+
+func classifyInputs(h *proxyHandler, accountType AccountType) proxyHTTPDispatch {
+	return proxyHTTPDispatch{response: proxyHTTPResponse{
+		provider: h.registry.ForType(accountType), accountType: accountType,
+		requestID: "req-classify", model: "gpt-5.5",
+	}}
+}
+
+func upstreamAnswer(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func readAnswer(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func TestClassifyUpstreamResponseKeepsSuccess(t *testing.T) {
+	acc := dispatchCodexAccount("ok", 0.1)
+	h := newClassifyHandler(acc)
+	resp := upstreamAnswer(http.StatusOK, `{"ok":true}`)
+	verdict := h.classifyUpstreamResponse(resp, acc, classifyInputs(h, AccountTypeCodex), RequestCapabilities{}, 1, 2, false)
+	if verdict != (upstreamResponseVerdict{}) {
+		t.Fatalf("verdict = %+v, want none", verdict)
+	}
+	if got := readAnswer(t, resp); got != `{"ok":true}` {
+		t.Fatalf("success body = %q", got)
+	}
+}
+
+func TestClassifyUpstreamResponseRetriesServerError(t *testing.T) {
+	acc := dispatchCodexAccount("busy", 0.1)
+	h := newClassifyHandler(acc)
+	verdict := h.classifyUpstreamResponse(upstreamAnswer(http.StatusBadGateway, `{"error":"down"}`), acc, classifyInputs(h, AccountTypeCodex), RequestCapabilities{}, 1, 2, false)
+	if !verdict.retry || verdict.cyberRetry || verdict.err == nil || verdict.err.Error() != `upstream 502 Bad Gateway: {"error":"down"}` {
+		t.Fatalf("verdict = %+v", verdict)
+	}
+	assertPenalty(t, acc, 0.3)
+
+	verdict = h.classifyUpstreamResponse(upstreamAnswer(http.StatusServiceUnavailable, ""), acc, classifyInputs(h, AccountTypeCodex), RequestCapabilities{}, 2, 2, false)
+	if !verdict.retry || verdict.err.Error() != "upstream 503 Service Unavailable" {
+		t.Fatalf("empty body verdict = %+v", verdict)
+	}
+}
+
+func TestClassifyUpstreamResponseAsksForCyberAccessAccount(t *testing.T) {
+	acc := dispatchCodexAccount("ordinary", 0.1)
+	h := newClassifyHandler(acc)
+	body := `{"error":{"code":"cyber_policy","message":"blocked"}}`
+	verdict := h.classifyUpstreamResponse(upstreamAnswer(http.StatusBadRequest, body), acc, classifyInputs(h, AccountTypeCodex), RequestCapabilities{}, 1, 2, false)
+	if !verdict.retry || !verdict.cyberRetry || !strings.Contains(verdict.err.Error(), "from non-cyber-access account ordinary") {
+		t.Fatalf("verdict = %+v", verdict)
+	}
+	if got := h.metrics.cyberPolicy[cyberPolicyKey{account: "ordinary", action: "retry_4xx"}]; got != 1 {
+		t.Fatalf("cyber policy retries counted = %d, want 1", got)
+	}
+
+	cyber := dispatchCodexAccount("cyber", 0.1)
+	cyber.codex.CyberAccess = true
+	resp := upstreamAnswer(http.StatusBadRequest, body)
+	verdict = h.classifyUpstreamResponse(resp, cyber, classifyInputs(h, AccountTypeCodex), RequestCapabilities{}, 2, 2, false)
+	if verdict != (upstreamResponseVerdict{}) {
+		t.Fatalf("a cyber_access account's rejection must reach the client, verdict = %+v", verdict)
+	}
+	if got := readAnswer(t, resp); got != body {
+		t.Fatalf("relayed body = %q, want %q", got, body)
+	}
+}
+
+// Only the first 2048 bytes of an upstream error are kept for the client.
+func TestClassifyUpstreamResponseTruncatesRelayedError(t *testing.T) {
+	acc := dispatchCodexAccount("ok", 0.1)
+	h := newClassifyHandler(acc)
+	body := `{"error":"` + strings.Repeat("x", 4096) + `"}`
+	resp := upstreamAnswer(http.StatusBadRequest, body)
+	verdict := h.classifyUpstreamResponse(resp, acc, classifyInputs(h, AccountTypeCodex), RequestCapabilities{}, 1, 1, false)
+	if verdict.retry {
+		t.Fatalf("verdict = %+v", verdict)
+	}
+	if got := readAnswer(t, resp); got != body[:2048] {
+		t.Fatalf("relayed %d bytes, want the first 2048", len(got))
+	}
+}
+
+func TestClassifyUpstreamResponseTranslatesErrorForClaudeClients(t *testing.T) {
+	acc := dispatchCodexAccount("ok", 0.1)
+	h := newClassifyHandler(acc)
+	inputs := classifyInputs(h, AccountTypeCodex)
+	inputs.response.translation = wire.TranslateClaudeToResponses
+	inputs.sourceFormat, inputs.targetFormat = wire.FormatClaude, wire.FormatOpenAI
+	resp := upstreamAnswer(http.StatusBadRequest, `{"error":{"type":"invalid_request_error","message":"bad input"}}`)
+	if verdict := h.classifyUpstreamResponse(resp, acc, inputs, RequestCapabilities{}, 1, 1, false); verdict.retry {
+		t.Fatalf("verdict = %+v", verdict)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(readAnswer(t, resp)), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	errObj, _ := decoded["error"].(map[string]any)
+	if decoded["type"] != "error" || errObj["message"] != "bad input" {
+		t.Fatalf("translated error = %v", decoded)
+	}
+}
+
+func TestClassifyUpstreamResponseDisablesClaudeOrganization(t *testing.T) {
+	acc := &Account{Type: AccountTypeClaude, ID: "claude-org", AccessToken: "sk-ant-oat-test"}
+	h := newClassifyHandler(acc)
+	verdict := h.classifyUpstreamResponse(upstreamAnswer(http.StatusForbidden, `{"error":{"message":"This organization has been disabled."}}`), acc, classifyInputs(h, AccountTypeClaude), RequestCapabilities{}, 1, 2, false)
+	if !verdict.retry || verdict.err.Error() != "claude organization disabled for account claude-org" {
+		t.Fatalf("verdict = %+v", verdict)
+	}
+	acc.mu.Lock()
+	disabled, needsLogin := acc.Disabled, acc.NeedsLogin
+	acc.mu.Unlock()
+	if !disabled || !needsLogin {
+		t.Fatalf("disabled=%v needsLogin=%v, want the account retired", disabled, needsLogin)
+	}
+}
+
+func TestClassifyUpstreamResponseRetiresAccountAfterFailedRefresh(t *testing.T) {
+	acc := &Account{Type: AccountTypeClaude, ID: "claude-auth", AccessToken: "sk-ant-oat-test"}
+	h := newClassifyHandler(acc)
+	verdict := h.classifyUpstreamResponse(upstreamAnswer(http.StatusUnauthorized, `{"error":"expired"}`), acc, classifyInputs(h, AccountTypeClaude), RequestCapabilities{}, 1, 2, true)
+	if !verdict.retry {
+		t.Fatalf("verdict = %+v", verdict)
+	}
+	if !accountDead(acc) {
+		t.Fatal("a failed refresh after 401 must mark the account dead")
+	}
+	assertPenalty(t, acc, 1)
 }
