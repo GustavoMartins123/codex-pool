@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
@@ -77,81 +76,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	// then model-route: Grok/Kimi/MiniMax/ZAI/Xiaomi/Adverserial must not inherit
 	// the path-selected Codex upstream (especially /backend-api/codex/responses).
 	if codexrequest.IsResponsesPath(r.URL.Path) && !preparation.bufferResponses {
-		largeOrChunked := r.ContentLength < 0 || r.ContentLength > h.cfg.maxInMemoryBodyBytes
-		encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
-		uncompressedJSON := encoding == "" || encoding == "identity"
-		isCompact := strings.HasSuffix(httpwire.NormalizePath(r.URL.Path), "/compact")
-		if largeOrChunked && uncompressedJSON && !isCompact {
-			releaseSpool, err := h.acquireLargeReplayBody(r.Context(), r.ContentLength)
-			if err != nil {
-				return
-			}
-			defer releaseSpool()
-			rewriteModel := func(model string) string {
-				model = strings.TrimSpace(model)
-				if resolved, ok := h.aliases.Resolve(model); ok {
-					model = resolved
-				}
-				if base, _, hasSuffix := parseThinkingSuffix(model); hasSuffix {
-					model = base
-				}
-				if routed, _, canonical := h.resolveStreamedModelRoute(r.URL.Path, model); routed != nil && canonical != "" {
-					return canonical
-				}
-				return model
-			}
-			spoolStarted := rt.Now()
-			spooled, spoolErr := streamCodexResponsesRequest(r.Body, h.cfg.maxSpoolBodyBytes, rewriteModel)
-			if spoolErr != nil {
-				status := http.StatusBadRequest
-				if errors.Is(spoolErr, errResponsesSpoolTooLarge) {
-					status = http.StatusRequestEntityTooLarge
-				}
-				http.Error(w, "streaming Responses rewrite: "+spoolErr.Error(), status)
-				return
-			}
-			defer spooled.Close()
-			if spooled.ClientWantsNonStreaming {
-				http.Error(w, "oversized Responses requests currently require stream=true", http.StatusBadRequest)
-				return
-			}
-			if spooled.Model != "" {
-				if !h.enforcePolicy(w, admission, func() error { return admission.CheckModel(spooled.Model) }) {
-					return
-				}
-				if routed, routeBase, _ := h.resolveStreamedModelRoute(r.URL.Path, spooled.Model); routed != nil {
-					provider = routed
-					targetBase = routeBase
-					accountType = routed.Type()
-					if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(accountType) }) {
-						return
-					}
-					if h.cfg.debug.Load() {
-						log.Printf("[%s] oversized Responses model-route: model=%s provider=%s", reqID, spooled.Model, accountType)
-					}
-				} else if provider.WireFormat() == WireResponses && !isOpenAIModel(spooled.Model) {
-					http.Error(w, fmt.Sprintf("oversized Responses model %q has no routable provider", spooled.Model), http.StatusBadRequest)
-					return
-				}
-			}
-			if sanitize := requestPreparationFor(provider).sanitizeSpooled; sanitize != nil {
-				if err := sanitize(spooled); err != nil {
-					http.Error(w, fmt.Sprintf("%s request sanitizing error: %v", accountType, err), http.StatusBadRequest)
-					return
-				}
-			}
-			if provider.WireFormat() == WireResponses {
-				r = r.WithContext(context.WithValue(r.Context(), contextSpoolKey{}, spooled))
-			}
-			r.Body = spooled.File
-			// Only the disk-backed body remains; generation must not hold a RAM slot.
-			releaseSpool()
-			r.ContentLength = spooled.Size
-			r.Header.Del("Content-Length")
-			r.Header.Set("Content-Type", "application/json")
-			log.Printf("[%s] disk-streaming Responses request: bytes=%d model=%s provider=%s transform_ms=%d",
-				reqID, spooled.Size, spooled.Model, accountType, rt.Now().Sub(spoolStarted).Milliseconds())
-			h.proxyRequestStreamed(w, r, reqID, userID, originID, provider, targetBase, rt)
+		if h.proxySpooledResponses(w, r, admission, provider, targetBase, reqID, userID, originID, rt) {
 			return
 		}
 		if provider.WireFormat() == WireResponses {
