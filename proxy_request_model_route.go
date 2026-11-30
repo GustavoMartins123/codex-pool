@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"log"
 	"net/http"
 
+	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
@@ -110,4 +112,35 @@ func (h *proxyHandler) handOffModelRoute(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	return bodyBytes, false
+}
+
+// applyOpenAIModelControls turns an OpenAI model's name suffixes into request
+// controls and then applies the effort cap configured for the user or the
+// origin. inspect and originalObject are the routing view of the body; they
+// follow a capped body so they stay consistent with what is sent upstream.
+func (h *proxyHandler) applyOpenAIModelControls(r *http.Request, requestedModel string, bodyBytes, inspect []byte, originalObject map[string]any, userID, originID, originIP, reqID string) (string, []byte, []byte, map[string]any) {
+	if requestedModel != "" && isOpenAIModel(requestedModel) {
+		var baseModel string
+		bodyBytes, baseModel = applyCodexModelSuffixControls(bodyBytes, requestedModel)
+		requestedModel = baseModel
+		// Applied after suffix controls so a "-xhigh" model name cannot escape
+		// the cap. inspect is the routing/analytics view of the body and must
+		// stay consistent with what is actually sent upstream.
+		if limit := h.effortCap.LimitFor(userID, originIP); limit != "" {
+			capped, previous, changed := effortcap.CapBody(bodyBytes, limit)
+			if changed {
+				bodyBytes = capped
+				inspect = httpwire.BodyForInspection(r, capped)
+				if json.Unmarshal(inspect, &originalObject) != nil {
+					originalObject = nil
+				}
+				if r.ContentLength >= 0 {
+					r.ContentLength = int64(len(bodyBytes))
+					r.Header.Del("Content-Length")
+				}
+				log.Printf("[%s] effort cap: %s -> %s (user=%s origin=%s model=%s)", reqID, previous, limit, userID, originID, requestedModel)
+			}
+		}
+	}
+	return requestedModel, bodyBytes, inspect, originalObject
 }

@@ -14,7 +14,6 @@ import (
 
 	"codex-pool-proxy/internal/codexrequest"
 	"codex-pool-proxy/internal/compaction"
-	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
@@ -255,29 +254,7 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		return
 	}
 
-	if requestedModel != "" && isOpenAIModel(requestedModel) {
-		var baseModel string
-		bodyBytes, baseModel = applyCodexModelSuffixControls(bodyBytes, requestedModel)
-		requestedModel = baseModel
-		// Applied after suffix controls so a "-xhigh" model name cannot escape
-		// the cap. inspect is the routing/analytics view of the body and must
-		// stay consistent with what is actually sent upstream.
-		if limit := h.effortCap.LimitFor(userID, originIP); limit != "" {
-			capped, previous, changed := effortcap.CapBody(bodyBytes, limit)
-			if changed {
-				bodyBytes = capped
-				inspect = httpwire.BodyForInspection(r, capped)
-				if json.Unmarshal(inspect, &originalObject) != nil {
-					originalObject = nil
-				}
-				if r.ContentLength >= 0 {
-					r.ContentLength = int64(len(bodyBytes))
-					r.Header.Del("Content-Length")
-				}
-				log.Printf("[%s] effort cap: %s -> %s (user=%s origin=%s model=%s)", reqID, previous, limit, userID, originID, requestedModel)
-			}
-		}
-	}
+	requestedModel, bodyBytes, inspect, originalObject = h.applyOpenAIModelControls(r, requestedModel, bodyBytes, inspect, originalObject, userID, originID, originIP, reqID)
 
 	// Parse thinking budget suffix before routing (e.g. "claude-sonnet-4-5(16384)").
 	// Strip suffix so routing sees the base model name.
