@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,15 +27,18 @@ type dispatchReply struct {
 	body   string
 	header http.Header
 	err    error
+	// block holds the answer until the request context ends.
+	block bool
 }
 
 // dispatchFixture serves Codex accounts from scripted replies keyed by the
 // ChatGPT account id, and records the order in which accounts were tried.
 type dispatchFixture struct {
-	handler *proxyHandler
-	mu      sync.Mutex
-	hits    []string
-	replies map[string]dispatchReply
+	handler  *proxyHandler
+	mu       sync.Mutex
+	hits     []string
+	inflight []int64
+	replies  map[string]dispatchReply
 }
 
 // dispatchCodexAccount builds a Codex account; a higher usage ranks it later.
@@ -62,10 +66,15 @@ func newDispatchFixture(t *testing.T, accounts []*Account, replies map[string]di
 			accountID := req.Header.Get("ChatGPT-Account-ID")
 			fx.mu.Lock()
 			fx.hits = append(fx.hits, accountID)
+			fx.inflight = append(fx.inflight, atomic.LoadInt64(&fx.handler.inflight))
 			reply, ok := fx.replies[accountID]
 			fx.mu.Unlock()
 			if !ok {
 				reply = dispatchReply{status: http.StatusOK, body: `{"ok":true}`}
+			}
+			if reply.block {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
 			}
 			if reply.err != nil {
 				return nil, reply.err
@@ -683,10 +692,15 @@ func TestClassifyUpstreamResponseRetiresAccountAfterFailedRefresh(t *testing.T) 
 // set dispatch inputs that the handler derives elsewhere.
 func (fx *dispatchFixture) dispatch(t *testing.T, model string, adjust func(*proxyHTTPDispatch)) *httptest.ResponseRecorder {
 	t.Helper()
+	return fx.dispatchWithContext(t, context.Background(), model, adjust)
+}
+
+func (fx *dispatchFixture) dispatchWithContext(t *testing.T, parent context.Context, model string, adjust func(*proxyHTTPDispatch)) *httptest.ResponseRecorder {
+	t.Helper()
 	base, _ := url.Parse("https://chatgpt.com/backend-api")
 	body := []byte(`{"model":"` + model + `","input":"hi"}`)
 	r := httptest.NewRequest(http.MethodPost, "/backend-api/test", bytes.NewReader(body))
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	inputs := proxyHTTPDispatch{body: body, baseURL: base, response: proxyHTTPResponse{
 		provider: fx.handler.registry.ForType(AccountTypeCodex), accountType: AccountTypeCodex,
@@ -909,5 +923,71 @@ func TestWaitForDispatchCapacityStopsAfterThreeUsageHolds(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond || rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("got %d after %s, want an immediate 503", rr.Code, elapsed)
+	}
+}
+
+func TestDispatchCountsInflightOnlyDuringAttempts(t *testing.T) {
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": {status: http.StatusInternalServerError, body: `{"error":"down"}`}})
+	if rr := fx.dispatch(t, "gpt-5.5", nil); rr.Code != http.StatusOK {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	fx.mu.Lock()
+	during := fmt.Sprint(fx.inflight)
+	fx.mu.Unlock()
+	if during != "[1 1]" {
+		t.Fatalf("inflight during attempts = %s, want [1 1]", during)
+	}
+	if atomic.LoadInt64(&fx.handler.inflight) != 0 || atomic.LoadInt64(&a.Inflight) != 0 || atomic.LoadInt64(&b.Inflight) != 0 {
+		t.Fatalf("inflight after dispatch: handler=%d first=%d second=%d", fx.handler.inflight, a.Inflight, b.Inflight)
+	}
+}
+
+// A client that goes away during an attempt ends the dispatch without an
+// answer and without trying another account.
+func TestDispatchStopsWhenClientGoesAway(t *testing.T) {
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": {block: true}})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	rr := fx.dispatchWithContext(t, ctx, "gpt-5.5", nil)
+	if rr.Body.Len() != 0 {
+		t.Fatalf("a gone client got %d %q", rr.Code, rr.Body.String())
+	}
+	if got := fx.tried(); got != "first" {
+		t.Fatalf("accounts tried = %q, want first only", got)
+	}
+	trace, ok := fx.handler.routeTraces.Get("req-direct")
+	if !ok || !strings.Contains(trace.Error, "context canceled") {
+		t.Fatalf("trace = %+v", trace)
+	}
+}
+
+// An upstream error that is a context canceled error, while the client is
+// still connected, is retried on another account like any transport error.
+func TestDispatchRetriesUpstreamCancellationWhileClientWaits(t *testing.T) {
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": {err: context.Canceled}})
+	rr := fx.dispatch(t, "gpt-5.5", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	if got := fx.tried(); got != "first,second" {
+		t.Fatalf("accounts tried = %q, want first,second", got)
+	}
+}
+
+func TestDispatchAnswersNativeContextErrorWithoutFailover(t *testing.T) {
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": {err: fmt.Errorf("restore: %w", errContextUnavailable)}})
+	rr := fx.dispatch(t, "gpt-5.5", nil)
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "context_unavailable") {
+		t.Fatalf("got %d %q", rr.Code, rr.Body.String())
+	}
+	if got := fx.tried(); got != "first" {
+		t.Fatalf("accounts tried = %q, want first only", got)
 	}
 }
