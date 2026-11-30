@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -173,5 +174,39 @@ func TestDispatchAllAttemptsFailWithTransportErrors(t *testing.T) {
 	}
 	if got := fx.tried(); got != "first,second" {
 		t.Fatalf("accounts tried = %q, want first,second", got)
+	}
+}
+
+func TestRespondAllAttemptsFailed(t *testing.T) {
+	cases := []struct {
+		name       string
+		lastErr    error
+		lastStatus int
+		wantStatus int
+		wantBody   string
+	}{
+		{"bad gateway by default", errors.New("upstream 500"), http.StatusInternalServerError, http.StatusBadGateway, "upstream 500\n"},
+		{"too many requests kept", errors.New("upstream 429"), http.StatusTooManyRequests, http.StatusTooManyRequests, "upstream 429\n"},
+		{"no status seen", errors.New("dial failed"), 0, http.StatusBadGateway, "dial failed\n"},
+		{"no error recorded", nil, 0, http.StatusBadGateway, "all attempts failed\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			respondAllAttemptsFailed(context.Background(), rr, tc.lastErr, tc.lastStatus)
+			if rr.Code != tc.wantStatus || rr.Body.String() != tc.wantBody {
+				t.Fatalf("got %d %q, want %d %q", rr.Code, rr.Body.String(), tc.wantStatus, tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestRespondAllAttemptsFailedSkipsGoneClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rr := httptest.NewRecorder()
+	respondAllAttemptsFailed(ctx, rr, errors.New("upstream 500"), http.StatusInternalServerError)
+	if rr.Body.Len() != 0 || rr.Header().Get("Content-Type") != "" {
+		t.Fatalf("a gone client must get no answer, got %d %q", rr.Code, rr.Body.String())
 	}
 }
