@@ -210,3 +210,70 @@ func TestRespondAllAttemptsFailedSkipsGoneClient(t *testing.T) {
 		t.Fatalf("a gone client must get no answer, got %d %q", rr.Code, rr.Body.String())
 	}
 }
+
+func (fx *dispatchFixture) trace(t *testing.T, rr *httptest.ResponseRecorder) *RouteTrace {
+	t.Helper()
+	reqID := rr.Header().Get("X-Pool-Request-Id")
+	trace, ok := fx.handler.routeTraces.Get(reqID)
+	if !ok {
+		t.Fatalf("no route trace for request id %q", reqID)
+	}
+	return trace
+}
+
+// The stored trace describes the last attempt only.
+func TestDispatchRouteTraceDescribesServedAttempt(t *testing.T) {
+	fx := newDispatchFixture(t,
+		[]*Account{dispatchCodexAccount("first", 0.1), dispatchCodexAccount("second", 0.5)},
+		map[string]dispatchReply{"first": {err: errors.New("first connection reset")}})
+	rr := fx.send(t)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %q", rr.Code, rr.Body.String())
+	}
+	trace := fx.trace(t, rr)
+	if trace.AccountID != "second" || trace.Attempts != 2 || trace.StatusCode != http.StatusOK || trace.Error != "" {
+		t.Fatalf("trace account=%q attempts=%d status=%d error=%q, want second/2/200/none",
+			trace.AccountID, trace.Attempts, trace.StatusCode, trace.Error)
+	}
+	if trace.Selected != (RouteTarget{Provider: "codex", Model: "gpt-5.5"}) {
+		t.Fatalf("selected = %+v", trace.Selected)
+	}
+	if trace.Policy == "" || trace.CircuitState == "" || trace.UserID == "" || trace.Timestamp.IsZero() {
+		t.Fatalf("trace policy=%q circuit=%q user=%q timestamp=%s", trace.Policy, trace.CircuitState, trace.UserID, trace.Timestamp)
+	}
+	headers := rr.Header()
+	if headers.Get("X-Pool-Attempt") != "2" || headers.Get("X-Pool-Provider") != "codex" ||
+		headers.Get("X-Pool-Model") != "gpt-5.5" || headers.Get("X-Pool-Route") != trace.Policy ||
+		headers.Get("X-Pool-Circuit-State") != trace.CircuitState || headers.Get("X-Pool-Reason") == "" {
+		t.Fatalf("route headers = %v", headers)
+	}
+}
+
+func TestDispatchRouteTraceKeepsFailedAttemptError(t *testing.T) {
+	fx := newDispatchFixture(t,
+		[]*Account{dispatchCodexAccount("first", 0.1), dispatchCodexAccount("second", 0.5)},
+		map[string]dispatchReply{
+			"first":  {err: errors.New("first connection reset")},
+			"second": {err: errors.New("second connection reset")},
+		})
+	rr := fx.send(t)
+	trace := fx.trace(t, rr)
+	if trace.AccountID != "second" || trace.Attempts != 2 || trace.StatusCode != 0 ||
+		!strings.Contains(trace.Error, "second connection reset") {
+		t.Fatalf("trace account=%q attempts=%d status=%d error=%q", trace.AccountID, trace.Attempts, trace.StatusCode, trace.Error)
+	}
+}
+
+func TestDispatchRouteTraceRecordsUpstreamStatus(t *testing.T) {
+	fx := newDispatchFixture(t,
+		[]*Account{dispatchCodexAccount("only", 0.1)},
+		map[string]dispatchReply{"only": {status: http.StatusServiceUnavailable, body: `{"error":"busy"}`}})
+	rr := fx.send(t)
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d body = %q", rr.Code, rr.Body.String())
+	}
+	trace := fx.trace(t, rr)
+	if trace.AccountID != "only" || trace.Attempts != 1 || trace.StatusCode != http.StatusServiceUnavailable || trace.Error != "" {
+		t.Fatalf("trace account=%q attempts=%d status=%d error=%q", trace.AccountID, trace.Attempts, trace.StatusCode, trace.Error)
+	}
+}
