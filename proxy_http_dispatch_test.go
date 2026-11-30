@@ -18,6 +18,7 @@ import (
 
 	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/requestlog"
+	"codex-pool-proxy/internal/routing"
 	"codex-pool-proxy/internal/wire"
 )
 
@@ -989,5 +990,115 @@ func TestDispatchAnswersNativeContextErrorWithoutFailover(t *testing.T) {
 	}
 	if got := fx.tried(); got != "first" {
 		t.Fatalf("accounts tried = %q, want first only", got)
+	}
+}
+
+// newAttemptLoop builds the loop state dispatchProxyHTTP would start with
+// for a Codex request.
+func (fx *dispatchFixture) newAttemptLoop(attempts int) (*dispatchLoop, *http.Request) {
+	base, _ := url.Parse("https://chatgpt.com/backend-api")
+	body := []byte(`{"model":"gpt-5.5","input":"hi"}`)
+	r := httptest.NewRequest(http.MethodPost, "/backend-api/test", bytes.NewReader(body))
+	inputs := proxyHTTPDispatch{body: body, baseURL: base, response: proxyHTTPResponse{
+		provider: fx.handler.registry.ForType(AccountTypeCodex), accountType: AccountTypeCodex,
+		requestID: "req-attempt", userID: "attempt-user", model: "gpt-5.5",
+		runtime: requestlog.System(), startedAt: time.Now(),
+	}}
+	return &dispatchLoop{
+		inputs: inputs, attempts: attempts, hardExclude: map[string]bool{}, exclude: map[string]bool{},
+		accountRouting: proxyHTTPAccountRouting{
+			request:   routing.Request{UserID: "attempt-user", Model: "gpt-5.5", Provider: string(AccountTypeCodex), Trace: true},
+			requestID: "req-attempt",
+		},
+	}, r
+}
+
+func (fx *dispatchFixture) runAttempt(t *testing.T, ctx context.Context, loop *dispatchLoop, r *http.Request, attempt int) (dispatchStep, *httptest.ResponseRecorder) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rr := httptest.NewRecorder()
+	return fx.handler.runDispatchAttempt(ctx, cancel, rr, r.WithContext(ctx), loop, attempt), rr
+}
+
+func TestRunDispatchAttemptRecordsFailureForNextAttempt(t *testing.T) {
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": {status: http.StatusInternalServerError, body: `{"error":"down"}`}})
+	loop, r := fx.newAttemptLoop(2)
+
+	step, rr := fx.runAttempt(t, context.Background(), loop, r, 1)
+	if step != dispatchNextAttempt || rr.Body.Len() != 0 {
+		t.Fatalf("step = %v body = %q, want the next attempt and no answer", step, rr.Body.String())
+	}
+	if loop.lastStatus != http.StatusInternalServerError || loop.lastErr == nil || !loop.exclude["first"] {
+		t.Fatalf("loop status=%d err=%v exclude=%v", loop.lastStatus, loop.lastErr, loop.exclude)
+	}
+
+	step, rr = fx.runAttempt(t, context.Background(), loop, r, 2)
+	if step != dispatchAnswered || rr.Code != http.StatusOK || rr.Body.String() != `{"ok":true}` {
+		t.Fatalf("second attempt step = %v got %d %q", step, rr.Code, rr.Body.String())
+	}
+	if got := fx.tried(); got != "first,second" {
+		t.Fatalf("accounts tried = %q", got)
+	}
+}
+
+func TestRunDispatchAttemptAsksForCyberAccessAccount(t *testing.T) {
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": {status: http.StatusBadRequest, body: `{"error":{"code":"cyber_policy"}}`}})
+	loop, r := fx.newAttemptLoop(2)
+	step, _ := fx.runAttempt(t, context.Background(), loop, r, 1)
+	if step != dispatchNextAttempt || !loop.cyberAccessRetry || loop.lastErr == nil {
+		t.Fatalf("step = %v cyber=%v err=%v", step, loop.cyberAccessRetry, loop.lastErr)
+	}
+}
+
+func TestRunDispatchAttemptResetsExclusionsAfterCooldown(t *testing.T) {
+	fx := newDispatchFixture(t, []*Account{coolingCodexAccount("cooling", 0.1, 100*time.Millisecond)}, nil)
+	loop, r := fx.newAttemptLoop(1)
+	loop.exclude["earlier"] = true
+	step, rr := fx.runAttempt(t, context.Background(), loop, r, 1)
+	if step != dispatchNextAttempt || rr.Body.Len() != 0 {
+		t.Fatalf("step = %v body = %q", step, rr.Body.String())
+	}
+	if len(loop.exclude) != 0 || loop.attempts != 1 {
+		t.Fatalf("exclude = %v attempts = %d, want a fresh exclude set and the same budget", loop.exclude, loop.attempts)
+	}
+}
+
+// A usage hold during the last attempt adds one attempt to the budget.
+func TestRunDispatchAttemptExtendsBudgetAfterUsageReset(t *testing.T) {
+	account := exhaustedCodexAccount("exhausted", 0.96, 300*time.Millisecond)
+	fx := newDispatchFixture(t, []*Account{account}, nil)
+	fx.handler.cfg.exhaustionWait = 2 * time.Second
+	recoverExhaustedAccountAfter(t, account, 80*time.Millisecond)
+	loop, r := fx.newAttemptLoop(1)
+	step, _ := fx.runAttempt(t, context.Background(), loop, r, 1)
+	if step != dispatchNextAttempt || loop.attempts != 2 || loop.exhaustionRetries != 1 {
+		t.Fatalf("step = %v attempts = %d holds = %d", step, loop.attempts, loop.exhaustionRetries)
+	}
+}
+
+func TestRunDispatchAttemptStopsWhenClientGoesAway(t *testing.T) {
+	a, b := twoDispatchAccounts()
+	fx := newDispatchFixture(t, []*Account{a, b}, map[string]dispatchReply{"first": {block: true}})
+	loop, r := fx.newAttemptLoop(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	step, rr := fx.runAttempt(t, ctx, loop, r, 1)
+	if step != dispatchStopAttempts || rr.Body.Len() != 0 || loop.lastErr == nil {
+		t.Fatalf("step = %v body = %q err = %v", step, rr.Body.String(), loop.lastErr)
+	}
+}
+
+func TestRunDispatchAttemptAnswersWithoutAccounts(t *testing.T) {
+	fx := newDispatchFixture(t, nil, nil)
+	loop, r := fx.newAttemptLoop(1)
+	step, rr := fx.runAttempt(t, context.Background(), loop, r, 1)
+	if step != dispatchAnswered || rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("step = %v got %d %q", step, rr.Code, rr.Body.String())
 	}
 }
