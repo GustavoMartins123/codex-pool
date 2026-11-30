@@ -170,3 +170,33 @@ func TestMergeReloadedAccountsCarriesBankedResetsAcrossHotReload(t *testing.T) {
 		t.Fatalf("preserved reset credits = %+v", current.codex.RateLimitResetCredits)
 	}
 }
+
+func TestPoolStatsShowsRevokedSessionAsRelogin(t *testing.T) {
+	cases := []struct {
+		name    string
+		account *Account
+		want    string
+	}{
+		{"revoked session", &Account{Type: AccountTypeCodex, ID: "revoked", Dead: true, Disabled: true, NeedsLogin: true, AuthError: "upstream token revoked"}, "needs_login"},
+		{"operator switch-off", &Account{Type: AccountTypeCodex, ID: "switched-off", Disabled: true}, "dead"},
+		{"switched-off pending relogin", &Account{Type: AccountTypeCodex, ID: "switched-off-relogin", Disabled: true, NeedsLogin: true}, "dead"},
+		{"dead without relogin", &Account{Type: AccountTypeCodex, ID: "dead", Dead: true}, "dead"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := &proxyHandler{pool: newPoolState([]*Account{tc.account}, false)}
+			recorder := httptest.NewRecorder()
+			handler.handlePoolStats(recorder, httptest.NewRequest("GET", "/api/pool/stats", nil))
+			var payload PoolStats
+			if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if len(payload.Accounts) != 1 || payload.Accounts[0].Status != tc.want {
+				t.Fatalf("status = %+v, want %q", payload.Accounts, tc.want)
+			}
+			if payload.ActiveAccounts != 0 {
+				t.Fatalf("retired account counted as active: %d", payload.ActiveAccounts)
+			}
+		})
+	}
+}

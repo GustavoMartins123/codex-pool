@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,21 @@ func upstreamTokenRevoked(resp *http.Response) bool {
 		}
 	}
 	return false
+}
+
+// upstreamBodyTokenRevoked reports whether a 401 body carries the
+// token_revoked error code. The WHAM usage endpoint reports a revoked session
+// only in the JSON body, without the IDE error-code headers.
+func upstreamBodyTokenRevoked(body []byte) bool {
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(payload.Error.Code), "token_revoked")
 }
 
 func codexAccessLive(a *Account, now time.Time) bool {
@@ -211,9 +227,14 @@ func (p *poolState) disableAccountPermanently(a *Account, reqID string, reason s
 
 	a.mu.Lock()
 	wasDisabled := a.Disabled
+	// The usage poller keeps probing a retired account, so repeat calls must
+	// neither stack the penalty nor rewrite the file the watcher reloads.
+	alreadyRetired := a.Disabled && a.Dead && a.NeedsLogin
 	a.Disabled = true
 	a.Dead = true
-	a.Penalty += 100.0
+	if !alreadyRetired {
+		a.Penalty += 100.0
+	}
 	// Keep the rejection reason so operator surfaces can explain that only a
 	// relogin recovers this account.
 	if !a.NeedsLogin {
@@ -226,6 +247,9 @@ func (p *poolState) disableAccountPermanently(a *Account, reqID string, reason s
 	attrs := []any{"account", accountID}
 	if reqID != "" {
 		attrs = append(attrs, "request_id", reqID)
+	}
+	if alreadyRetired {
+		return
 	}
 	if wasDisabled {
 		logger.Info("account already disabled", append(attrs, "reason", reason)...)

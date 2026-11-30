@@ -95,4 +95,19 @@ func TestPoolDisableAccountPermanentlyKeepsTheFirstReason(t *testing.T) {
 	if account.AuthError != "upstream token revoked" {
 		t.Fatalf("auth error = %q, want the first reason kept", account.AuthError)
 	}
+	if account.Penalty != 100 {
+		t.Fatalf("penalty = %v, want the retirement penalty applied once", account.Penalty)
+	}
+}
+
+func TestPoolDisableAccountPermanentlyPenalizesOperatorDisabledAccountOnce(t *testing.T) {
+	pool := newPoolState(nil, false)
+	account := &Account{ID: "codex-1", Type: AccountTypeCodex, Disabled: true}
+
+	pool.disableAccountPermanently(account, "", "upstream token revoked")
+	pool.disableAccountPermanently(account, "", "upstream token revoked")
+
+	if !account.Dead || !account.NeedsLogin || account.Penalty != 100 {
+		t.Fatalf("dead=%t needs_login=%t penalty=%v", account.Dead, account.NeedsLogin, account.Penalty)
+	}
 }
