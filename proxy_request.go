@@ -19,7 +19,6 @@ import (
 	"codex-pool-proxy/internal/hostedmcp"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
-	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
 	"codex-pool-proxy/internal/requestlog"
 	"codex-pool-proxy/internal/requesttimeout"
@@ -229,21 +228,11 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 		}
 		log.Printf("[%s] conv_id empty; top-level keys (first %d): %s", reqID, len(keys), strings.Join(keys, ","))
 	}
-	requestedModel := inspection.requestedModel
-	if h.pool != nil {
-		requestedModel = antigravityTieredModel(h.pool.antigravity, requestedModel, bodyBytes)
-	}
-
-	// Resolve model aliases before routing.
-	if requestedModel != "" {
-		requestedModel, bodyBytes = modelalias.Apply(h.aliases, requestedModel, bodyBytes, h.cfg.debug.Load(), reqID)
-	}
-	routingProfile, routedModel, routedBody, routingErr := resolveRequestRouting(h.pool, r, requestedModel, bodyBytes)
-	if routingErr != nil {
-		http.Error(w, routingErr.Error(), http.StatusBadRequest)
+	requestedModel, bodyBytes, routingProfile, err := h.resolveRequestedModel(r, inspection.requestedModel, bodyBytes, reqID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	requestedModel, bodyBytes = routedModel, routedBody
 	canaryBypass := internalShadow
 	if r.Header.Get("X-Pool-Canary-Bypass") != "" {
 		if h.isOperatorOrAdmin(r) {
