@@ -67,3 +67,47 @@ func (h *proxyHandler) choosePoolAutoModel(w http.ResponseWriter, r *http.Reques
 	}
 	return &dec, requestedModel, bodyBytes, true
 }
+
+// handOffModelRoute serves AI Studio and Antigravity models through their
+// own handlers once the client's policy allows the provider and the
+// conversation's context is handed to it. It reports handled when the
+// request was answered; otherwise the request goes on with the returned
+// body, which carries any context handoff already applied.
+func (h *proxyHandler) handOffModelRoute(w http.ResponseWriter, r *http.Request, admission *policyAdmission, requestedModel string, bodyBytes []byte, countTokens bool, conversationID, userID, originID, originIP, reqID string, routingProfile RoutingProfile) ([]byte, bool) {
+	var err error
+	// AI Studio keys share the native Gemini conversion with Antigravity but
+	// call the public Gemini API, so their prefixed models are routed first.
+	if requestedModel != "" && isAIStudioModel(requestedModel) {
+		if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(AccountTypeAIStudio) }) {
+			return bodyBytes, true
+		}
+		bodyBytes, err = h.prepareProviderContextHandoff(w, userID, conversationID, AccountTypeAIStudio, r.URL.Path, bodyBytes)
+		if err != nil {
+			http.Error(w, "context handoff error: "+err.Error(), http.StatusBadRequest)
+			return bodyBytes, true
+		}
+		if h.handleAIStudioProxy(w, r, bodyBytes, requestedModel, conversationID, userID, originID, originIP, reqID) {
+			return bodyBytes, true
+		}
+	}
+
+	// Antigravity owns its complete upstream envelope and protocol conversion.
+	// Handle it before the generic provider translator so every public protocol
+	// consumes the same model registry and quota scheduler.
+	if requestedModel != "" && shouldRouteAntigravityModel(h.pool.antigravity, requestedModel) {
+		if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(AccountTypeAntigravity) }) {
+			return bodyBytes, true
+		}
+		if !countTokens {
+			bodyBytes, err = h.prepareProviderContextHandoff(w, userID, conversationID, AccountTypeAntigravity, r.URL.Path, bodyBytes)
+			if err != nil {
+				http.Error(w, "context handoff error: "+err.Error(), http.StatusBadRequest)
+				return bodyBytes, true
+			}
+		}
+		if h.handleAntigravityProxy(w, r, bodyBytes, requestedModel, conversationID, userID, originID, originIP, reqID, routingProfile) {
+			return bodyBytes, true
+		}
+	}
+	return bodyBytes, false
+}
