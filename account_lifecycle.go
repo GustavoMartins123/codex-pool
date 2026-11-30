@@ -227,9 +227,14 @@ func (p *poolState) disableAccountPermanently(a *Account, reqID string, reason s
 
 	a.mu.Lock()
 	wasDisabled := a.Disabled
+	// The usage poller keeps probing a retired account, so repeat calls must
+	// neither stack the penalty nor rewrite the file the watcher reloads.
+	alreadyRetired := a.Disabled && a.Dead && a.NeedsLogin
 	a.Disabled = true
 	a.Dead = true
-	a.Penalty += 100.0
+	if !alreadyRetired {
+		a.Penalty += 100.0
+	}
 	// Keep the rejection reason so operator surfaces can explain that only a
 	// relogin recovers this account.
 	if !a.NeedsLogin {
@@ -242,6 +247,9 @@ func (p *poolState) disableAccountPermanently(a *Account, reqID string, reason s
 	attrs := []any{"account", accountID}
 	if reqID != "" {
 		attrs = append(attrs, "request_id", reqID)
+	}
+	if alreadyRetired {
+		return
 	}
 	if wasDisabled {
 		logger.Info("account already disabled", append(attrs, "reason", reason)...)
