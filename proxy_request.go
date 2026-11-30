@@ -244,37 +244,9 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 
 	var autoDecisionInfo *AutoDecision
 	if isPoolAutoModel(requestedModel) {
-		if h.poolAuto == nil {
-			httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "pool/auto is not configured")
+		autoDecisionInfo, requestedModel, bodyBytes, ok = h.choosePoolAutoModel(w, r, admission, requestedModel, bodyBytes, userID, conversationID, reqID)
+		if !ok {
 			return
-		}
-		profile := parsePoolAutoProfile(requestedModel)
-		reqCaps := extractRequestCapabilities(r.URL.Path, bodyBytes, r.Header)
-		var conversation *ConversationState
-		if state, ok := h.contextHandoff.State(conversationScopedKey(userID, conversationID)); ok {
-			conversation = &state
-		}
-		dec, err := h.poolAuto.OrchestrateWithTransition(profile, reqCaps, conversationID, h.pool, h.pool.circuitBreakers, h.pricing, h.metrics, conversation)
-		if err != nil {
-			http.Error(w, "pool/auto orchestration error: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		autoDecisionInfo = &dec
-		requestedModel = dec.SelectedModel
-		if !h.enforcePolicy(w, admission, func() error {
-			if err := admission.CheckModel(requestedModel); err != nil {
-				return err
-			}
-			return admission.CheckProvider(dec.SelectedProvider)
-		}) {
-			return
-		}
-		if rewritten := requestjson.RewriteModel(bodyBytes, requestedModel); rewritten != nil {
-			bodyBytes = rewritten
-		}
-		if h.cfg.debug.Load() {
-			log.Printf("[%s] pool/auto (%s) selected model=%s provider=%s score=%.2f",
-				reqID, profile, dec.SelectedModel, dec.SelectedProvider, dec.Score)
 		}
 	}
 
