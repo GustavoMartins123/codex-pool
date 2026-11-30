@@ -173,6 +173,18 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		}
 	}
 
+	buf := attempt.sampleUpstreamResponse(outReq, resp)
+	return resp, buf, refreshFailed, nil
+}
+
+// sampleUpstreamResponse returns the bounded copy of the response body kept
+// for history, tracing or translation, or nil when none is needed. The copy
+// fills as the caller reads the body.
+func (a *accountAttempt) sampleUpstreamResponse(outReq *http.Request, resp *http.Response) *bytes.Buffer {
+	h, in, provider, acc := a.h, a.in, a.provider, a.acc
+	reqID, translateDir, userID, originID, conversationID := a.reqID, a.translateDir, a.userID, a.originID, a.conversationID
+	rawIncomingBody := a.rawIncomingBody
+
 	// Tee only the bounded sample required for history, tracing or translation.
 	// The tee forwards each chunk immediately; history parsing happens after EOF.
 	sampleLimit := int64(16 * 1024)
@@ -186,7 +198,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 	var buf *bytes.Buffer
 	if provider.Type() == AccountTypeClaude && h.cfg.claudeTraceEnabled() {
 		buf = &bytes.Buffer{}
-		h.attachClaudeTrace(reqID, "pool", userID, originID, acc, in, rawIncomingBody, outReq, attempt.body, resp, translateDir, buf, sampleLimit)
+		h.attachClaudeTrace(reqID, "pool", userID, originID, acc, in, rawIncomingBody, outReq, a.body, resp, translateDir, buf, sampleLimit)
 	} else if shouldSampleResponseBodyForRequest(provider, acc, in.URL.Path, resp, translateDir, conversationID, h.cfg.logBodies) {
 		buf = &bytes.Buffer{}
 		resp.Body = struct {
@@ -197,5 +209,5 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 			Closer: resp.Body,
 		}
 	}
-	return resp, buf, refreshFailed, nil
+	return buf
 }
