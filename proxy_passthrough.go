@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -58,8 +57,8 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 	if streamBody {
 		if h.cfg.debug.Load() {
-			log.Printf("[%s] passthrough streaming body: method=%s path=%s provider=%s content-length=%d",
-				reqID, r.Method, r.URL.Path, providerType, r.ContentLength)
+			logger.InfoContext(r.Context(), "passthrough streaming body",
+				"method", r.Method, "path", r.URL.Path, "provider", string(providerType), "content_length", r.ContentLength)
 		}
 		h.proxyPassthroughStreamed(w, r, reqID, providerType, provider, targetBase, start, rt)
 		return
@@ -133,9 +132,9 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] passthrough %s %s provider=%s content-type=%q body_bytes=%d",
-			reqID, r.Method, r.URL.Path, providerType,
-			r.Header.Get("Content-Type"), len(bodyBytes))
+		logger.InfoContext(r.Context(), "passthrough request",
+			"method", r.Method, "path", r.URL.Path, "provider", string(providerType),
+			"content_type", r.Header.Get("Content-Type"), "body_bytes", len(bodyBytes))
 		// Debug: log all headers for Claude passthrough
 		if providerType == AccountTypeClaude {
 			var hdrs []string
@@ -144,7 +143,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 					hdrs = append(hdrs, fmt.Sprintf("%s=%s", k, v[0]))
 				}
 			}
-			log.Printf("[%s] passthrough claude anthropic headers: %v", reqID, hdrs)
+			logger.InfoContext(r.Context(), "passthrough claude anthropic headers", "headers", strings.Join(hdrs, " "))
 		}
 	}
 	if h.cfg.logBodies && len(bodySample) > 0 {
@@ -155,7 +154,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 				logSample = logSample[:h.cfg.bodyLogLimit]
 			}
 		}
-		log.Printf("[%s] passthrough request body sample (%d bytes): %s", reqID, len(logSample), logredact.SafeText(logSample))
+		logger.InfoContext(r.Context(), "passthrough request body sample", "bytes", len(logSample), "body", logredact.SafeText(logSample))
 	}
 
 	timeout := requesttimeout.FromBody(r, h.cfg.requestTimeout, h.cfg.streamTimeout, bodyBytes)
@@ -202,7 +201,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 	}
 
 	if h.cfg.debug.Load() {
-		log.Printf("[%s] passthrough -> %s %s", reqID, outReq.Method, outReq.URL.String())
+		logger.InfoContext(ctx, "passthrough upstream request", "method", outReq.Method, "url", outReq.URL.String())
 	}
 
 	resp, err := h.transport.RoundTrip(outReq)
@@ -344,7 +343,7 @@ func (h *proxyHandler) proxyPassthrough(w http.ResponseWriter, r *http.Request, 
 			h.metrics.inc("error", "passthrough")
 		}
 		if idleReader != nil {
-			log.Printf("[%s] passthrough SSE stream error: %v", reqID, copyErr)
+			logger.WarnContext(ctx, "passthrough SSE stream error", "error", copyErr)
 		}
 		return
 	}
