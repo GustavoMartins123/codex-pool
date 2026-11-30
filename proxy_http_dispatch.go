@@ -168,40 +168,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 		}
 		exclude[acc.ID] = true
 
-		primaryReason := "balanced"
-		if len(selection.Reasons) > 0 {
-			primaryReason = selection.Reasons[len(selection.Reasons)-1]
-		}
-
-		if inputs.autoDecision != nil {
-			selection.Policy = "pool_auto:" + inputs.autoDecision.Profile
-			selection.Reasons = append(inputs.autoDecision.Explanation, selection.Reasons...)
-			selection.Score = inputs.autoDecision.Score
-		}
-		circuitState := string(h.pool.circuitBreakers.State(routing.ProviderKey(string(accountType))))
-		trace := &RouteTrace{
-			RequestID:      reqID,
-			Transition:     h.transitionForTrace(userID, conversationID, accountType, w.Header()),
-			Timestamp:      rt.Now().UTC(),
-			Policy:         selection.Policy,
-			Selected:       RouteTarget{Provider: string(accountType), Model: requestedModel},
-			Score:          selection.Score,
-			Reasons:        selection.Reasons,
-			Alternatives:   selection.Alternatives,
-			CircuitState:   circuitState,
-			AccountID:      acc.ID,
-			ScoreBreakdown: selection.Breakdown,
-			ClientIP:       h.traceClientIP(originIP),
-			UserID:         userID,
-			Attempts:       attempt,
-		}
-		if inputs.experiment != nil {
-			trace.Experiment = inputs.experiment.Name
-			trace.Variant = inputs.experiment.Variant
-		}
-		h.routeTraces.Record(trace)
-		setPoolRouteHeaders(w.Header(), string(accountType), requestedModel, selection.Policy, primaryReason, attempt, reqID)
-		w.Header().Set("X-Pool-Circuit-State", circuitState)
+		trace := h.startDispatchRouteTrace(w, inputs, selection, acc, attempt)
 
 		if err := h.checkAccountUse(userID, acc); err != nil {
 			respondPolicyError(w, err)
@@ -456,6 +423,51 @@ func respondAllAttemptsFailed(ctx context.Context, w http.ResponseWriter, lastEr
 		lastErr = errors.New("all attempts failed")
 	}
 	http.Error(w, lastErr.Error(), status)
+}
+
+// startDispatchRouteTrace records the routing decision for one attempt and
+// mirrors it in the X-Pool route headers. The caller completes the same trace
+// once the attempt ends.
+func (h *proxyHandler) startDispatchRouteTrace(w http.ResponseWriter, inputs proxyHTTPDispatch, selection routeSelection, acc *Account, attempt int) *RouteTrace {
+	response := inputs.response
+	accountType, reqID, userID, originIP := response.accountType, response.requestID, response.userID, response.originIP
+	conversationID, requestedModel, rt := response.conversationID, response.model, response.runtime
+
+	primaryReason := "balanced"
+	if len(selection.Reasons) > 0 {
+		primaryReason = selection.Reasons[len(selection.Reasons)-1]
+	}
+
+	if inputs.autoDecision != nil {
+		selection.Policy = "pool_auto:" + inputs.autoDecision.Profile
+		selection.Reasons = append(inputs.autoDecision.Explanation, selection.Reasons...)
+		selection.Score = inputs.autoDecision.Score
+	}
+	circuitState := string(h.pool.circuitBreakers.State(routing.ProviderKey(string(accountType))))
+	trace := &RouteTrace{
+		RequestID:      reqID,
+		Transition:     h.transitionForTrace(userID, conversationID, accountType, w.Header()),
+		Timestamp:      rt.Now().UTC(),
+		Policy:         selection.Policy,
+		Selected:       RouteTarget{Provider: string(accountType), Model: requestedModel},
+		Score:          selection.Score,
+		Reasons:        selection.Reasons,
+		Alternatives:   selection.Alternatives,
+		CircuitState:   circuitState,
+		AccountID:      acc.ID,
+		ScoreBreakdown: selection.Breakdown,
+		ClientIP:       h.traceClientIP(originIP),
+		UserID:         userID,
+		Attempts:       attempt,
+	}
+	if inputs.experiment != nil {
+		trace.Experiment = inputs.experiment.Name
+		trace.Variant = inputs.experiment.Variant
+	}
+	h.routeTraces.Record(trace)
+	setPoolRouteHeaders(w.Header(), string(accountType), requestedModel, selection.Policy, primaryReason, attempt, reqID)
+	w.Header().Set("X-Pool-Circuit-State", circuitState)
+	return trace
 }
 
 type proxyHTTPAccountRouting struct {
