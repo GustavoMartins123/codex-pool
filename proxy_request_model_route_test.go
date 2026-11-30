@@ -178,3 +178,90 @@ func TestChoosePoolAutoModelChecksThePolicy(t *testing.T) {
 		})
 	}
 }
+
+// handOffTestHandler has neither the AI Studio nor the Antigravity provider,
+// so a request their handlers take is answered as not configured.
+func handOffTestHandler() *proxyHandler {
+	base := mustParse("https://unused.example")
+	return &proxyHandler{
+		cfg:            &config{},
+		pool:           newPoolState(nil, false),
+		registry:       NewProviderRegistry(NewCodexProvider(base, base, nil), NewClaudeProvider(base), NewGeminiProvider(base, base)),
+		contextHandoff: newConversationHandoffStore(),
+	}
+}
+
+func TestHandOffModelRouteLeavesOtherModels(t *testing.T) {
+	h := handOffTestHandler()
+	for _, model := range []string{"", "gpt-5.4", "claude-sonnet-4-5", "kimi-for-coding"} {
+		w := httptest.NewRecorder()
+		in := []byte(`{"model":"` + model + `"}`)
+		body, handled := h.handOffModelRoute(w, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), nil, model, in, false, "conv", "user", "origin", "", "handoff-test", RoutingBalanced)
+		if handled || string(body) != string(in) || w.Body.Len() != 0 {
+			t.Fatalf("%q: handled = %v body = %s response = %d %s", model, handled, body, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestHandOffModelRouteServesItsProviders(t *testing.T) {
+	for _, tc := range []struct {
+		model    string
+		wantBody string
+	}{
+		{"aistudio/gemini-3.8-flash", "AI Studio provider is not configured"},
+		{"antigravity/gemini-4-neon", "Antigravity provider is not configured"},
+	} {
+		w := httptest.NewRecorder()
+		_, handled := handOffTestHandler().handOffModelRoute(w, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), nil, tc.model, []byte(`{"model":"`+tc.model+`"}`), false, "conv", "user", "origin", "", "handoff-test", RoutingBalanced)
+		if !handled || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), tc.wantBody) {
+			t.Fatalf("%s: handled = %v response = %d %s", tc.model, handled, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestHandOffModelRouteChecksTheProviderPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		model    string
+		provider AccountType
+	}{
+		{"aistudio/gemini-3.8-flash", AccountTypeAIStudio},
+		{"antigravity/gemini-4-neon", AccountTypeAntigravity},
+	} {
+		h := handOffTestHandler()
+		passport, client := testPolicyPassport(t)
+		h.passport = passport
+		admission, err := passport.beginPolicyRequest("policy-user", client.ID, map[string]ClientPolicy{client.ID: {Providers: PolicySelector{Deny: []string{string(tc.provider)}}}}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		_, handled := h.handOffModelRoute(w, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), admission, tc.model, []byte(`{"model":"`+tc.model+`"}`), false, "conv", "user", "origin", "", "handoff-test", RoutingBalanced)
+		admission.Release()
+		if !handled {
+			t.Fatalf("%s: not handled", tc.model)
+		}
+		requireErrorCode(t, w.Code, w.Body.String(), http.StatusForbidden, "policy_provider_denied")
+	}
+}
+
+func TestHandOffModelRouteHandsTheContextOver(t *testing.T) {
+	for _, tc := range []struct {
+		model        string
+		countTokens  bool
+		wantStatus   int
+		wantResponse string
+	}{
+		{"aistudio/gemini-3.8-flash", false, http.StatusBadRequest, "context handoff error: conversation handoff store is not initialized"},
+		{"antigravity/gemini-4-neon", false, http.StatusBadRequest, "context handoff error: conversation handoff store is not initialized"},
+		// Token counts skip the Antigravity handoff and reach its handler.
+		{"antigravity/gemini-4-neon", true, http.StatusServiceUnavailable, "Antigravity provider is not configured"},
+	} {
+		h := handOffTestHandler()
+		h.contextHandoff = nil
+		w := httptest.NewRecorder()
+		_, handled := h.handOffModelRoute(w, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), nil, tc.model, []byte(`{"model":"`+tc.model+`"}`), tc.countTokens, "conv", "user", "origin", "", "handoff-test", RoutingBalanced)
+		if !handled || w.Code != tc.wantStatus || !strings.Contains(w.Body.String(), tc.wantResponse) {
+			t.Fatalf("%s count=%v: handled = %v response = %d %s", tc.model, tc.countTokens, handled, w.Code, w.Body.String())
+		}
+	}
+}
