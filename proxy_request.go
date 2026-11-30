@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -34,68 +33,13 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	if !ok {
 		return
 	}
-	userID, principalID, clientID := caller.userID, caller.principalID, caller.clientID
+	userID := caller.userID
 	shadow, internalShadow := trafficShadowFromRequest(r)
-	if internalShadow && shadow.principal != userID {
-		http.Error(w, "traffic shadow principal mismatch", http.StatusForbidden)
+	r, admission, release, ok := h.admitProxyRequest(w, r, caller, shadow, internalShadow)
+	if !ok {
 		return
 	}
-	if r.Method != http.MethodGet && !httpwire.IsWebSocketUpgradeRequest(r) {
-		release, err := h.admitQueuedRequest(r, principalID)
-		if err != nil {
-			respondPolicyError(w, err)
-			return
-		}
-		defer release()
-	}
-	if isContextRequestPath(r.URL.Path) {
-		h.proxyNativeContext(w, r, userID)
-		return
-	}
-	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/api/pool/models" {
-		serveClientPoolModels(w, h.catalogPool(userID))
-		return
-	}
-	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1/models" {
-		serveUnifiedOpenAIModels(w, h.catalogPool(userID))
-		return
-	}
-	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1beta/models" {
-		serveUnifiedGeminiModels(w, h.catalogPool(userID))
-		return
-	}
-	grantState := newGrantRequestState()
-	defer grantState.Release()
-	r = r.WithContext(context.WithValue(r.Context(), grantRequestContextKey{}, grantState))
-	var admission *policyAdmission
-	if h.passport == nil {
-		http.Error(w, "passport unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	{
-		var candidateAdmission *policyAdmission
-		var policyErr error
-		if internalShadow {
-			candidateAdmission, policyErr = h.passport.beginPolicyRequestReadOnly(principalID, clientID, h.cfg.hotClientPolicies())
-		} else {
-			candidateAdmission, policyErr = h.passport.beginPolicyRequest(principalID, clientID, h.cfg.hotClientPolicies(), time.Now())
-		}
-		if policyErr != nil {
-			h.auditPolicyDecision(&policyAdmission{principalID: principalID, clientID: clientID}, "policy.request_blocked", policyErr)
-			respondPolicyError(w, policyErr)
-			return
-		}
-		admission = candidateAdmission
-		if admission != nil {
-			defer admission.Release()
-			r = r.WithContext(context.WithValue(r.Context(), policyAdmissionContextKey{}, admission))
-			if profile := strings.TrimSpace(admission.policy.Routing.Profile); profile != "" {
-				r.Header.Set("X-Pool-Routing", profile)
-			}
-			r.Header.Set("X-Pool-Priority", strconv.Itoa(admission.priority))
-			h.auditPolicyDecision(admission, "policy.request_admitted", nil)
-		}
-	}
+	defer release()
 	originID := clientip.OriginID(r, h.originHashSalt())
 	originIP := clientip.Get(r)
 	if h.store != nil && originID != "" && originIP != "" {
