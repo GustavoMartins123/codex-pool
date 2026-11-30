@@ -218,161 +218,13 @@ func (h *proxyHandler) dispatchProxyHTTP(
 		}
 		lastStatus = resp.StatusCode
 
-		// --- Error classification & handling ---
-		errClass := errclass.Classify(resp.StatusCode)
-		recordClass := errClass
-		if errClass == errclass.None {
-			h.pool.circuitBreakers.RecordSuccess(string(accountType), acc.ID, requestedModel, reqCaps.Modalities)
+		verdict := h.classifyUpstreamResponse(resp, acc, inputs, reqCaps, attempt, attempts, refreshFailed)
+		if verdict.cyberRetry {
+			cyberAccessRetry = true
 		}
-		if errClass != errclass.None {
-			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-			resp.Body.Close()
-			errBody = httpwire.BodyForInspection(nil, errBody)
-			errBodyStr := string(errBody)
-			if provider.WireFormat() == WireResponses && resp.StatusCode == http.StatusNotFound && errclass.IsCodexItemReference(errBody) {
-				errClass = errclass.Invalid
-				recordClass = errclass.None
-				if h.cfg.debug.Load() {
-					log.Printf("[%s] reclassified codex 404 as item-reference error (invalid input) for account %s", reqID, acc.ID)
-				}
-			}
-			if recordClass != errclass.None {
-				h.pool.circuitBreakers.RecordFailure(string(accountType), acc.ID, requestedModel, reqCaps.Modalities, recordClass.Retryable())
-			}
-			if resp.StatusCode == http.StatusTooManyRequests {
-				providerErr := errclass.ClassifyAntigravity(resp.StatusCode, errBody)
-				if providerErr.Class != errclass.ProviderQuota {
-					// A bare 429 is not proof of exhausted quota. Preserve the
-					// original status without cooling or rerouting the account.
-					errClass = errclass.Fatal
-				}
-			}
-
-			if provider.WireFormat() == WireResponses && errclass.IsCyberPolicy(errBody) && !acc.codex.CyberAccess {
-				cyberAccessRetry = true
-				lastErr = fmt.Errorf("upstream %s from non-cyber-access account %s: %s", resp.Status, acc.ID, logredact.SafeText(errBody))
-				h.recent.Add(lastErr.Error())
-				if h.metrics != nil {
-					h.metrics.incCyberPolicy(acc.ID, "retry_4xx")
-				}
-				if h.cfg.debug.Load() {
-					log.Printf("[%s] retrying cyber_policy response from account %s on a cyber_access account", reqID, acc.ID)
-				}
-				continue
-			}
-
-			// Refine classification with body content.
-			if provider.WireFormat() == WireResponses && errClass == errclass.Invalid && errclass.IsCodexModelUnavailable(errBody) {
-				errClass = errclass.NotFound
-				if h.cfg.debug.Load() {
-					log.Printf("[%s] reclassified codex 400 as model/account mismatch for account %s", reqID, acc.ID)
-				}
-			}
-			if acc.Type == AccountTypeClaude && errclass.IsClaudeOrganizationDisabled(errBody) {
-				h.pool.disableAccountPermanently(acc, reqID, logredact.SafeText(errBody))
-				lastErr = fmt.Errorf("claude organization disabled for account %s", acc.ID)
-				h.recent.Add(lastErr.Error())
-				continue
-			}
-
-			if provider.WireFormat() == WireResponses && codexrequest.IsVoiceAccessDenied(errBody) {
-				// AVAS voice entitlement is account-independent for this pool. Retrying
-				// every account only delays the same terminal response and leaves the
-				// caller holding a Location header without a valid SDP answer.
-				errClass = errclass.Invalid
-			}
-
-			// Cloudflare bot challenges return 403 with HTML — not an auth failure.
-			// Reclassify as transient so accounts don't accumulate auth penalties.
-			if errClass == errclass.Auth && errclass.IsCloudflareChallenge(errBody, resp.Header) {
-				errClass = errclass.Transient
-				if h.cfg.debug.Load() {
-					log.Printf("[%s] reclassified 403 as cloudflare challenge for account %s", reqID, acc.ID)
-				}
-			}
-
-			if errClass == errclass.Payment && errclass.IsDeactivatedWorkspace(errBody) {
-				acc.mu.Lock()
-				acc.Dead = true
-				acc.Penalty += 100.0
-				acc.mu.Unlock()
-				log.Printf("[%s] marking account %s as DEAD: %s", reqID, acc.ID, logredact.SafeText(errBody))
-				if err := saveAccount(h.pool.antigravity, acc); err != nil {
-					log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
-				}
-				lastErr = fmt.Errorf("account deactivated: %s", logredact.SafeText(errBody))
-				h.recent.Add(lastErr.Error())
-				continue
-			}
-
-			switch errClass {
-			case errclass.RateLimit:
-				acc.applyRateLimitResponse(resp.Header, errBody, h.cfg.debug.Load())
-				acc.mu.Lock()
-				acc.Penalty += 0.2
-				acc.mu.Unlock()
-
-			case errclass.Auth:
-				markedDead, penaltyNow := applyProxyAuthFailure(acc, refreshFailed, h.registry)
-				if markedDead {
-					log.Printf("[%s] account %s DEAD: %d refresh failed, body=%s", reqID, acc.ID, resp.StatusCode, logredact.SafeText(errBody))
-					if err := saveAccount(h.pool.antigravity, acc); err != nil {
-						log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
-					}
-				} else {
-					// Upstream auth failures run on the hot path and can happen
-					// several times per request. Summarize the headers instead
-					// of dumping them: the response may carry Set-Cookie or
-					// provider token headers that must never reach the log.
-					log.Printf("[%s] account %s got %d, penalty now %.1f, body=%s, resp_headers=%v",
-						reqID, acc.ID, resp.StatusCode, penaltyNow, logredact.SafeText(errBody), httpwire.DebugHeaderSummary(resp.Header))
-				}
-
-			case errclass.Payment:
-				// Non-deactivated payment error — heavy penalty but not dead.
-				acc.mu.Lock()
-				acc.Penalty += 50.0
-				acc.mu.Unlock()
-
-			case errclass.Transient:
-				acc.mu.Lock()
-				acc.Penalty += 0.3
-				acc.mu.Unlock()
-
-			case errclass.NotFound:
-				acc.mu.Lock()
-				acc.Penalty += 0.1
-				acc.mu.Unlock()
-			}
-
-			if errClass.Retryable() {
-				if len(errBody) > 0 {
-					// lastErr reaches h.recent and the client-facing error, so
-					// the upstream body must be redacted here as well as in logs.
-					lastErr = fmt.Errorf("upstream %s: %s", resp.Status, logredact.SafeText(errBody))
-				} else {
-					lastErr = fmt.Errorf("upstream %s", resp.Status)
-				}
-				h.recent.Add(lastErr.Error())
-				if h.cfg.debug.Load() {
-					log.Printf("[%s] attempt %d/%d account=%s status=%d class=%s refreshFailed=%v",
-						reqID, attempt, attempts, acc.ID, resp.StatusCode, errClass, refreshFailed)
-				}
-				continue
-			}
-
-			// Chat/Messages errors are translated once, when writing the response.
-			if translateDir != wire.TranslateNone {
-				if translateDir == wire.TranslateClaudeToResponses && inputs.targetFormat == wire.FormatOpenAI && inputs.sourceFormat == wire.FormatClaude {
-					var parsed map[string]any
-					if json.Unmarshal(errBody, &parsed) == nil {
-						errBody = wire.OpenAIErrorToClaude(parsed, errBody)
-					}
-				}
-				resp.Body = io.NopCloser(bytes.NewReader(errBody))
-			} else {
-				resp.Body = io.NopCloser(strings.NewReader(errBodyStr))
-			}
+		if verdict.retry {
+			lastErr = verdict.err
+			continue
 		}
 
 		response.account, response.sample = acc, sampleBuf
@@ -478,6 +330,183 @@ func (h *proxyHandler) finishDispatchRouteTrace(trace *RouteTrace, response prox
 	if resp != nil {
 		h.metrics.recordPerformance(string(accountType), requestedModel, float64(reqDuration.Milliseconds()), float64(reqDuration.Milliseconds())*0.4, float64(reqDuration.Milliseconds())*0.2, 0, resp.StatusCode, attempt-1, false)
 	}
+}
+
+// upstreamResponseVerdict tells dispatch what to do with an upstream answer.
+type upstreamResponseVerdict struct {
+	// retry asks for another account, with err as the attempt's error.
+	retry bool
+	err   error
+	// cyberRetry routes the following attempts to cyber_access accounts.
+	cyberRetry bool
+}
+
+// classifyUpstreamResponse classifies an upstream answer for one attempt. It
+// feeds the circuit breaker, applies penalties, cooldowns and retirements to
+// the account, and decides whether dispatch tries another account. An error
+// that reaches the client has its body restored, translated when needed.
+func (h *proxyHandler) classifyUpstreamResponse(resp *http.Response, acc *Account, inputs proxyHTTPDispatch, reqCaps RequestCapabilities, attempt, attempts int, refreshFailed bool) upstreamResponseVerdict {
+	response := inputs.response
+	provider, accountType, reqID := response.provider, response.accountType, response.requestID
+	requestedModel, translateDir := response.model, response.translation
+	var lastErr error
+
+	// --- Error classification & handling ---
+	errClass := errclass.Classify(resp.StatusCode)
+	recordClass := errClass
+	if errClass == errclass.None {
+		h.pool.circuitBreakers.RecordSuccess(string(accountType), acc.ID, requestedModel, reqCaps.Modalities)
+	}
+	if errClass != errclass.None {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		resp.Body.Close()
+		errBody = httpwire.BodyForInspection(nil, errBody)
+		errBodyStr := string(errBody)
+		if provider.WireFormat() == WireResponses && resp.StatusCode == http.StatusNotFound && errclass.IsCodexItemReference(errBody) {
+			errClass = errclass.Invalid
+			recordClass = errclass.None
+			if h.cfg.debug.Load() {
+				log.Printf("[%s] reclassified codex 404 as item-reference error (invalid input) for account %s", reqID, acc.ID)
+			}
+		}
+		if recordClass != errclass.None {
+			h.pool.circuitBreakers.RecordFailure(string(accountType), acc.ID, requestedModel, reqCaps.Modalities, recordClass.Retryable())
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			providerErr := errclass.ClassifyAntigravity(resp.StatusCode, errBody)
+			if providerErr.Class != errclass.ProviderQuota {
+				// A bare 429 is not proof of exhausted quota. Preserve the
+				// original status without cooling or rerouting the account.
+				errClass = errclass.Fatal
+			}
+		}
+
+		if provider.WireFormat() == WireResponses && errclass.IsCyberPolicy(errBody) && !acc.codex.CyberAccess {
+			lastErr = fmt.Errorf("upstream %s from non-cyber-access account %s: %s", resp.Status, acc.ID, logredact.SafeText(errBody))
+			h.recent.Add(lastErr.Error())
+			if h.metrics != nil {
+				h.metrics.incCyberPolicy(acc.ID, "retry_4xx")
+			}
+			if h.cfg.debug.Load() {
+				log.Printf("[%s] retrying cyber_policy response from account %s on a cyber_access account", reqID, acc.ID)
+			}
+			return upstreamResponseVerdict{retry: true, err: lastErr, cyberRetry: true}
+		}
+
+		// Refine classification with body content.
+		if provider.WireFormat() == WireResponses && errClass == errclass.Invalid && errclass.IsCodexModelUnavailable(errBody) {
+			errClass = errclass.NotFound
+			if h.cfg.debug.Load() {
+				log.Printf("[%s] reclassified codex 400 as model/account mismatch for account %s", reqID, acc.ID)
+			}
+		}
+		if acc.Type == AccountTypeClaude && errclass.IsClaudeOrganizationDisabled(errBody) {
+			h.pool.disableAccountPermanently(acc, reqID, logredact.SafeText(errBody))
+			lastErr = fmt.Errorf("claude organization disabled for account %s", acc.ID)
+			h.recent.Add(lastErr.Error())
+			return upstreamResponseVerdict{retry: true, err: lastErr}
+		}
+
+		if provider.WireFormat() == WireResponses && codexrequest.IsVoiceAccessDenied(errBody) {
+			// AVAS voice entitlement is account-independent for this pool. Retrying
+			// every account only delays the same terminal response and leaves the
+			// caller holding a Location header without a valid SDP answer.
+			errClass = errclass.Invalid
+		}
+
+		// Cloudflare bot challenges return 403 with HTML — not an auth failure.
+		// Reclassify as transient so accounts don't accumulate auth penalties.
+		if errClass == errclass.Auth && errclass.IsCloudflareChallenge(errBody, resp.Header) {
+			errClass = errclass.Transient
+			if h.cfg.debug.Load() {
+				log.Printf("[%s] reclassified 403 as cloudflare challenge for account %s", reqID, acc.ID)
+			}
+		}
+
+		if errClass == errclass.Payment && errclass.IsDeactivatedWorkspace(errBody) {
+			acc.mu.Lock()
+			acc.Dead = true
+			acc.Penalty += 100.0
+			acc.mu.Unlock()
+			log.Printf("[%s] marking account %s as DEAD: %s", reqID, acc.ID, logredact.SafeText(errBody))
+			if err := saveAccount(h.pool.antigravity, acc); err != nil {
+				log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
+			}
+			lastErr = fmt.Errorf("account deactivated: %s", logredact.SafeText(errBody))
+			h.recent.Add(lastErr.Error())
+			return upstreamResponseVerdict{retry: true, err: lastErr}
+		}
+
+		switch errClass {
+		case errclass.RateLimit:
+			acc.applyRateLimitResponse(resp.Header, errBody, h.cfg.debug.Load())
+			acc.mu.Lock()
+			acc.Penalty += 0.2
+			acc.mu.Unlock()
+
+		case errclass.Auth:
+			markedDead, penaltyNow := applyProxyAuthFailure(acc, refreshFailed, h.registry)
+			if markedDead {
+				log.Printf("[%s] account %s DEAD: %d refresh failed, body=%s", reqID, acc.ID, resp.StatusCode, logredact.SafeText(errBody))
+				if err := saveAccount(h.pool.antigravity, acc); err != nil {
+					log.Printf("[%s] warning: failed to save dead account %s: %v", reqID, acc.ID, err)
+				}
+			} else {
+				// Upstream auth failures run on the hot path and can happen
+				// several times per request. Summarize the headers instead
+				// of dumping them: the response may carry Set-Cookie or
+				// provider token headers that must never reach the log.
+				log.Printf("[%s] account %s got %d, penalty now %.1f, body=%s, resp_headers=%v",
+					reqID, acc.ID, resp.StatusCode, penaltyNow, logredact.SafeText(errBody), httpwire.DebugHeaderSummary(resp.Header))
+			}
+
+		case errclass.Payment:
+			// Non-deactivated payment error — heavy penalty but not dead.
+			acc.mu.Lock()
+			acc.Penalty += 50.0
+			acc.mu.Unlock()
+
+		case errclass.Transient:
+			acc.mu.Lock()
+			acc.Penalty += 0.3
+			acc.mu.Unlock()
+
+		case errclass.NotFound:
+			acc.mu.Lock()
+			acc.Penalty += 0.1
+			acc.mu.Unlock()
+		}
+
+		if errClass.Retryable() {
+			if len(errBody) > 0 {
+				// lastErr reaches h.recent and the client-facing error, so
+				// the upstream body must be redacted here as well as in logs.
+				lastErr = fmt.Errorf("upstream %s: %s", resp.Status, logredact.SafeText(errBody))
+			} else {
+				lastErr = fmt.Errorf("upstream %s", resp.Status)
+			}
+			h.recent.Add(lastErr.Error())
+			if h.cfg.debug.Load() {
+				log.Printf("[%s] attempt %d/%d account=%s status=%d class=%s refreshFailed=%v",
+					reqID, attempt, attempts, acc.ID, resp.StatusCode, errClass, refreshFailed)
+			}
+			return upstreamResponseVerdict{retry: true, err: lastErr}
+		}
+
+		// Chat/Messages errors are translated once, when writing the response.
+		if translateDir != wire.TranslateNone {
+			if translateDir == wire.TranslateClaudeToResponses && inputs.targetFormat == wire.FormatOpenAI && inputs.sourceFormat == wire.FormatClaude {
+				var parsed map[string]any
+				if json.Unmarshal(errBody, &parsed) == nil {
+					errBody = wire.OpenAIErrorToClaude(parsed, errBody)
+				}
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(errBody))
+		} else {
+			resp.Body = io.NopCloser(strings.NewReader(errBodyStr))
+		}
+	}
+	return upstreamResponseVerdict{}
 }
 
 type proxyHTTPAccountRouting struct {
