@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -14,7 +15,8 @@ func (h *proxyHandler) handleAccountsExport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	file := h.exportAccounts(providerContributionActor(r))
-	if file.Signature == "" {
+	envelope, err := sealAccountsExport(file, h.passportConfig.jwtSecret)
+	if err != nil || file.Signature == "" {
 		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, errExportSigningUnavailable.Error())
 		return
 	}
@@ -22,7 +24,7 @@ func (h *proxyHandler) handleAccountsExport(w http.ResponseWriter, r *http.Reque
 	noStore(w)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="codex-pool-accounts.json"`)
-	json.NewEncoder(w).Encode(file)
+	json.NewEncoder(w).Encode(envelope)
 }
 
 func (h *proxyHandler) handleAccountsImport(w http.ResponseWriter, r *http.Request) {
@@ -31,13 +33,22 @@ func (h *proxyHandler) handleAccountsImport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	var file accountsExport
-	if err := json.NewDecoder(r.Body).Decode(&file); err != nil {
+	var envelope accountsExportEnvelope
+	if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	file, err := openAccountsExport(envelope, h.passportConfig.jwtSecret)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errExportSigningUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		httpwire.RespondJSONError(w, status, err.Error())
+		return
+	}
 	if file.Format != accountsExportFormat || file.Version != accountsExportVersion {
-		httpwire.RespondJSONError(w, http.StatusBadRequest, "not a codex-pool accounts export")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "the account export holds a list this pool does not know")
 		return
 	}
 	if len(file.Accounts) > maxImportedAccounts {
