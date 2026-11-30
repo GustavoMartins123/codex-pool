@@ -91,3 +91,90 @@ func TestResolveRequestedModelWithoutPool(t *testing.T) {
 		t.Fatalf("model = %q body = %s profile = %q", model, body, profile)
 	}
 }
+
+func poolAutoTestHandler(t *testing.T, accounts ...*Account) *proxyHandler {
+	t.Helper()
+	return &proxyHandler{
+		cfg:      &config{},
+		pool:     newPoolState(accounts, false),
+		metrics:  newMetrics(),
+		poolAuto: newPoolAutoOrchestrator(nil),
+		pricing:  testPricingData(t),
+	}
+}
+
+func TestChoosePoolAutoModel(t *testing.T) {
+	h := poolAutoTestHandler(t, &Account{Type: AccountTypeCodex, ID: "codex_auto", AccessToken: "token", PlanType: "pro"})
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	w := httptest.NewRecorder()
+	decision, model, body, ok := h.choosePoolAutoModel(w, r, nil, "pool/auto-fast", []byte(`{"model":"pool/auto-fast","input":"hi"}`), "user", "conv", "auto-test")
+	if !ok || decision == nil {
+		t.Fatalf("ok = %v decision = %+v; response = %d %s", ok, decision, w.Code, w.Body.String())
+	}
+	if decision.Profile != "fast" || decision.SelectedProvider != AccountTypeCodex || decision.SelectedModel == "" {
+		t.Fatalf("decision = %+v", decision)
+	}
+	if model != decision.SelectedModel || bodyModel(t, body) != model {
+		t.Fatalf("model = %q body = %s, want %q", model, body, decision.SelectedModel)
+	}
+	if w.Body.Len() != 0 {
+		t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestChoosePoolAutoModelAnswersFailures(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	body := []byte(`{"model":"pool/auto","input":"hi"}`)
+
+	unconfigured := poolAutoTestHandler(t)
+	unconfigured.poolAuto = nil
+	w := httptest.NewRecorder()
+	decision, model, _, ok := unconfigured.choosePoolAutoModel(w, r, nil, "pool/auto", body, "user", "conv", "auto-test")
+	if ok || decision != nil || model != "pool/auto" || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "pool/auto is not configured") {
+		t.Fatalf("unconfigured: ok=%v decision=%+v model=%q response=%d %s", ok, decision, model, w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	decision, model, _, ok = poolAutoTestHandler(t).choosePoolAutoModel(w, r, nil, "pool/auto", body, "user", "conv", "auto-test")
+	if ok || decision != nil || model != "pool/auto" || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "pool/auto orchestration error: ") {
+		t.Fatalf("no accounts: ok=%v decision=%+v model=%q response=%d %s", ok, decision, model, w.Code, w.Body.String())
+	}
+}
+
+func TestChoosePoolAutoModelChecksThePolicy(t *testing.T) {
+	account := &Account{Type: AccountTypeCodex, ID: "codex_auto", AccessToken: "token", PlanType: "pro"}
+	h := poolAutoTestHandler(t, account)
+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	body := []byte(`{"model":"pool/auto","input":"hi"}`)
+	chosen, _, _, ok := h.choosePoolAutoModel(httptest.NewRecorder(), r, nil, "pool/auto", body, "user", "conv", "auto-test")
+	if !ok {
+		t.Fatal("no model chosen without a policy")
+	}
+	for _, tc := range []struct {
+		name     string
+		policy   ClientPolicy
+		wantCode string
+	}{
+		{"model denied", ClientPolicy{Models: PolicySelector{Deny: []string{chosen.SelectedModel}}}, "policy_model_denied"},
+		{"provider denied", ClientPolicy{Providers: PolicySelector{Deny: []string{string(chosen.SelectedProvider)}}}, "policy_provider_denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			passport, client := testPolicyPassport(t)
+			h.passport = passport
+			admission, err := passport.beginPolicyRequest("policy-user", client.ID, map[string]ClientPolicy{client.ID: tc.policy}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer admission.Release()
+			w := httptest.NewRecorder()
+			decision, model, got, ok := h.choosePoolAutoModel(w, r, admission, "pool/auto", body, "user", "conv", "auto-test")
+			if ok || decision == nil || model != chosen.SelectedModel {
+				t.Fatalf("ok = %v decision = %+v model = %q", ok, decision, model)
+			}
+			if bodyModel(t, got) != "pool/auto" {
+				t.Fatalf("blocked body was rewritten: %s", got)
+			}
+			requireErrorCode(t, w.Code, w.Body.String(), http.StatusForbidden, tc.wantCode)
+		})
+	}
+}
