@@ -335,6 +335,7 @@ func (h *proxyHandler) recordUsage(a *Account, ru RequestUsage, admissions ...*p
 			ru.ClientCredentialID = clientID
 		}
 	}
+	h.pool.recordQuotaShareUsage(a, ru, time.Now())
 
 	// Calculate cost before the durable usage transaction so the immutable
 	// analytics fact and raw request commit together.

@@ -247,14 +247,22 @@ func (p *poolState) accountExclusions(identity string, excluded map[string]bool,
 	if p.accountAuthority == nil {
 		return result
 	}
+	model := ""
+	if len(models) > 0 {
+		model = models[0]
+	}
+	now := time.Now()
 	for _, a := range p.allAccounts() {
 		if p.accountAuthority.authorizeAccount(identity, a, "use") != nil {
 			result[a.ID] = true
 		}
-		if len(models) > 0 && models[0] != "" {
-			if _, err := p.accountAuthority.accountGrantForUse(identity, a, models[0]); err != nil {
+		if model != "" {
+			if _, err := p.accountAuthority.accountGrantForUse(identity, a, model); err != nil {
 				result[a.ID] = true
 			}
+		}
+		if !result[a.ID] && p.quotaShareCheck(identity, a, model, now).Blocked {
+			result[a.ID] = true
 		}
 	}
 	return result
@@ -300,18 +308,34 @@ func (h *proxyHandler) checkAccountUse(identity string, a *Account) error {
 }
 
 // Check access independently of health and capacity so a missing grant does
-// not look like an upstream outage or trigger capacity retries.
+// not look like an upstream outage or trigger capacity retries. A caller
+// whose quota share is used up on every account it may use gets a 429 that
+// names the next refill, for the same reason.
 func (h *proxyHandler) checkAccountRoutingAccess(identity string, provider AccountType, model string) error {
 	if h.pool == nil || h.pool.accountAuthority == nil {
 		return nil
 	}
+	now := time.Now()
+	accessible := false
+	var reset time.Time
 	for _, a := range h.pool.allAccounts() {
 		if a.Type != provider || h.pool.accountAuthority.authorizeAccount(identity, a, "read") != nil {
 			continue
 		}
-		if _, err := h.pool.accountAuthority.accountGrantForUse(identity, a, model); err == nil {
+		if _, err := h.pool.accountAuthority.accountGrantForUse(identity, a, model); err != nil {
+			continue
+		}
+		accessible = true
+		decision := h.pool.quotaShareCheck(identity, a, model, now)
+		if !decision.Blocked {
 			return nil
 		}
+		if !decision.ResetAt.IsZero() && (reset.IsZero() || decision.ResetAt.Before(reset)) {
+			reset = decision.ResetAt
+		}
+	}
+	if accessible {
+		return quotaShareExhaustedError(reset, now)
 	}
 	return &policyError{Status: http.StatusForbidden, Code: "account_access_denied", Message: "This client has no account access for the requested provider and model. Add an account or ask its owner to grant access in the site's sharing settings, and check the granted models. A setup token does not grant account access."}
 }
