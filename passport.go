@@ -244,6 +244,8 @@ type PassportStore struct {
 	// guestPassMu serializes the member pass cap check with the write that
 	// creates or restores a pass.
 	guestPassMu sync.Mutex
+	// quotaShares attributes account quota windows to grant recipients.
+	quotaShares *quotaShareLedger
 }
 
 func passportAEAD() (cipher.AEAD, error) {
@@ -279,7 +281,7 @@ func newPassportStoreWithAEAD(db passportRepository, aead cipher.AEAD) (*Passpor
 		if _, err := tx.CreateBucketIfNotExists([]byte(bucketModelVerifications)); err != nil {
 			return err
 		}
-		for _, n := range []string{bucketAccountGrants, bucketContributionAttempts, bucketAccountResources, bucketPrincipals, bucketPassportSessions, bucketClientCredentials, bucketConfigNonces, bucketPassportAvatars, bucketJoinLinks, bucketJoinLinksByToken, bucketMemberRecoveryLinks, bucketMemberRecoveryLinksByToken, bucketPassportAudit, bucketWebAuthnCredentials, bucketWebAuthnChallenges, bucketPassportPolicyUsage, bucketAuthBans} {
+		for _, n := range []string{bucketAccountGrants, bucketContributionAttempts, bucketAccountResources, bucketPrincipals, bucketPassportSessions, bucketClientCredentials, bucketConfigNonces, bucketPassportAvatars, bucketJoinLinks, bucketJoinLinksByToken, bucketMemberRecoveryLinks, bucketMemberRecoveryLinksByToken, bucketPassportAudit, bucketWebAuthnCredentials, bucketWebAuthnChallenges, bucketPassportPolicyUsage, bucketAuthBans, bucketAccountQuotaLedger} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(n)); err != nil {
 				return err
 			}
@@ -354,6 +356,11 @@ func newPassportStoreWithAEAD(db passportRepository, aead cipher.AEAD) (*Passpor
 	if err := p.migratePrincipalPolicyUsage(); err != nil {
 		return nil, err
 	}
+	ledger, err := loadQuotaShareLedger(db, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	p.quotaShares = ledger
 	return p, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +70,8 @@ type policyError struct {
 	Status  int
 	Code    string
 	Message string
+	// RetryAfter, when set, tells the client when the refusal ends.
+	RetryAfter time.Duration
 }
 
 func (e *policyError) Error() string { return e.Message }
@@ -349,6 +352,9 @@ func respondPolicyError(w http.ResponseWriter, err error) {
 		blocked = &policyError{Status: http.StatusInternalServerError, Code: "policy_unavailable", Message: "client policy could not be evaluated"}
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if blocked.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.FormatInt(int64((blocked.RetryAfter+time.Second-1)/time.Second), 10))
+	}
 	w.WriteHeader(blocked.Status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": blocked.Code, "message": blocked.Message}})
 }
