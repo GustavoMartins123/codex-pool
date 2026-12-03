@@ -1311,6 +1311,9 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .governance-fields label { display: grid; gap: .35rem; font-size: .85rem; }
 .governance-fields input, .governance-fields select, .governance-panel > label select { width: 100%; min-width: 0; min-height: 40px; border: 1px solid var(--rule); background: var(--void); color: var(--ink); padding: .5rem; }
 .governance-fields small { grid-column: 1 / -1; }
+.quota-share-fields { display: grid; gap: .75rem; margin-top: .75rem; }
+.quota-share-usage { margin: .5rem 0; padding-left: 1.1rem; font-size: .85rem; }
+.quota-share-usage ul { padding-left: 1rem; }
 .governance-form pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
 .governance-consent { display: flex; align-items: center; gap: .6rem; }
 .governance-form .row-actions { display: flex; flex-wrap: wrap; }

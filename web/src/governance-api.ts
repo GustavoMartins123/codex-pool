@@ -3,8 +3,13 @@ export type Selector = { allow?: string[]; deny?: string[] };
 export type Policy = { models: Selector; providers: Selector; limits: Limits; routing: { profile?: string }; priority?: number };
 export type Controls = { state: "enabled" | "disabled" | "maintenance" | "draining"; max_concurrent: number };
 export type ControlView = { provider: string; id: string; revision: number; controls: Controls; inflight: number };
-export type Grant = { id: string; recipient_id: string; models: string[]; budget: Limits; expires_at: string; revision: number; revoked_at?: string; reason: string };
-export type SharingView = { provider: string; id: string; revision: number; owner: boolean; operator_may_delegate: boolean; grants: Grant[] };
+export type QuotaShareLimit = { five_hour_percent?: number; weekly_percent?: number };
+export type QuotaShare = QuotaShareLimit & { clients?: Record<string, QuotaShareLimit> };
+export type QuotaShareUsage = { family?: string; window: "five_hour" | "weekly"; used_percent: number; limit_percent?: number; account_used_percent: number; reset_at?: string; clients?: Record<string, number> };
+export type QuotaShareClient = { id: string; label: string };
+export type Grant = { id: string; recipient_id: string; models: string[]; budget: Limits; quota_share?: QuotaShare; expires_at: string; revision: number; revoked_at?: string; reason: string };
+export type SharingView = { provider: string; id: string; revision: number; owner: boolean; operator_may_delegate: boolean; grants: Grant[]; quota_share_supported?: boolean; quota_usage?: Record<string, QuotaShareUsage[]>; recipient_clients?: Record<string, QuotaShareClient[]> };
+export type GrantDraft = { revision: number; id: string; recipient_id: string; models: string[]; budget: Limits; quota_share?: QuotaShare; expires_at: string; reason: string };
 type Counter = { requests: number; tokens: number; reserved_tokens?: number };
 export type PolicyView = { principal_id: string; revision: number; principal_policy: Policy; clients: { id: string; label: string; policy: Policy; status: string }[]; sources: { source: string; policy: Policy }[]; effective: Policy; allowed: boolean; reasons: string[]; usage: { scope: string; limits: Limits; minute: Counter; day: Counter; month: Counter; inflight: number }[] };
 export type PolicyDraft = { revision: number; target: "principal" | "client"; client_id: string; policy: Policy; model: string; provider: string; account_id: string; tokens: number };
@@ -71,8 +76,8 @@ export async function loadControls(provider: string, id: string) { return contro
 export async function saveControls(provider: string, id: string, revision: number, controlsValue: Controls, reason: string) { return controls(await request(`${accountPath(provider, id)}/controls`, "PUT", { revision, controls: controlsValue, reason })); }
 export async function loadSharing(provider: string, id: string) { return sharing(await request(`${accountPath(provider, id)}/grants`)); }
 export async function setDelegation(provider: string, id: string, revision: number, allowed: boolean) { return sharing(await request(`${accountPath(provider, id)}/delegation`, "PUT", { revision, allowed })); }
-export async function createGrant(provider: string, id: string, value: { revision: number; id: string; recipient_id: string; models: string[]; budget: Limits; expires_at: string; reason: string }) { return sharing(await request(`${accountPath(provider, id)}/grants`, "POST", value)); }
-export async function updateGrant(provider: string, id: string, value: { revision: number; grant_revision: number; id: string; recipient_id: string; models: string[]; budget: Limits; expires_at: string; reason: string }) { return sharing(await request(`${accountPath(provider, id)}/grants`, "PUT", value)); }
+export async function createGrant(provider: string, id: string, value: GrantDraft) { return sharing(await request(`${accountPath(provider, id)}/grants`, "POST", value)); }
+export async function updateGrant(provider: string, id: string, value: GrantDraft & { grant_revision: number }) { return sharing(await request(`${accountPath(provider, id)}/grants`, "PUT", value)); }
 export async function revokeGrant(id: string, revision: number) { await request(`/api/account-grants/${encodeURIComponent(id)}`, "DELETE", { revision }); }
 export async function loadPolicies(id: string, client = "") { return policies(await request(`${policyPath(id)}?client_id=${encodeURIComponent(client)}`)); }
 export async function previewPolicy(id: string, draft: PolicyDraft) { return policies(await request(`${policyPath(id)}/preview`, "POST", draft)); }

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -18,12 +19,15 @@ type accountGrant struct {
 	RecipientID string       `json:"recipient_id"`
 	Models      []string     `json:"models"`
 	Budget      PolicyLimits `json:"budget"`
-	ExpiresAt   time.Time    `json:"expires_at"`
-	CreatedAt   time.Time    `json:"created_at"`
-	CreatedBy   string       `json:"created_by"`
-	Reason      string       `json:"reason"`
-	Revision    uint64       `json:"revision"`
-	RevokedAt   *time.Time   `json:"revoked_at,omitempty"`
+	// QuotaShare caps the recipient at a reserved share of the account's
+	// upstream quota windows.
+	QuotaShare *accountQuotaShare `json:"quota_share,omitempty"`
+	ExpiresAt  time.Time          `json:"expires_at"`
+	CreatedAt  time.Time          `json:"created_at"`
+	CreatedBy  string             `json:"created_by"`
+	Reason     string             `json:"reason"`
+	Revision   uint64             `json:"revision"`
+	RevokedAt  *time.Time         `json:"revoked_at,omitempty"`
 }
 
 func (g accountGrant) validate() error {
@@ -41,8 +45,14 @@ func (g accountGrant) validate() error {
 	if err := validateClientPolicy(ClientPolicy{Models: PolicySelector{Allow: g.Models}, Limits: g.Budget}); err != nil {
 		return err
 	}
-	if g.Budget.DailyRequests == 0 && g.Budget.MonthlyRequests == 0 && g.Budget.DailyTokens == 0 && g.Budget.MonthlyTokens == 0 {
-		return errors.New("an explicit daily or monthly budget is required")
+	if err := g.QuotaShare.validate(); err != nil {
+		return err
+	}
+	if g.QuotaShare != nil && !quotaShareProviderSupported(g.Provider) {
+		return errors.New("quota shares need a provider that reports quota windows")
+	}
+	if g.QuotaShare == nil && g.Budget.DailyRequests == 0 && g.Budget.MonthlyRequests == 0 && g.Budget.DailyTokens == 0 && g.Budget.MonthlyTokens == 0 {
+		return errors.New("an explicit daily or monthly budget or a quota share is required")
 	}
 	return nil
 }
@@ -172,6 +182,9 @@ func (p *PassportStore) createAccountGrant(actor string, revision uint64, grant 
 	if recipient == nil || recipient.Status != PrincipalActive || recipient.ExpiresAt != nil && !recipient.ExpiresAt.After(time.Now()) {
 		return nil, accountControlError("grant_recipient_unavailable", 400)
 	}
+	if err := p.checkQuotaShareClients(grant); err != nil {
+		return nil, err
+	}
 	p.accountMu.Lock()
 	defer p.accountMu.Unlock()
 	var resource *accountResource
@@ -226,6 +239,9 @@ func (p *PassportStore) createAccountGrant(actor string, revision uint64, grant 
 		if resource.Revision != revision || revision == 0 {
 			return accountControlError("account_revision_conflict", 409)
 		}
+		if err := checkGrantQuotaShares(tx, grant); err != nil {
+			return err
+		}
 		resource.Revision++
 		if err := putJSON(tx.Bucket([]byte(bucketAccountResources)), resourceKey(resource.Provider, resource.ID), resource); err != nil {
 			return err
@@ -255,6 +271,9 @@ func (p *PassportStore) updateAccountGrant(actor string, revision, grantRevision
 	recipient := p.principal(draft.RecipientID)
 	if recipient == nil || recipient.Status != PrincipalActive || recipient.ExpiresAt != nil && !recipient.ExpiresAt.After(time.Now()) {
 		return nil, accountControlError("grant_recipient_unavailable", 400)
+	}
+	if err := p.checkQuotaShareClients(draft); err != nil {
+		return nil, err
 	}
 	err := p.db.Update(func(tx *bbolt.Tx) error {
 		existing, err := readAccountGrant(tx.Bucket([]byte(bucketAccountGrants)), draft.ID)
@@ -300,6 +319,9 @@ func (p *PassportStore) updateAccountGrant(actor string, revision, grantRevision
 					return accountControlError("grant_models_overlap", 409)
 				}
 			}
+		}
+		if err := checkGrantQuotaShares(tx, draft); err != nil {
+			return err
 		}
 		resource.Revision++
 		if err := putJSON(tx.Bucket([]byte(bucketAccountResources)), resourceKey(resource.Provider, resource.ID), resource); err != nil {
@@ -420,4 +442,39 @@ func (p *PassportStore) reserveGrantRequest(grant *accountGrant, now time.Time) 
 	p.policyInflight[scope]++
 	p.policyReserved[scope] += a.holds[0].Tokens
 	return a, nil
+}
+
+// checkQuotaShareClients refuses client limits for credentials that do not
+// belong to the grant's recipient.
+func (p *PassportStore) checkQuotaShareClients(g accountGrant) error {
+	if g.QuotaShare == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for id := range g.QuotaShare.Clients {
+		if client := p.clients[id]; client == nil || client.PrincipalID != g.RecipientID {
+			return &policyError{Status: http.StatusBadRequest, Code: "quota_share_client_unknown", Message: "A client quota limit names a credential the recipient does not own."}
+		}
+	}
+	return nil
+}
+
+// checkGrantQuotaShares refuses a grant whose quota share, together with
+// the other live shares on the account, reserves more than a whole window.
+func checkGrantQuotaShares(tx *bbolt.Tx, g accountGrant) error {
+	if g.QuotaShare == nil {
+		return nil
+	}
+	grants, err := accountGrantsByResource(tx, g.Provider, g.AccountID, "")
+	if err != nil {
+		return err
+	}
+	set := []accountGrant{g}
+	for _, other := range grants {
+		if other.ID != g.ID {
+			set = append(set, other)
+		}
+	}
+	return checkQuotaShareReservations(g.Provider, set, time.Now())
 }

@@ -55,6 +55,12 @@ func (h *proxyHandler) acquireGovernedAccount(r *http.Request, identity, convers
 	if grant != nil && model == "" {
 		return nil, nil, accountControlError("grant_model_required", 422)
 	}
+	// Routing already skips accounts whose share is used up; this catches a
+	// share that ran out between selection and use.
+	now := time.Now()
+	if decision := h.pool.quotaShareCheck(identity, a, model, now); decision.Blocked {
+		return nil, nil, quotaShareExhaustedError(decision.ResetAt, now)
+	}
 	release, err := p.controlAdmissionLocked(a.Type, a.ID, pinned, true)
 	if err != nil {
 		return nil, nil, err
@@ -132,6 +138,12 @@ func (h *proxyHandler) reserveWebSocketGrant(identity string, a *Account, model 
 	defer p.accountMu.Unlock()
 	if err := h.checkAccountUse(identity, a); err != nil {
 		return nil, err
+	}
+	if model != "" {
+		now := time.Now()
+		if decision := h.pool.quotaShareCheck(identity, a, model, now); decision.Blocked {
+			return nil, quotaShareExhaustedError(decision.ResetAt, now)
+		}
 	}
 	grant, err := p.accountGrantForUse(identity, a, model)
 	if err != nil || grant == nil {
