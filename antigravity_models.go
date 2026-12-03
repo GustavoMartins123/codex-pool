@@ -1129,6 +1129,7 @@ func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
 			}
 			if accountPlanCheckDue(account, time.Now()) {
 				if err := h.checkAntigravityPlan(checkCtx, account); err != nil {
+					accountPlanCheckFailed(account, time.Now())
 					log.Printf("antigravity plan check %s failed: %v", account.ID, err)
 				}
 			}

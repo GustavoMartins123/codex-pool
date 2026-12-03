@@ -543,7 +543,11 @@ func accountTier(accType AccountType, planType string) int {
 	return 2
 }
 
-const accountPlanCheckInterval = time.Hour
+const (
+	accountPlanCheckInterval = time.Hour
+	// accountPlanCheckRetry is how soon a failed plan check runs again.
+	accountPlanCheckRetry = 5 * time.Minute
+)
 
 func accountPlanCheckDue(a *Account, now time.Time) bool {
 	a.mu.Lock()
@@ -553,6 +557,15 @@ func accountPlanCheckDue(a *Account, now time.Time) bool {
 	}
 	a.PlanCheckedAt = now
 	return true
+}
+
+// accountPlanCheckFailed schedules the next plan check after the retry delay
+// instead of a whole interval, so one failed call does not keep a stale plan
+// for an hour.
+func accountPlanCheckFailed(a *Account, now time.Time) {
+	a.mu.Lock()
+	a.PlanCheckedAt = now.Add(accountPlanCheckRetry - accountPlanCheckInterval)
+	a.mu.Unlock()
 }
 
 func updateAccountPlan(rt *antigravityRuntime, a *Account, plan string) {
