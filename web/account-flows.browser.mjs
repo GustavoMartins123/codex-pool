@@ -810,7 +810,7 @@ try {
     await page.$eval('.governance-panel', el => { el.style.width = '280px'; el.style.maxWidth = '100%'; });
     assert.ok(await page.$eval('.governance-form', el => el.scrollWidth <= el.clientWidth));
     await page.waitForSelector('.governance-form input[type="checkbox"][aria-label="kimi-k2.5"]');
-    await page.evaluate(() => { const values = { 'Recipient principal ID': 'guest', 'Expires at': '2026-12-01T12:00', 'Grant reason': 'Team access' }; const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; for (const label of document.querySelectorAll('.governance-form label')) { const input = label.querySelector('input'); const text = label.firstChild?.textContent; if (input && values[text]) { setter.call(input, values[text]); input.dispatchEvent(new Event('input', { bubbles: true })); } } });
+    await page.evaluate(() => { const values = { 'Recipient principal ID': 'guest', 'Expires at': '2099-01-01T12:00', 'Grant reason': 'Team access' }; const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; for (const label of document.querySelectorAll('.governance-form label')) { const input = label.querySelector('input'); const text = label.firstChild?.textContent; if (input && values[text]) { setter.call(input, values[text]); input.dispatchEvent(new Event('input', { bubbles: true })); } } });
     await page.click('.governance-form input[type="checkbox"][aria-label="kimi-k2.5"]');
     await page.waitForFunction(() => !document.querySelector('.grant-save-actions button').disabled);
     assert.ok(await page.$eval('.grant-save-help', el => el.textContent.includes('Ready to save this account grant.')));
