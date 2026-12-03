@@ -1108,6 +1108,65 @@ func antigravityBodyIdentifiesQuotaFamily(value any, family string) bool {
 	return false
 }
 
+// antigravityPlanQuotaShape names the quota windows in an account's latest
+// snapshot, or "" when it has none. Paid plans report a 5-hour window next to
+// the weekly one and the free tier only the weekly one, so the shape changes
+// as soon as the quota sync sees an upgrade or downgrade.
+func antigravityPlanQuotaShape(rt *antigravityRuntime, a *Account) string {
+	if rt == nil || a == nil {
+		return ""
+	}
+	snapshot, ok := rt.models.AccountSnapshot(a.ID)
+	if !ok || snapshot.QuotaSummary == nil {
+		return ""
+	}
+	fiveHour, _ := antigravitySummaryWindow(snapshot.QuotaSummary, "5h")
+	weekly, _ := antigravitySummaryWindow(snapshot.QuotaSummary, "weekly")
+	switch {
+	case fiveHour != nil && weekly != nil:
+		return "5h+weekly"
+	case fiveHour != nil:
+		return "5h"
+	case weekly != nil:
+		return "weekly"
+	}
+	return ""
+}
+
+// antigravityPlanMatchesQuota reports whether a plan agrees with the quota
+// windows the account reports. An unknown shape agrees with any plan.
+func antigravityPlanMatchesQuota(plan, shape string) bool {
+	if shape == "" {
+		return true
+	}
+	paid := accountTier(AccountTypeAntigravity, plan) == 1
+	return paid == strings.Contains(shape, "5h")
+}
+
+// antigravityPlanCheckDue runs the plan check on its hourly cadence, and at
+// once when the quota shape differs from the one the last successful check
+// saw: the quota sync runs every few minutes and notices a plan change long
+// before the hourly check would, and routing ranks accounts by plan.
+func antigravityPlanCheckDue(a *Account, shape string, now time.Time) bool {
+	a.mu.Lock()
+	changed := shape != "" && shape != a.planQuotaShape
+	a.mu.Unlock()
+	return accountPlanCheckDue(a, now) || changed
+}
+
+// antigravityPlanChecked records a successful plan check. While the plan
+// still disagrees with the quota windows, as when Google reports the new
+// quota before the new tier, the check repeats after the retry delay.
+func antigravityPlanChecked(a *Account, shape string, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.planQuotaShape = shape
+	a.PlanCheckedAt = now
+	if !antigravityPlanMatchesQuota(a.PlanType, shape) {
+		a.PlanCheckedAt = now.Add(accountPlanCheckRetry - accountPlanCheckInterval)
+	}
+}
+
 func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
 	syncAll := func() {
 		provider, _ := h.registry.ForType(AccountTypeAntigravity).(*AntigravityProvider)
@@ -1127,10 +1186,14 @@ func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
 			if err := syncAntigravityModels(checkCtx, h.pool.antigravity, h.transport, account, provider.DailyURL(), provider.ProductionURL()); err != nil {
 				log.Printf("antigravity sync %s failed: %v", account.ID, err)
 			}
-			if accountPlanCheckDue(account, time.Now()) {
+			now := time.Now()
+			shape := antigravityPlanQuotaShape(h.pool.antigravity, account)
+			if antigravityPlanCheckDue(account, shape, now) {
 				if err := h.checkAntigravityPlan(checkCtx, account); err != nil {
-					accountPlanCheckFailed(account, time.Now())
+					accountPlanCheckFailed(account, now)
 					log.Printf("antigravity plan check %s failed: %v", account.ID, err)
+				} else {
+					antigravityPlanChecked(account, shape, now)
 				}
 			}
 			cancel()

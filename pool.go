@@ -50,6 +50,7 @@ type Account struct {
 	PlanType        string
 	RateLimitTier   string
 	PlanCheckedAt   time.Time
+	planQuotaShape  string // Antigravity quota windows at the last plan check
 	MonthlyCost     float64
 	DailyTokenLimit int64
 	Disabled        bool
