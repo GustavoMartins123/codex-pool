@@ -132,3 +132,79 @@ func TestAntigravityPlanCheckPersistsUpgradedTier(t *testing.T) {
 		t.Fatalf("tierless response changed the plan: %q, %v", account.PlanType, err)
 	}
 }
+
+func TestAccountPlanCheckRetriesSoonAfterFailure(t *testing.T) {
+	account := &Account{ID: "acct"}
+	now := time.Now()
+	if !accountPlanCheckDue(account, now) {
+		t.Fatal("first plan check not due")
+	}
+	accountPlanCheckFailed(account, now)
+	if accountPlanCheckDue(account, now.Add(accountPlanCheckRetry-time.Second)) {
+		t.Fatal("failed plan check retried before the retry delay")
+	}
+	if !accountPlanCheckDue(account, now.Add(accountPlanCheckRetry)) {
+		t.Fatal("failed plan check waited longer than the retry delay")
+	}
+}
+
+func antigravityPlanTestSnapshot(windows ...string) AntigravityAccountSnapshot {
+	full := 1.0
+	summary := &AntigravityQuotaSummary{}
+	for _, window := range windows {
+		summary.Buckets = append(summary.Buckets, AntigravityQuotaBucket{BucketID: "gemini-" + window, Window: window, RemainingFraction: &full})
+	}
+	return AntigravityAccountSnapshot{FetchedAt: time.Now(), Models: map[string]AntigravityModelInfo{"gemini-3.5-flash": {}}, QuotaSummary: summary}
+}
+
+func TestAntigravityPlanRecheckFollowsQuotaShape(t *testing.T) {
+	account := &Account{ID: "antigravity-upgrade", Type: AccountTypeAntigravity, PlanType: "free-tier"}
+	pool := newPoolState([]*Account{account}, false)
+	now := time.Now()
+
+	pool.antigravity.models.ReplaceAccount(account.ID, antigravityPlanTestSnapshot("weekly"))
+	shape := antigravityPlanQuotaShape(pool.antigravity, account)
+	if shape != "weekly" || !antigravityPlanCheckDue(account, shape, now) {
+		t.Fatalf("first check: shape %q not due", shape)
+	}
+	antigravityPlanChecked(account, shape, now)
+	if antigravityPlanCheckDue(account, shape, now.Add(10*time.Minute)) {
+		t.Fatal("plan rechecked although neither the interval nor the quota changed")
+	}
+
+	// The free account is upgraded: the quota sync sees a 5-hour window
+	// minutes later, long before the hourly plan check.
+	pool.antigravity.models.ReplaceAccount(account.ID, antigravityPlanTestSnapshot("5h", "weekly"))
+	later := now.Add(10 * time.Minute)
+	shape = antigravityPlanQuotaShape(pool.antigravity, account)
+	if shape != "5h+weekly" || !antigravityPlanCheckDue(account, shape, later) {
+		t.Fatalf("quota shape %q did not trigger a plan check", shape)
+	}
+
+	// Google can report the new quota before the new tier: keep checking at
+	// the retry delay while the plan disagrees with the quota.
+	antigravityPlanChecked(account, shape, later)
+	if antigravityPlanCheckDue(account, shape, later.Add(accountPlanCheckRetry-time.Second)) {
+		t.Fatal("mismatched plan rechecked before the retry delay")
+	}
+	if !antigravityPlanCheckDue(account, shape, later.Add(accountPlanCheckRetry)) {
+		t.Fatal("mismatched plan not rechecked after the retry delay")
+	}
+
+	account.PlanType = "g1-pro-tier"
+	confirmed := later.Add(accountPlanCheckRetry)
+	antigravityPlanChecked(account, shape, confirmed)
+	if antigravityPlanCheckDue(account, shape, confirmed.Add(accountPlanCheckInterval-time.Minute)) {
+		t.Fatal("confirmed plan rechecked before the interval")
+	}
+	if accountTier(AccountTypeAntigravity, account.PlanType) != 1 {
+		t.Fatal("upgraded plan not ranked in the paid tier")
+	}
+
+	// A downgrade drops the 5-hour window and triggers a check the same way.
+	pool.antigravity.models.ReplaceAccount(account.ID, antigravityPlanTestSnapshot("weekly"))
+	shape = antigravityPlanQuotaShape(pool.antigravity, account)
+	if !antigravityPlanCheckDue(account, shape, confirmed.Add(time.Minute)) {
+		t.Fatal("downgrade did not trigger a plan check")
+	}
+}
