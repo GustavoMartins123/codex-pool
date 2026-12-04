@@ -31,6 +31,9 @@ type Cap struct {
 	users        map[string]string
 	origins      map[string]string
 	dynamicUsers map[string]string
+	// parents maps a principal to the one whose caps it also inherits, such
+	// as a guest to the member that issued its pass.
+	parents map[string]string
 }
 
 func New(users, origins map[string]string) *Cap {
@@ -83,6 +86,29 @@ func (c *Cap) SetDynamicUser(userID, effort string) {
 	}
 }
 
+// SetParent makes userID also honour every cap of parent. An empty parent
+// removes the link.
+func (c *Cap) SetParent(userID, parent string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	userID = strings.ToLower(strings.TrimSpace(userID))
+	parent = strings.ToLower(strings.TrimSpace(parent))
+	if userID == "" {
+		return
+	}
+	if parent == "" || parent == userID {
+		delete(c.parents, userID)
+		return
+	}
+	if c.parents == nil {
+		c.parents = make(map[string]string)
+	}
+	c.parents[userID] = parent
+}
+
 // LimitFor returns the strictest configured cap for this identity, or "" when
 // the request is unrestricted. A principal-wide rule and a per-client or
 // per-IP rule can both match; the cheaper effort wins.
@@ -93,6 +119,7 @@ func (c *Cap) LimitFor(userID, clientIP string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if len(c.users) == 0 && len(c.origins) == 0 && len(c.dynamicUsers) == 0 {
+		// Parents only point at caps held in these maps.
 		return ""
 	}
 
@@ -109,12 +136,17 @@ func (c *Cap) LimitFor(userID, clientIP string) string {
 	if userID = strings.ToLower(strings.TrimSpace(userID)); userID != "" {
 		consider(c.users[userID])
 		consider(c.dynamicUsers[userID])
+		principalLower := userID
 		// A credential-scoped ID ("principal-c-client") must also honor a rule
 		// written against the bare principal.
 		if principal, _ := poolid.Split(userID); principal != userID {
-			principalLower := strings.ToLower(principal)
+			principalLower = strings.ToLower(principal)
 			consider(c.users[principalLower])
 			consider(c.dynamicUsers[principalLower])
+		}
+		if parent := c.parents[principalLower]; parent != "" {
+			consider(c.users[parent])
+			consider(c.dynamicUsers[parent])
 		}
 	}
 	if clientIP = strings.ToLower(strings.TrimSpace(clientIP)); clientIP != "" {
