@@ -154,12 +154,15 @@ func TestZAIOAuthRenewsRefusedBusinessTokenAndCreatesCodingPlanKey(t *testing.T)
 				}
 				created = true
 				return zaiTestResponse(200, `{"code":0,"data":{"apiKey":"key-id"}}`), nil
-			case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/copy/key-id":
-				return zaiTestResponse(200, `{"code":0,"data":{"secretKey":"secret"}}`), nil
+			case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/key-id/access_tokens":
+				return zaiProjectTokenResponse(t, req, "business-token", "project-token"), nil
 			case "/api/biz/subscription/list":
+				if req.Header.Get("Authorization") != "Bearer project-token" {
+					return zaiTestResponse(http.StatusUnauthorized, `{"code":401,"msg":"unauthorized"}`), nil
+				}
 				return zaiTestResponse(200, `{"code":200,"data":[{"productId":"coding-plan","status":"VALID","inCurrentPeriod":true}]}`), nil
 			case "/api/anthropic/v1/messages":
-				if req.Header.Get("X-Api-Key") != "key-id.secret" {
+				if req.Header.Get("Authorization") != "Bearer project-token" {
 					t.Fatal("model request did not use the linked account key")
 				}
 				return zaiTestResponse(200, `{"content":[]}`), nil
@@ -186,8 +189,11 @@ func TestZAIOAuthRenewsRefusedBusinessTokenAndCreatesCodingPlanKey(t *testing.T)
 	if err := json.Unmarshal(data, &account); err != nil {
 		t.Fatal(err)
 	}
-	if account.APIKey != "key-id.secret" || account.BusinessToken != "business-token" {
-		t.Fatal("linked account did not keep the renewed business token and the Coding Plan key")
+	if account.APIKey != "project-token" || account.BusinessToken != "business-token" || account.OAuthToken != "oauth-token" {
+		t.Fatal("linked account did not keep the renewed business token and the project token")
+	}
+	if account.OrganizationID != "org-1" || account.ProjectID != "project-1" || account.KeyID != "key-id" || account.APIKeyExpiresAt == "" {
+		t.Fatalf("linked account did not keep the key location: %+v", account)
 	}
 }
 
@@ -203,15 +209,13 @@ func TestZAICustomerInfoFallsBackToBearerToken(t *testing.T) {
 			return zaiTestResponse(200, `{"code":0,"data":{"organizations":[{"organizationId":"org-1","projects":[{"projectId":"project-1","projectType":1}]}]}}`), nil
 		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys":
 			return zaiTestResponse(200, `{"code":0,"data":[{"name":"codex-pool","apiKey":"key-id"}]}`), nil
-		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/copy/key-id":
-			return zaiTestResponse(200, `{"code":0,"data":{"secretKey":"secret"}}`), nil
 		}
 		t.Fatalf("unexpected request: %s", req.URL)
 		return nil, nil
 	})}
-	key, err := h.zaiAccountAPIKey(context.Background(), "business-token")
-	if err != nil || key != "key-id.secret" {
-		t.Fatalf("key %q, err %v", key, err)
+	location, err := h.zaiAccountKeyLocation(context.Background(), "business-token")
+	if err != nil || location != (zaiKeyLocation{organizationID: "org-1", projectID: "project-1", keyID: "key-id"}) {
+		t.Fatalf("location %+v, err %v", location, err)
 	}
 	if strings.Join(sent, "|") != "business-token|Bearer business-token" {
 		t.Fatalf("customer info Authorization attempts: %v", sent)

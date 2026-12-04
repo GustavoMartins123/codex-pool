@@ -90,6 +90,8 @@ func TestZAIOAuthRejectsAccountWithoutIndividualPlan(t *testing.T) {
 			return zaiTestResponse(200, `{"code":0,"data":{"organizations":[{"organizationId":"org-1","projects":[{"projectId":"project-1","projectType":1}]}]}}`), nil
 		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys":
 			return zaiTestResponse(200, `{"code":0,"data":[{"name":"codex-pool","apiKey":"key-id"}]}`), nil
+		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/key-id/access_tokens":
+			return zaiTestResponse(404, `{"code":404,"msg":"not found"}`), nil
 		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/copy/key-id":
 			return zaiTestResponse(200, `{"code":0,"data":{"secretKey":"secret"}}`), nil
 		case "/api/biz/subscription/list":
@@ -150,6 +152,8 @@ func TestZAIOAuthPersistsLinkedCodingPlanAccount(t *testing.T) {
 				return zaiTestResponse(200, `{"code":0,"data":{"organizations":[{"organizationId":"org-1","projects":[{"projectId":"project-1","projectType":1}]}]}}`), nil
 			case "/api/biz/v1/organization/org-1/projects/project-1/api_keys":
 				return zaiTestResponse(200, `{"code":0,"data":[{"name":"codex-pool","apiKey":"key-id"}]}`), nil
+			case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/key-id/access_tokens":
+				return zaiTestResponse(404, `{"code":404,"msg":"not found"}`), nil
 			case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/copy/key-id":
 				return zaiTestResponse(200, `{"code":0,"data":{"secretKey":"secret"}}`), nil
 			case "/api/biz/subscription/list":
