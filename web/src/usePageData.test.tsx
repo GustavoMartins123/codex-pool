@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
+import { ConnectionInterruptedError, loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
 import type { View } from "./navigation";
 import type { ModelDescriptor, PassportPrincipal, PoolStats, RecentError, SignalAnalytics } from "./types";
 import { usePageData } from "./usePageData";
 
-vi.mock("./api", () => ({
+vi.mock("./api", async (importOriginal) => ({
+  ConnectionInterruptedError: (await importOriginal<typeof import("./api")>()).ConnectionInterruptedError,
   loadAccountTable: vi.fn(), loadAccountTableStats: vi.fn(), loadModelCatalog: vi.fn(), loadPoolStats: vi.fn(), loadRecentErrors: vi.fn(), loadSignalAnalytics: vi.fn(),
 }));
 
@@ -226,6 +227,28 @@ describe("page data requests", () => {
     await waitFor(() => expect(result.current.data?.view).toBe("models"));
     await act(async () => { old.resolve({ models: [model("alice")] }); });
     expect(result.current.data).toEqual({ view: "models", models: [model("current")] });
+  });
+
+  it("retries a dropped connection within seconds and stops after three attempts", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    const { result } = renderHook(() => usePageData("accounts", operator, true));
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.data?.view).toBe("accounts");
+
+    vi.mocked(loadAccountTable).mockRejectedValueOnce(new ConnectionInterruptedError());
+    await act(async () => { expect(await result.current.refresh()).toBe(false); });
+    expect(result.current.error).toBe("The connection dropped while loading. Retrying…");
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(result.current.error).toBe("");
+    expect(result.current.data?.view).toBe("accounts");
+
+    // A connection that stays down falls back to the regular poll after three quick tries.
+    vi.mocked(loadAccountTable).mockRejectedValue(new TypeError("Failed to fetch"));
+    const before = vi.mocked(loadAccountTable).mock.calls.length;
+    await act(async () => { await result.current.refresh(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(vi.mocked(loadAccountTable).mock.calls.length - before).toBe(4);
+    expect(result.current.error).toBe("The connection dropped while loading. Retrying…");
   });
 
   it("clears stale data on failure and retries only the current page endpoints", async () => {
