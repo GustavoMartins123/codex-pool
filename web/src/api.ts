@@ -243,6 +243,22 @@ export async function mutateAccount(accountID: string, action: "enable" | "disab
   }));
 }
 
+export interface WorkspaceLabel {
+  workspace_id: string;
+  name: string;
+  color: string;
+}
+
+// An empty name and color clears the label.
+export async function saveWorkspaceLabel(workspaceID: string, label: { name: string; color: string }) {
+  return decode<WorkspaceLabel>(await fetch(`/admin/workspaces/${encodeURIComponent(workspaceID)}`, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
+    body: JSON.stringify(label),
+  }));
+}
+
 export interface AccountDeletionResult {
   id: string;
   status: string;

@@ -368,6 +368,9 @@ export interface AdminAccount {
   type: Provider | string;
   plan_type: string;
   email?: string;
+  workspace_id?: string;
+  workspace_name?: string;
+  workspace_color?: string;
   disabled: boolean;
   dead: boolean;
   needs_login?: boolean;
