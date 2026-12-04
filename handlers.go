@@ -54,6 +54,7 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	type row struct {
 		CanManage               bool        `json:"can_manage"`
+		Owned                   bool        `json:"owned"`
 		CanConsumeReset         bool        `json:"can_consume_reset"`
 		CanVerify               bool        `json:"can_verify"`
 		ID                      string      `json:"id"`
@@ -104,8 +105,12 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 	accounts := h.pool.allAccounts()
 	out := make([]row, 0, len(accounts))
 	for _, a := range accounts {
-		if h.passport.authorizeAccount(providerContributionActor(r), a, "read") != nil {
+		if !h.accountTableVisible(providerContributionActor(r), a) {
 			continue
+		}
+		owned := false
+		if resource := h.passport.accountResourceOf(a); resource != nil {
+			owned = resource.OwnerID == providerContributionActor(r)
 		}
 		canManage := h.passport.authorizeAccount(providerContributionActor(r), a, "manage") == nil
 		canConsumeReset := h.passport.authorizeAccount(providerContributionActor(r), a, "consume_reset") == nil
@@ -157,6 +162,7 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 
 		out = append(out, row{
 			CanManage:               canManage,
+			Owned:                   owned,
 			CanConsumeReset:         canConsumeReset,
 			CanVerify:               accountVerifySupported(a.Type),
 			ID:                      a.ID,

@@ -2273,8 +2273,13 @@ func quotaPaceRatio(usedPercent float64, resetMinutes, windowMinutes int) float6
 }
 
 func (h *proxyHandler) handlePoolStats(w http.ResponseWriter, r *http.Request) {
-	accounts := h.requestVisiblePool(r).allAccounts()
+	h.writePoolStats(w, h.requestVisiblePool(r).allAccounts(), true)
+}
 
+// writePoolStats reports the given accounts. Pool-wide figures that cover
+// accounts outside that set (plan capacity, global hourly throughput, daily
+// costs, cyber-policy counters) are included only when global is set.
+func (h *proxyHandler) writePoolStats(w http.ResponseWriter, accounts []*Account, global bool) {
 	stats := PoolStats{
 		TotalAccounts: len(accounts),
 		Accounts:      []AccountStats{},
@@ -2494,7 +2499,7 @@ func (h *proxyHandler) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Load capacity analysis from store
-	if h.store != nil {
+	if global && h.store != nil {
 		caps, err := h.store.loadAllPlanCapacity()
 		if err == nil && len(caps) > 0 {
 			analysis := &CapacityAnalysis{
@@ -2537,7 +2542,7 @@ func (h *proxyHandler) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Include last 24h tokens aggregate from hourly buckets
-	if h.store != nil {
+	if global && h.store != nil {
 		if hourly, err := h.store.getGlobalHourlyUsage(24); err == nil {
 			for _, hu := range hourly {
 				throughput := hu.InputTokens + hu.OutputTokens
@@ -2648,16 +2653,20 @@ func (h *proxyHandler) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Daily cost trend for chart
-		dailyCosts, err := h.duckAnalytics.getDailyCosts(30)
-		if err != nil {
-			log.Printf("pool stats: read daily costs: %v", err)
-			http.Error(w, "cost analytics unavailable", http.StatusInternalServerError)
-			return
+		if global {
+			dailyCosts, err := h.duckAnalytics.getDailyCosts(30)
+			if err != nil {
+				log.Printf("pool stats: read daily costs: %v", err)
+				http.Error(w, "cost analytics unavailable", http.StatusInternalServerError)
+				return
+			}
+			stats.DailyCosts = dailyCosts
 		}
-		stats.DailyCosts = dailyCosts
 	}
 
-	stats.CyberPolicy = h.computeCyberPolicyStats(accounts)
+	if global {
+		stats.CyberPolicy = h.computeCyberPolicyStats(accounts)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(stats)

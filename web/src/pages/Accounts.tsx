@@ -1,6 +1,7 @@
 import { consumeResetCredit, deleteAccount, exportAccounts, importAccounts, mutateAccount, reloadAccounts, verifyAccount, verifyAllAccounts, type AccountVerifyResult } from "../api";
 import { AccountContribution } from "../components/AccountContribution";
 import { AccountGovernance } from "../components/AccountGovernance";
+import { OwnedAccountOperatorAccess } from "../components/OperatorAccountAccess";
 import { QwenCreditBalance, QwenCreditManager } from "../components/QwenTokenPlan";
 import { WorkspaceLabelEditor } from "../components/WorkspaceLabelEditor";
 import { Sparkline } from "../charts";
@@ -31,11 +32,14 @@ export function isArmedAccountAction(action: ArmedAccountAction, accountID: stri
 }
 
 
-export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = false }: {
+// One accounts screen for operators and members. The server scopes the rows
+// (members get only the accounts they own); pool-wide tools stay operator-only.
+export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = false, canContribute = operator }: {
   stats: PoolStats | null;
   adminAccounts: AdminAccount[];
   onAccountsChanged: () => Promise<void>;
   operator?: boolean;
+  canContribute?: boolean;
 }) {
   const [selected, setSelected] = useState<string | null>(() => queryValue("account"));
   const [query, setQuery] = useState("");
@@ -409,11 +413,11 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
       <div className="view-title account-title">
         <h1>Accounts</h1>
         <div className="account-title-actions">
-          <button className="contribute-button" onClick={() => { setReloginAccountID(null); setReloginProvider("codex"); setContributing(true); }}>Add pool account</button>
+          {canContribute && <button className="contribute-button" onClick={() => { setReloginAccountID(null); setReloginProvider("codex"); setContributing(true); }}>{operator ? "Add pool account" : "Add account"}</button>}
           {operator && <button className="operator-badge" disabled={busy || exporting || importing} onClick={exportAccountList} title="Download the list of sign-in accounts, encrypted and without any credential. Another pool with the same secret can import it.">{exporting ? "Exporting…" : "Export accounts"}</button>}
           {operator && <button className="operator-badge" disabled={busy || exporting || importing} onClick={() => importInput.current?.click()} title="Add every account of an exported list as waiting for its sign-in. Accounts already present are left alone.">{importing ? "Importing…" : "Import accounts"}</button>}
           <input ref={importInput} type="file" accept="application/json,.json" hidden onChange={importAccountList} aria-label="Account list to import" />
-          <button className="operator-badge" disabled={busy} onClick={reloadPool}>{busy ? "Reloading…" : "Reload pool"}</button>
+          {operator && <button className="operator-badge" disabled={busy} onClick={reloadPool}>{busy ? "Reloading…" : "Reload pool"}</button>}
           {canVerifyAll && <button className="operator-badge" disabled={busy || verifying !== null} onClick={verifyAll} title="Probe every manageable account for bans or lost access. No generation cost.">{verifying === "all" ? "Verifying…" : "Verify all accounts"}</button>}
         </div>
       </div>
@@ -437,7 +441,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
             <span aria-sort={ariaSort("value")}>{sortHeader("value", "API value")}</span>
             <span aria-hidden="true">Trend</span>
           </div>
-          {filteredAccounts.length === 0 && <div className="empty-state">{stats.accounts.length === 0 ? "No provider accounts are connected." : "No accounts match this filter."}</div>}
+          {filteredAccounts.length === 0 && <div className="empty-state">{stats.accounts.length === 0 ? (operator ? "No provider accounts are connected." : "You have not added any accounts yet.") : "No accounts match this filter."}</div>}
           {listEntries.map((entry) => entry.kind === "account"
             ? renderAccountRow(entry.account)
             : renderWorkspaceGroup(entry.group))}
@@ -520,7 +524,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                 </div>
                 {selectedAdmin ? (
                   <>
-                    <span className="inspector-code operator-section">Operator controls · {selectedAdmin.id}</span>
+                    <span className="inspector-code operator-section">{operator ? "Operator controls" : "Account controls"} · {selectedAdmin.id}</span>
                     <div className="inspector-metrics operator-metrics">
                       <Instrument label="Score" value={selectedAdmin.score.toFixed(2)} accent />
                       <Instrument label="Penalty" value={selectedAdmin.penalty.toFixed(1)} danger={selectedAdmin.penalty > 2} />
@@ -538,6 +542,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                     )}
                     {!selectedAdmin.can_manage && <p>You have use access. Account management remains with the owner.</p>}
                     {selectedAdmin.can_manage && <AccountGovernance key={`${selectedAccount.type}:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
+                    {selectedAdmin.owned && !operator && <OwnedAccountOperatorAccess key={`operator-access:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} />}
                     {selectedAdmin.can_manage && selectedAccount.type === "qwen" && <QwenCreditManager key={`qwen-credits:${selectedAdmin.id}`} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
                     {selectedAdmin.email && <p className="account-identity-hint">{accountEmailLabel(selectedAccount.type)}: {selectedAdmin.email}{selectedAccount.type === "antigravity" && selectedVerificationURL ? " · finish the phone verification on this account, then relogin" : ""}</p>}
                     {selectedAdmin.can_manage && <div className="operator-actions">
