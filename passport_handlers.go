@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -152,10 +154,38 @@ func (s *passportSignIn) handlePassportLogin(w http.ResponseWriter, r *http.Requ
 	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(pr), "csrf": csrf})
 }
 
+// sessionRequestFromThisSite refuses a request that would set session cookies
+// unless it is a same-site JSON call. A cross-site HTML form can post here (a
+// text/plain body still parses as JSON) and silently sign the victim into the
+// attacker's account, so anything the victim adds lands with the attacker.
+// Such forms cannot send application/json without a CORS preflight, which the
+// pool never grants, and browsers label them with Sec-Fetch-Site and Origin.
+func sessionRequestFromThisSite(w http.ResponseWriter, r *http.Request) bool {
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+		httpwire.RespondJSONError(w, http.StatusUnsupportedMediaType, "sign-in requests must be JSON")
+		return false
+	}
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		httpwire.RespondJSONError(w, http.StatusForbidden, "cross-site sign-in refused")
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Host, r.Host) {
+			httpwire.RespondJSONError(w, http.StatusForbidden, "cross-site sign-in refused")
+			return false
+		}
+	}
+	return true
+}
+
 func (s *passportSignIn) passwordLoginPrincipal(w http.ResponseWriter, r *http.Request) *Principal {
 	noStore(w)
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return nil
+	}
+	if !sessionRequestFromThisSite(w, r) {
 		return nil
 	}
 	if s == nil || s.passport == nil {
@@ -377,6 +407,9 @@ func (h *proxyHandler) handleOperatorBootstrap(w http.ResponseWriter, r *http.Re
 	noStore(w)
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !sessionRequestFromThisSite(w, r) {
 		return
 	}
 	if !h.checkAdminAuth(w, r) {

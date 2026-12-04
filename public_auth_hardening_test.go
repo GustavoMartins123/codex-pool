@@ -86,6 +86,7 @@ func TestRecoveryPasswordWorkBusyDoesNotCountAsFailure(t *testing.T) {
 	h := &proxyHandler{cfg: &config{}, passport: passport, bruteForce: tracker}
 	request := httptest.NewRequest(http.MethodPost, "/api/auth/recover", strings.NewReader(`{"token":"`+link.Token+`","password":"valid replacement password"}`))
 	request.RemoteAddr = "192.0.2.3:1234"
+	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	h.handleMemberRecovery(response, request)
 	if response.Code != http.StatusServiceUnavailable {

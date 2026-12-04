@@ -565,6 +565,9 @@ func (s *passportSignIn) handleWebAuthnLoginFinish(w http.ResponseWriter, r *htt
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !sessionRequestFromThisSite(w, r) {
+		return
+	}
 	challenge, err := s.passport.takeWebAuthnChallenge(r.Header.Get("X-WebAuthn-Challenge"), "login")
 	if err != nil {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "passkey challenge unavailable")
