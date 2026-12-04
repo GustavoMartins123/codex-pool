@@ -38,8 +38,8 @@ func cloneClientPolicy(policy ClientPolicy) ClientPolicy {
 	return policy
 }
 
-func (p *PassportStore) cachedEffectivePolicy(principal *Principal, client *ClientCredential, configured map[string]ClientPolicy) (ClientPolicy, error) {
-	sources := policySourcesFor(principal, client, configured)
+func (p *PassportStore) cachedEffectivePolicy(principal, sponsor *Principal, client *ClientCredential, configured map[string]ClientPolicy) (ClientPolicy, error) {
+	sources := policySourcesFor(principal, sponsor, client, configured)
 	raw, err := json.Marshal(sources)
 	if err != nil {
 		return ClientPolicy{}, err
