@@ -432,8 +432,14 @@ func (h *proxyHandler) zaiAccountAPIKey(ctx context.Context, businessToken strin
 	var customer struct {
 		Organizations []zaiCustomerOrganization `json:"organizations"`
 	}
-	// The customer endpoint takes the bare token and refuses the Bearer form.
-	if err := h.zaiRequest(ctx, http.MethodGet, zaiAPIOrigin+"/api/biz/customer/getCustomerInfo", businessToken, nil, &customer); err != nil {
+	// The customer endpoint takes the bare token; the Bearer form is still
+	// tried once so accounts that accepted it keep linking.
+	customerURL := zaiAPIOrigin + "/api/biz/customer/getCustomerInfo"
+	err := h.zaiRequest(ctx, http.MethodGet, customerURL, businessToken, nil, &customer)
+	if zaiUnauthorized(err) {
+		err = h.zaiRequest(ctx, http.MethodGet, customerURL, "Bearer "+businessToken, nil, &customer)
+	}
+	if err != nil {
 		return "", err
 	}
 	organizationID, projectID, ok := zaiPersonalProject(customer.Organizations)
