@@ -191,3 +191,26 @@ func TestCapCodexEffortNilSafety(t *testing.T) {
 		t.Fatalf("nil cap should not match, got %q", got)
 	}
 }
+
+func TestEffortCapFollowsParent(t *testing.T) {
+	cap := New(nil, nil)
+	cap.SetDynamicUser("sponsor", "medium")
+	if got := cap.LimitFor("guest", ""); got != "" {
+		t.Fatalf("unlinked guest capped at %q", got)
+	}
+	cap.SetParent("guest", "sponsor")
+	for _, id := range []string{"guest", "guest-c-laptop", "GUEST"} {
+		if got := cap.LimitFor(id, ""); got != "medium" {
+			t.Fatalf("LimitFor(%q) = %q, want the sponsor's medium", id, got)
+		}
+	}
+	cap.SetDynamicUser("guest", "low")
+	if got := cap.LimitFor("guest", ""); got != "low" {
+		t.Fatalf("stricter own cap lost: %q", got)
+	}
+	cap.SetDynamicUser("guest", "")
+	cap.SetParent("guest", "")
+	if got := cap.LimitFor("guest", ""); got != "" {
+		t.Fatalf("removed parent still caps the guest at %q", got)
+	}
+}
