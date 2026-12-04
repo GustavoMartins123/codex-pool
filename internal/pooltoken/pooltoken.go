@@ -185,17 +185,23 @@ func ParseGeminiOAuthToken(secret, token string) (string, time.Time, bool) {
 		}
 		return payload.UserID, time.Unix(payload.IAT, 0).UTC(), true
 	}
-	// Base64url may contain underscores, so only HMAC verification identifies the split.
-	for i := 0; i < len(rest); i++ {
-		if rest[i] != '_' {
-			continue
-		}
-		if identity, issuedAt, ok := tryParse(rest[:i], rest[i+1:]); ok {
-			return identity, issuedAt, true
-		}
+	// Base64url may contain underscores, but the signature is always a
+	// SHA-256 HMAC (43 base64url characters), so the separator sits at a fixed
+	// distance from the end. Checking every underscore instead costs a decode
+	// and an HMAC per position, quadratic in an attacker-chosen header.
+	if len(token) > maxGeminiOAuthTokenLen || len(rest) < geminiOAuthSigLen+2 || rest[len(rest)-geminiOAuthSigLen-1] != '_' {
+		return "", time.Time{}, false
 	}
-	return "", time.Time{}, false
+	return tryParse(rest[:len(rest)-geminiOAuthSigLen-1], rest[len(rest)-geminiOAuthSigLen:])
 }
+
+const (
+	// geminiOAuthSigLen is the unpadded base64url length of a SHA-256 HMAC.
+	geminiOAuthSigLen = 43
+	// maxGeminiOAuthTokenLen bounds the header far above any real token, whose
+	// payload holds only an identity and two timestamps.
+	maxGeminiOAuthTokenLen = 2048
+)
 
 // NewGeminiAPIKey creates a pool API key for Gemini CLI in API key mode.
 // Format: AIzaSy-pool-<user_id>.<timestamp>.<signature>

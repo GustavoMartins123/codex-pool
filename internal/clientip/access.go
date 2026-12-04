@@ -19,7 +19,9 @@ type Settings struct {
 	trustedProxies  []*net.IPNet
 	trustAllProxies bool
 	TrustSameSubnet bool
-	subnets         *subnetCache
+	// cloudflare lists the edge ranges whose CF-Connecting-IP is believed.
+	cloudflare []*net.IPNet
+	subnets    *subnetCache
 }
 
 func ParseNetList(field string, entries []string) ([]*net.IPNet, error) {
@@ -62,9 +64,13 @@ func ParseSettings(allow, deny, proxies []string, sameSubnet bool) (Settings, er
 	if err != nil {
 		return Settings{}, err
 	}
+	cloudflareNets, err := CloudflareNetsFromEnv()
+	if err != nil {
+		return Settings{}, err
+	}
 	return Settings{
 		allow: allowNets, deny: denyNets, trustedProxies: proxyNets,
-		trustAllProxies: trustAll, TrustSameSubnet: sameSubnet,
+		trustAllProxies: trustAll, TrustSameSubnet: sameSubnet, cloudflare: cloudflareNets,
 	}, nil
 }
 

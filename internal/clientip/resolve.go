@@ -166,19 +166,33 @@ func (s Settings) ResolveClientIP(r *http.Request) (string, error) {
 	if !s.IsTrustedProxy(peer) {
 		return peer.String(), nil
 	}
-	single := func(name, raw string) (string, error) {
-		ip := net.ParseIP(strings.TrimSpace(raw))
-		if ip == nil {
-			return "", fmt.Errorf("invalid %s", name)
-		}
-		return ip.String(), nil
+	edge, err := s.forwardedClient(r, peer)
+	if err != nil {
+		return "", err
 	}
-	if raw, present := r.Header[http.CanonicalHeaderKey("CF-Connecting-IP")]; present {
+	// CF-Connecting-IP is believed only when the hop that reached our trusted
+	// proxies is a Cloudflare edge. A client that reaches the origin directly
+	// can send the header with any value.
+	if raw, present := r.Header[http.CanonicalHeaderKey("CF-Connecting-IP")]; present && ipInNets(net.ParseIP(edge), s.cloudflare) {
 		if len(raw) != 1 {
 			return "", errors.New("invalid CF-Connecting-IP")
 		}
-		return single("CF-Connecting-IP", raw[0])
+		return singleIP("CF-Connecting-IP", raw[0])
 	}
+	return edge, nil
+}
+
+func singleIP(name, raw string) (string, error) {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return "", fmt.Errorf("invalid %s", name)
+	}
+	return ip.String(), nil
+}
+
+// forwardedClient walks the forwarding headers a trusted peer passed on and
+// returns the first hop that is not itself a trusted proxy.
+func (s Settings) forwardedClient(r *http.Request, peer net.IP) (string, error) {
 	if raw, present := r.Header[http.CanonicalHeaderKey("X-Forwarded-For")]; present {
 		parts := strings.Split(strings.Join(raw, ","), ",")
 		ips := make([]net.IP, len(parts))
@@ -200,7 +214,7 @@ func (s Settings) ResolveClientIP(r *http.Request) (string, error) {
 		if len(raw) != 1 {
 			return "", errors.New("invalid X-Real-IP")
 		}
-		return single("X-Real-IP", raw[0])
+		return singleIP("X-Real-IP", raw[0])
 	}
 	return peer.String(), nil
 }

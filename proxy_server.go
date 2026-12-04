@@ -36,6 +36,22 @@ type proxyServer struct {
 	release []func()
 }
 
+// maxRequestHeaderBytes caps the request line and headers of every request.
+const maxRequestHeaderBytes = 64 << 10
+
+func newPublicHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       5 * time.Minute, // Keep connections alive for reuse
+		// Headers are parsed before authentication; Go's 1 MiB default lets an
+		// anonymous client hand every header parser a megabyte. Cloudflare
+		// forwards far less, so this never cuts a real request.
+		MaxHeaderBytes: maxRequestHeaderBytes,
+	}
+}
+
 func runProxy(shutdownCtx context.Context, cfg *config) error {
 	handled, err := prepareProxyStartup(cfg)
 	if err != nil || handled {
@@ -496,12 +512,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	codexProvider.fingerprint.startUpdater(shutdownCtx)
 
 	routes := &proxyRoutes{proxyHandler: h, runtime: requestlog.System()}
-	srv := &http.Server{
-		Addr:              cfg.listenAddr,
-		Handler:           routes.newHTTPApp(),
-		ReadHeaderTimeout: 15 * time.Second,
-		IdleTimeout:       5 * time.Minute, // Keep connections alive for reuse
-	}
+	srv := newPublicHTTPServer(cfg.listenAddr, routes.newHTTPApp())
 
 	// Configure HTTP/2 with settings optimized for long-running streams.
 	http2Srv := &http2.Server{
