@@ -114,6 +114,24 @@ type zaiEnvelope struct {
 	Data    json.RawMessage `json:"data"`
 }
 
+// zaiHTTPError is a Z.ai answer with a non-2xx HTTP status.
+type zaiHTTPError struct {
+	path   string
+	status int
+	reason string
+}
+
+func (e *zaiHTTPError) Error() string {
+	return fmt.Sprintf("Z.ai %s returned HTTP %d%s", e.path, e.status, e.reason)
+}
+
+// zaiUnauthorized reports whether Z.ai refused the credential of a request
+// with HTTP 401.
+func zaiUnauthorized(err error) bool {
+	var status *zaiHTTPError
+	return errors.As(err, &status) && status.status == http.StatusUnauthorized
+}
+
 func zaiRandomHex(size int) (string, error) {
 	value := make([]byte, size)
 	if _, err := rand.Read(value); err != nil {
@@ -165,7 +183,7 @@ func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authoriza
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return fmt.Errorf("Z.ai %s returned HTTP %d%s", req.URL.Path, resp.StatusCode, zaiReasonSuffix(body))
+		return &zaiHTTPError{path: req.URL.Path, status: resp.StatusCode, reason: zaiReasonSuffix(body)}
 	}
 	var envelope zaiEnvelope
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil {
@@ -286,16 +304,18 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 	if data.User.ID == "" || data.Token == "" || data.Zai.AccessToken == "" {
 		return nil, errors.New("Z.ai OAuth response is missing account credentials")
 	}
-	var business struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := h.zaiRequest(ctx, http.MethodPost, zaiAPIOrigin+"/api/auth/z/login", "", map[string]string{"token": data.Zai.AccessToken}, &business); err != nil {
+	businessToken, err := h.zaiBusinessLogin(ctx, data.Zai.AccessToken)
+	if err != nil {
 		return nil, err
 	}
-	if business.AccessToken == "" {
-		return nil, errors.New("Z.ai business login returned no access token")
+	apiKey, err := h.zaiAccountAPIKey(ctx, businessToken)
+	if zaiUnauthorized(err) {
+		// A business token refused with 401 is renewed once from the
+		// OAuth token; other refusals are final.
+		if businessToken, err = h.zaiBusinessLogin(ctx, data.Zai.AccessToken); err == nil {
+			apiKey, err = h.zaiAccountAPIKey(ctx, businessToken)
+		}
 	}
-	apiKey, err := h.zaiAccountAPIKey(ctx, business.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +333,7 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 	linkedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	accountID, err := h.contributions().save(r, AccountTypeZAI, data.User.ID, ZAIAuthJSON{
 		APIKey: apiKey, AuthType: "oauth", UserID: data.User.ID, Email: email,
-		Label: label, PlanType: "coding_plan", BusinessToken: business.AccessToken,
+		Label: label, PlanType: "coding_plan", BusinessToken: businessToken,
 		ZCodeJWT: data.Token, LinkedAt: linkedAt, AddedAt: linkedAt,
 	})
 	if err != nil {
@@ -322,39 +342,105 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 	return &zaiLoginResult{accountID: accountID, email: email}, nil
 }
 
-func (h *proxyHandler) zaiAccountAPIKey(ctx context.Context, businessToken string) (string, error) {
-	var customer struct {
-		Organizations []struct {
-			ID       string `json:"organizationId"`
-			Projects []struct {
-				ID   string `json:"projectId"`
-				Type any    `json:"projectType"`
-			} `json:"projects"`
-		} `json:"organizations"`
+// zaiBusinessLogin exchanges the Z.ai OAuth access token for the token the
+// Z.ai account APIs accept.
+func (h *proxyHandler) zaiBusinessLogin(ctx context.Context, oauthToken string) (string, error) {
+	var business struct {
+		AccessToken string `json:"access_token"`
 	}
-	if err := h.zaiRequest(ctx, http.MethodGet, zaiAPIOrigin+"/api/biz/customer/getCustomerInfo", "Bearer "+businessToken, nil, &customer); err != nil {
+	if err := h.zaiRequest(ctx, http.MethodPost, zaiAPIOrigin+"/api/auth/z/login", "", map[string]string{"token": oauthToken}, &business); err != nil {
 		return "", err
 	}
-	var projects []string
-	for _, org := range customer.Organizations {
+	if business.AccessToken == "" {
+		return "", errors.New("Z.ai business login returned no access token")
+	}
+	return business.AccessToken, nil
+}
+
+// zaiTeamProjectType marks a Team Plan project, whose keys bill the team
+// seat rather than the account's own plan.
+const zaiTeamProjectType = "2"
+
+// Z.ai names the organization and project every account starts with
+// 默认机构 ("default organization") and 默认项目 ("default project").
+const (
+	zaiDefaultOrganizationName = "默认机构"
+	zaiDefaultProjectName      = "默认项目"
+)
+
+// zaiCodingPlanUsageScene creates a key that draws on the Coding Plan.
+// Since 2026-10-16 a key created without it is a standard pay-as-you-go
+// key and does not use the plan quota.
+const zaiCodingPlanUsageScene = 1
+
+type zaiCustomerProject struct {
+	ID   string          `json:"projectId"`
+	Name string          `json:"projectName"`
+	Type json.RawMessage `json:"projectType"`
+}
+
+type zaiCustomerOrganization struct {
+	ID       string               `json:"organizationId"`
+	Name     string               `json:"organizationName"`
+	Projects []zaiCustomerProject `json:"projects"`
+}
+
+// zaiPersonalProject picks the personal project that holds the account's
+// key: team projects and entries without IDs are skipped, and the default
+// organization and project win over the others, which keep their order.
+func zaiPersonalProject(organizations []zaiCustomerOrganization) (organizationID, projectID string, ok bool) {
+	type candidate struct {
+		organization zaiCustomerOrganization
+		projects     []zaiCustomerProject
+	}
+	var candidates []candidate
+	for _, org := range organizations {
+		if strings.TrimSpace(org.ID) == "" {
+			continue
+		}
+		var projects []zaiCustomerProject
 		for _, project := range org.Projects {
-			switch fmt.Sprint(project.Type) {
-			case "2":
-				continue
-			case "1":
-			default:
-				return "", fmt.Errorf("Z.ai returned unknown project type for project %q", project.ID)
+			if strings.TrimSpace(project.ID) != "" && zaiCodeString(project.Type) != zaiTeamProjectType {
+				projects = append(projects, project)
 			}
-			if org.ID == "" || project.ID == "" {
-				return "", errors.New("Z.ai returned a personal project without an ID")
-			}
-			projects = append(projects, zaiAPIOrigin+"/api/biz/v1/organization/"+url.PathEscape(org.ID)+"/projects/"+url.PathEscape(project.ID)+"/api_keys")
+		}
+		if len(projects) > 0 {
+			candidates = append(candidates, candidate{organization: org, projects: projects})
 		}
 	}
-	if len(projects) != 1 {
-		return "", fmt.Errorf("Z.ai account has %d personal projects; exactly one is required for OAuth linking", len(projects))
+	if len(candidates) == 0 {
+		return "", "", false
 	}
-	keysURL := projects[0]
+	chosen := candidates[0]
+	for _, c := range candidates {
+		if strings.Contains(c.organization.Name, zaiDefaultOrganizationName) {
+			chosen = c
+			break
+		}
+	}
+	project := chosen.projects[0]
+	for _, p := range chosen.projects {
+		if strings.Contains(p.Name, zaiDefaultProjectName) {
+			project = p
+			break
+		}
+	}
+	return strings.TrimSpace(chosen.organization.ID), strings.TrimSpace(project.ID), true
+}
+
+func (h *proxyHandler) zaiAccountAPIKey(ctx context.Context, businessToken string) (string, error) {
+	var customer struct {
+		Organizations []zaiCustomerOrganization `json:"organizations"`
+	}
+	// The customer endpoint takes the bare token and refuses the Bearer form.
+	if err := h.zaiRequest(ctx, http.MethodGet, zaiAPIOrigin+"/api/biz/customer/getCustomerInfo", businessToken, nil, &customer); err != nil {
+		return "", err
+	}
+	organizationID, projectID, ok := zaiPersonalProject(customer.Organizations)
+	if !ok {
+		return "", errors.New("Z.ai account has no personal project to hold an API key")
+	}
+	keysURL := zaiAPIOrigin + "/api/biz/v1/organization/" + url.PathEscape(organizationID) + "/projects/" + url.PathEscape(projectID) + "/api_keys"
 	var keys []struct {
 		Name   string `json:"name"`
 		APIKey string `json:"apiKey"`
@@ -375,7 +461,7 @@ func (h *proxyHandler) zaiAccountAPIKey(ctx context.Context, businessToken strin
 		var created struct {
 			APIKey string `json:"apiKey"`
 		}
-		if err := h.zaiRequest(ctx, http.MethodPost, keysURL, "Bearer "+businessToken, map[string]string{"name": zaiKeyName}, &created); err != nil {
+		if err := h.zaiRequest(ctx, http.MethodPost, keysURL, "Bearer "+businessToken, map[string]any{"name": zaiKeyName, "usageScene": zaiCodingPlanUsageScene}, &created); err != nil {
 			return "", err
 		}
 		keyID = created.APIKey
