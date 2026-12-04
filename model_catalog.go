@@ -67,11 +67,12 @@ var poolModels = []poolModel{
 	{AccountType: AccountTypeMinimax, ID: "MiniMax-M2.7", DisplayName: "MiniMax-M2.7", ContextWindow: 204800, MaxTokens: 131072, Reasoning: true, Input: []string{"text"}},
 	{AccountType: AccountTypeMinimax, ID: "MiniMax-M2.7-highspeed", DisplayName: "MiniMax-M2.7-Highspeed", ContextWindow: 204800, MaxTokens: 131072, Reasoning: true, Input: []string{"text"}},
 
+	{AccountType: AccountTypeZAI, ID: "glm-5.4", DisplayName: "GLM-5.4", Description: "Z.ai's flagship model for coding, reasoning, and visual input.", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}, Aliases: []string{"glm-5.4[1m]"}},
 	// GLM-5.3 replaces GLM-5.2 for Coding Plan users. Keep the previous ID as
 	// an alias so existing installed configurations migrate at the proxy.
-	{AccountType: AccountTypeZAI, ID: "glm-5.3", DisplayName: "GLM-5.3", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text"}, Aliases: []string{"glm-5.2"}},
-	{AccountType: AccountTypeZAI, ID: "glm-5.3-flash", DisplayName: "GLM-5.3-Flash", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text"}},
-	{AccountType: AccountTypeZAI, ID: "glm-5.3-flashx", DisplayName: "GLM-5.3-FlashX", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text"}},
+	{AccountType: AccountTypeZAI, ID: "glm-5.3", DisplayName: "GLM-5.3", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text"}, Aliases: []string{"glm-5.2", "glm-5.3[1m]"}},
+	{AccountType: AccountTypeZAI, ID: "glm-5.3-flash", DisplayName: "GLM-5.3-Flash", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text"}, Aliases: []string{"glm-5.3-flash[1m]"}},
+	{AccountType: AccountTypeZAI, ID: "glm-5.3-flashx", DisplayName: "GLM-5.3-FlashX", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text"}, Aliases: []string{"glm-5.3-flashx[1m]"}},
 
 	{AccountType: AccountTypeXiaomi, ID: "mimo-v2.5-pro", DisplayName: "MiMo-V2.5-Pro", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, WebSearch: true, Input: []string{"text"}, Aliases: []string{"mimo-v2.5-pro[1m]"}},
 	{AccountType: AccountTypeXiaomi, ID: "mimo-v2.5", DisplayName: "MiMo-V2.5", ContextWindow: 1000000, MaxTokens: 131072, Reasoning: true, Input: []string{"text", "image", "video", "audio"}},

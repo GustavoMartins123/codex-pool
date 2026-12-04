@@ -240,6 +240,7 @@ func TestResolveStreamedModelRouteCoversExternalProviders(t *testing.T) {
 		{"grok-4.5-build", AccountTypeGrok},
 		{"kimi-for-coding", AccountTypeKimi},
 		{"MiniMax-M2.7", AccountTypeMinimax},
+		{"glm-5.4", AccountTypeZAI},
 		{"glm-5.2", AccountTypeZAI},
 		{"mimo-v2.5-pro", AccountTypeXiaomi},
 		{"lordx64/cyberkimi", AccountTypeAdverserial},

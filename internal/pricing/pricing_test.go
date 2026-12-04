@@ -298,6 +298,55 @@ func TestAntigravityAliasesUseAPIEquivalentPricing(t *testing.T) {
 	}
 }
 
+func TestLookupPricingGLM54UsesPublishedRates(t *testing.T) {
+	t.Parallel()
+
+	pd := testPricingData(t)
+	want := ModelPricing{
+		InputCostPerToken:  1.4e-6,
+		OutputCostPerToken: 4.4e-6,
+		CacheReadCost:      0.26e-6,
+	}
+	for _, model := range []string{"glm-5.4", "zai.glm-5.4", "glm-5.4[1m]"} {
+		got, ok := pd.LookupPricing(model)
+		if !ok {
+			t.Fatalf("missing pricing for %q", model)
+		}
+		if got != want {
+			t.Fatalf("LookupPricing(%q) = %#v, want %#v", model, got, want)
+		}
+	}
+	cost := testRequestCost(t, pd, usage.RequestUsage{
+		AccountType:  account.AccountTypeZAI,
+		Model:        "glm-5.4",
+		InputTokens:  1_000_000,
+		OutputTokens: 1_000_000,
+	})
+	if cost < 5.8-1e-9 || cost > 5.8+1e-9 {
+		t.Fatalf("GLM-5.4 request cost = %v, want 5.8", cost)
+	}
+}
+
+func TestLookupPricingResolvesZAILongContextAliases(t *testing.T) {
+	t.Parallel()
+
+	pd := testPricingData(t)
+	for model, canonical := range map[string]string{
+		"glm-5.4[1m]":        "glm-5.4",
+		"glm-5.3[1m]":        "glm-5.3",
+		"glm-5.3-flash[1m]":  "glm-5.3-flash",
+		"glm-5.3-flashx[1m]": "glm-5.3-flashx",
+	} {
+		got, ok := pd.LookupPricing(model)
+		if !ok {
+			t.Fatalf("missing pricing for %q", model)
+		}
+		if want, ok := pd.LookupPricing(canonical); !ok || got != want {
+			t.Fatalf("LookupPricing(%q) = %#v, want the %q rate %#v", model, got, canonical, want)
+		}
+	}
+}
+
 func TestLookupPricingDoesNotGuessByPrefix(t *testing.T) {
 	t.Parallel()
 

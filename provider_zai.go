@@ -314,3 +314,66 @@ func zaiCanonicalModel(model string) string {
 	}
 	return model
 }
+
+type zaiModelError struct {
+	Code    int
+	Message string
+}
+
+func (e *zaiModelError) Error() string {
+	return fmt.Sprintf("Z.ai model list code %d: %s", e.Code, e.Message)
+}
+
+func (e *zaiModelError) credentialRejected() bool {
+	switch e.Code {
+	case 1000, 1001, 1003, 1005:
+		return true
+	}
+	return false
+}
+
+func parseZAIModels(body []byte) (map[string]DiscoveredModel, error) {
+	var envelope struct {
+		Success *bool  `json:"success"`
+		Code    *int   `json:"code"`
+		Msg     string `json:"msg"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, err
+	}
+	if envelope.Success != nil && !*envelope.Success {
+		rejected := &zaiModelError{Message: strings.TrimSpace(envelope.Msg)}
+		if envelope.Code != nil {
+			rejected.Code = *envelope.Code
+		}
+		return nil, rejected
+	}
+	models, err := parseProviderModels(body)
+	if err != nil {
+		return nil, err
+	}
+	for id, model := range models {
+		if entry, ok := zaiCatalogEntry(model.ID); ok {
+			model.DisplayName = entry.DisplayName
+			model.Description = entry.Description
+			model.ContextWindow = entry.ContextWindow
+			model.MaxOutputTokens = entry.MaxTokens
+			model.Reasoning = entry.Reasoning
+			model.WebSearch = entry.WebSearch
+			model.Modalities = append([]string(nil), entry.Input...)
+		} else if model.DisplayName == model.ID {
+			model.DisplayName = strings.ToUpper(model.ID)
+		}
+		models[id] = model
+	}
+	return models, nil
+}
+
+func zaiCatalogEntry(id string) (poolModel, bool) {
+	for _, model := range modelsForProvider(AccountTypeZAI) {
+		if strings.EqualFold(model.ID, id) {
+			return model, true
+		}
+	}
+	return poolModel{}, false
+}

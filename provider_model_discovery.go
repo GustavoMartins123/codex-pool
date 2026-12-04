@@ -269,9 +269,12 @@ func fetchProviderModels(ctx context.Context, transport http.RoundTripper, provi
 		return providerModelSnapshot{}, &providerModelHTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: logredact.SafeText(body)}
 	}
 	var models map[string]DiscoveredModel
-	if provider.Type() == AccountTypeAIStudio {
+	switch provider.Type() {
+	case AccountTypeAIStudio:
 		models, err = parseAIStudioModels(body)
-	} else {
+	case AccountTypeZAI:
+		models, err = parseZAIModels(body)
+	default:
 		models, err = parseProviderModels(body)
 	}
 	if err != nil {
