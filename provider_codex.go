@@ -33,6 +33,14 @@ type codexAccountState struct {
 	ResetCreditsAvailable   int
 	ResetCreditsRetrievedAt time.Time
 	ResetCreditRedeeming    bool
+	// ActiveStart stays at the original subscription start across renewals;
+	// ActiveUntil advances one billing period per cycle.
+	SubscriptionActiveStart   time.Time
+	SubscriptionActiveUntil   time.Time
+	SubscriptionBillingPeriod string
+	SubscriptionWillRenew     *bool
+	SubscriptionCheckedAt     time.Time
+	SubscriptionSource        string // "jwt" (token claims) or "api" (subscriptions endpoint)
 }
 
 type CodexProvider struct {
@@ -115,6 +123,7 @@ func (p *CodexProvider) LoadAccount(name, path string, data []byte) (*Account, e
 	if aj.PlanType != "" {
 		acc.PlanType = account.NormalizeCodexPlanType(aj.PlanType)
 	}
+	applyCodexSubscriptionClaims(acc, claims)
 	acc.ExpiresAt = parseCodexClaims(aj.Tokens.AccessToken).ExpiresAt
 	if acc.ExpiresAt.IsZero() {
 		acc.ExpiresAt = claims.ExpiresAt
@@ -225,6 +234,7 @@ func (p *CodexProvider) RefreshToken(ctx context.Context, acc *Account, transpor
 		if email := strings.TrimSpace(claims.Email); email != "" {
 			acc.Email = email
 		}
+		applyCodexSubscriptionClaims(acc, claims)
 	}
 	acc.LastRefresh = time.Now().UTC()
 	acc.Dead = false
@@ -485,6 +495,8 @@ func parseCodexClaims(idToken string) codexJWTClaims {
 		if out.ChatGPTUserID == "" {
 			out.ChatGPTUserID, _ = auth["user_id"].(string)
 		}
+		out.SubscriptionActiveStart = parseCodexClaimTime(auth["chatgpt_subscription_active_start"])
+		out.SubscriptionActiveUntil = parseCodexClaimTime(auth["chatgpt_subscription_active_until"])
 	}
 	if out.PlanType == "" {
 		out.PlanType = "pro"
@@ -492,15 +504,47 @@ func parseCodexClaims(idToken string) codexJWTClaims {
 	return out
 }
 
+func parseCodexClaimTime(v any) time.Time {
+	s, ok := v.(string)
+	if !ok || s == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// applyCodexSubscriptionClaims fills subscription dates from token claims.
+// Endpoint data wins unless the token carries a newer active_until, which
+// means a renewal the last probe has not seen yet; token claims can stay
+// frozen at the pre-renewal date.
+func applyCodexSubscriptionClaims(acc *Account, claims codexJWTClaims) {
+	if claims.SubscriptionActiveUntil.IsZero() {
+		return
+	}
+	if acc.codex.SubscriptionSource == "api" && !claims.SubscriptionActiveUntil.After(acc.codex.SubscriptionActiveUntil) {
+		return
+	}
+	acc.codex.SubscriptionActiveStart = claims.SubscriptionActiveStart
+	acc.codex.SubscriptionActiveUntil = claims.SubscriptionActiveUntil
+	if acc.codex.SubscriptionSource != "api" {
+		acc.codex.SubscriptionSource = "jwt"
+	}
+}
+
 type codexJWTClaims struct {
 	ExpiresAt time.Time
 	// ChatGPTAccountID names the ChatGPT workspace, which every member of a
 	// Team or Business workspace shares; it does not identify the user.
-	ChatGPTAccountID string
-	ChatGPTUserID    string
-	Subject          string
-	Email            string
-	PlanType         string
+	ChatGPTAccountID        string
+	ChatGPTUserID           string
+	Subject                 string
+	Email                   string
+	PlanType                string
+	SubscriptionActiveStart time.Time
+	SubscriptionActiveUntil time.Time
 }
 
 // userKey identifies the ChatGPT user behind the token, independent of the
