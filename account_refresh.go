@@ -168,8 +168,12 @@ func accountNeedsRefresh(a *Account) bool {
 
 	// Per-account rate limiting: don't refresh too frequently
 	// This prevents hammering the OAuth endpoint when refresh tokens are invalid
-	if !a.LastRefresh.IsZero() && now.Sub(a.LastRefresh) < refreshPerAccountInterval {
+	if !a.LastRefresh.IsZero() && now.Sub(a.LastRefresh) < refreshIntervalFor(a) {
 		return false
+	}
+
+	if a.Type == AccountTypeZAI && a.zai.projectTokens() {
+		return a.ExpiresAt.IsZero() || a.ExpiresAt.Before(now.Add(zaiProjectTokenHeadroom))
 	}
 
 	// Antigravity refreshes with the same 3000-second headroom as the native
@@ -206,6 +210,16 @@ const codexRefreshHeadroom = 6 * time.Hour
 // 15 minutes balances between preventing hammering and allowing recovery from expired tokens
 const refreshPerAccountInterval = 15 * time.Minute
 
+// refreshIntervalFor is the minimum time between refresh attempts for a.
+// Z.ai project tokens expire within minutes, so they use a shorter floor.
+// The caller holds a.mu.
+func refreshIntervalFor(a *Account) time.Duration {
+	if a.Type == AccountTypeZAI && a.zai.projectTokens() {
+		return zaiProjectTokenRetryInterval
+	}
+	return refreshPerAccountInterval
+}
+
 // refreshAfterAuthFailure refreshes an account the upstream rejected. It
 // clears the per-account refresh interval, except for Codex accounts whose
 // access token is still far from expiry, which are not refreshed at all.
@@ -233,9 +247,9 @@ func (r *accountRefresher) refreshOnce(ctx context.Context, a *Account) error {
 	// Per-account rate limiting (persisted to disk via LastRefresh)
 	a.mu.Lock()
 	sinceLastRefresh := time.Since(a.LastRefresh)
-	if !a.LastRefresh.IsZero() && sinceLastRefresh < refreshPerAccountInterval {
+	if interval := refreshIntervalFor(a); !a.LastRefresh.IsZero() && sinceLastRefresh < interval {
 		a.mu.Unlock()
-		return fmt.Errorf("account refresh rate limited (%s), wait %v", a.ID, refreshPerAccountInterval-sinceLastRefresh)
+		return fmt.Errorf("account refresh rate limited (%s), wait %v", a.ID, interval-sinceLastRefresh)
 	}
 	accType := a.Type
 	a.mu.Unlock()

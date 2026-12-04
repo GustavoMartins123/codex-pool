@@ -1482,6 +1482,16 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 
 func (u *usagePoller) retireZAIKey(a *Account, status string) {
 	a.mu.Lock()
+	if a.zai.projectTokens() {
+		// A refused project token is renewed, not retired: the next refresh
+		// check issues a new one, and a refused business token fails there.
+		a.ExpiresAt = time.Time{}
+		a.LastRefresh = time.Time{}
+		a.RefreshBlocked = false
+		a.mu.Unlock()
+		logger.Warn("zai project token refused; renewing", "account", a.ID, "models_status", status)
+		return
+	}
 	a.Dead = true
 	a.Penalty += 100.0
 	a.mu.Unlock()

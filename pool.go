@@ -91,6 +91,7 @@ type Account struct {
 	codex  codexAccountState
 	claude claudeAccountState
 	grok   grokAccountState
+	zai    zaiAccountState
 	google googleAccountState
 	qwen   qwenAccountState
 
@@ -1323,6 +1324,15 @@ func saveAPIKeyAccount(a *Account) error {
 	if a.Type == AccountTypeQwen {
 		root["token_plan"] = a.qwen.TokenPlan
 		root["token_plan_credits"] = a.qwen.Credits
+	}
+	if a.Type == AccountTypeZAI && a.zai.projectTokens() {
+		root["business_token"] = a.RefreshToken
+		if a.zai.oauthToken != "" {
+			root["zai_oauth_token"] = a.zai.oauthToken
+		}
+		if !a.ExpiresAt.IsZero() {
+			root["api_key_expires_at"] = a.ExpiresAt.UTC().Format(time.RFC3339)
+		}
 	}
 
 	if a.AccessToken != "" {

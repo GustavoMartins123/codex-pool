@@ -154,6 +154,16 @@ func (h *proxyHandler) zaiHTTPClient() (*http.Client, error) {
 }
 
 func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authorization string, body any, output any) error {
+	client, err := h.zaiHTTPClient()
+	if err != nil {
+		return err
+	}
+	return zaiDo(ctx, client, method, target, authorization, body, output)
+}
+
+// zaiDo sends a request to a Z.ai account API and decodes the data of its
+// envelope into output.
+func zaiDo(ctx context.Context, client *http.Client, method, target, authorization string, body any, output any) error {
 	var content io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -171,10 +181,6 @@ func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authoriza
 	}
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
-	}
-	client, err := h.zaiHTTPClient()
-	if err != nil {
-		return err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -304,25 +310,29 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 	if data.User.ID == "" || data.Token == "" || data.Zai.AccessToken == "" {
 		return nil, errors.New("Z.ai OAuth response is missing account credentials")
 	}
-	businessToken, err := h.zaiBusinessLogin(ctx, data.Zai.AccessToken)
+	client, err := h.zaiHTTPClient()
 	if err != nil {
 		return nil, err
 	}
-	apiKey, err := h.zaiAccountAPIKey(ctx, businessToken)
+	businessToken, err := zaiBusinessLogin(ctx, client, data.Zai.AccessToken)
+	if err != nil {
+		return nil, err
+	}
+	key, err := h.zaiAccountKey(ctx, businessToken)
 	if zaiUnauthorized(err) {
 		// A business token refused with 401 is renewed once from the
 		// OAuth token; other refusals are final.
-		if businessToken, err = h.zaiBusinessLogin(ctx, data.Zai.AccessToken); err == nil {
-			apiKey, err = h.zaiAccountAPIKey(ctx, businessToken)
+		if businessToken, err = zaiBusinessLogin(ctx, client, data.Zai.AccessToken); err == nil {
+			key, err = h.zaiAccountKey(ctx, businessToken)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := h.validateZAICodingPlan(ctx, apiKey); err != nil {
+	if err := h.validateZAICodingPlan(ctx, key.apiKey); err != nil {
 		return nil, err
 	}
-	if err := h.validateZAICodingPlanKey(ctx, apiKey); err != nil {
+	if err := h.validateZAICodingPlanKey(ctx, key.apiKey); err != nil {
 		return nil, err
 	}
 	email := strings.TrimSpace(data.User.Email)
@@ -331,11 +341,19 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 		label = "Z.ai (" + email + ")"
 	}
 	linkedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	accountID, err := h.contributions().save(r, AccountTypeZAI, data.User.ID, ZAIAuthJSON{
-		APIKey: apiKey, AuthType: "oauth", UserID: data.User.ID, Email: email,
+	account := ZAIAuthJSON{
+		APIKey: key.apiKey, AuthType: "oauth", UserID: data.User.ID, Email: email,
 		Label: label, PlanType: "coding_plan", BusinessToken: businessToken,
 		ZCodeJWT: data.Token, LinkedAt: linkedAt, AddedAt: linkedAt,
-	})
+	}
+	if !key.expiresAt.IsZero() {
+		account.OAuthToken = data.Zai.AccessToken
+		account.OrganizationID = key.location.organizationID
+		account.ProjectID = key.location.projectID
+		account.KeyID = key.location.keyID
+		account.APIKeyExpiresAt = key.expiresAt.UTC().Format(time.RFC3339)
+	}
+	accountID, err := h.contributions().save(r, AccountTypeZAI, data.User.ID, account)
 	if err != nil {
 		return nil, err
 	}
@@ -344,11 +362,11 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 
 // zaiBusinessLogin exchanges the Z.ai OAuth access token for the token the
 // Z.ai account APIs accept.
-func (h *proxyHandler) zaiBusinessLogin(ctx context.Context, oauthToken string) (string, error) {
+func zaiBusinessLogin(ctx context.Context, client *http.Client, oauthToken string) (string, error) {
 	var business struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := h.zaiRequest(ctx, http.MethodPost, zaiAPIOrigin+"/api/auth/z/login", "", map[string]string{"token": oauthToken}, &business); err != nil {
+	if err := zaiDo(ctx, client, http.MethodPost, zaiAPIOrigin+"/api/auth/z/login", "", map[string]string{"token": oauthToken}, &business); err != nil {
 		return "", err
 	}
 	if business.AccessToken == "" {
@@ -428,7 +446,56 @@ func zaiPersonalProject(organizations []zaiCustomerOrganization) (organizationID
 	return strings.TrimSpace(chosen.organization.ID), strings.TrimSpace(project.ID), true
 }
 
-func (h *proxyHandler) zaiAccountAPIKey(ctx context.Context, businessToken string) (string, error) {
+// zaiLinkedKey is the credential an account linked through the Z.ai sign-in
+// authenticates with: a short-lived project token with its expiry, or a
+// fixed API key when expiresAt is zero.
+type zaiLinkedKey struct {
+	apiKey    string
+	location  zaiKeyLocation
+	expiresAt time.Time
+}
+
+// zaiAccountKey finds or creates the account's codex-pool key and returns a
+// project token for it. Where Z.ai does not issue project tokens, it falls
+// back to the key's fixed secret.
+func (h *proxyHandler) zaiAccountKey(ctx context.Context, businessToken string) (zaiLinkedKey, error) {
+	location, err := h.zaiAccountKeyLocation(ctx, businessToken)
+	if err != nil {
+		return zaiLinkedKey{}, err
+	}
+	client, err := h.zaiHTTPClient()
+	if err != nil {
+		return zaiLinkedKey{}, err
+	}
+	issued, err := issueZAIProjectToken(ctx, client, location, businessToken)
+	if err == nil {
+		return zaiLinkedKey{apiKey: issued.token, location: location, expiresAt: issued.expiresAt}, nil
+	}
+	if !zaiEndpointUnavailable(err) {
+		return zaiLinkedKey{}, err
+	}
+	var secret struct {
+		SecretKey string `json:"secretKey"`
+	}
+	if copyErr := h.zaiRequest(ctx, http.MethodGet, location.keysURL()+"/copy/"+url.PathEscape(location.keyID), "Bearer "+businessToken, nil, &secret); copyErr != nil {
+		return zaiLinkedKey{}, fmt.Errorf("%w; fixed key secret: %v", err, copyErr)
+	}
+	if secret.SecretKey == "" {
+		return zaiLinkedKey{}, errors.New("Z.ai did not return an API key secret")
+	}
+	return zaiLinkedKey{apiKey: location.keyID + "." + secret.SecretKey, location: location}, nil
+}
+
+// zaiEndpointUnavailable reports whether Z.ai answered that an endpoint is
+// missing or not open to the caller, as opposed to refusing the credential.
+func zaiEndpointUnavailable(err error) bool {
+	var status *zaiHTTPError
+	return errors.As(err, &status) && (status.status == http.StatusForbidden || status.status == http.StatusNotFound || status.status == http.StatusMethodNotAllowed)
+}
+
+// zaiAccountKeyLocation finds the account's personal project and the
+// codex-pool key in it, creating the key when it does not exist.
+func (h *proxyHandler) zaiAccountKeyLocation(ctx context.Context, businessToken string) (zaiKeyLocation, error) {
 	var customer struct {
 		Organizations []zaiCustomerOrganization `json:"organizations"`
 	}
@@ -440,51 +507,41 @@ func (h *proxyHandler) zaiAccountAPIKey(ctx context.Context, businessToken strin
 		err = h.zaiRequest(ctx, http.MethodGet, customerURL, "Bearer "+businessToken, nil, &customer)
 	}
 	if err != nil {
-		return "", err
+		return zaiKeyLocation{}, err
 	}
 	organizationID, projectID, ok := zaiPersonalProject(customer.Organizations)
 	if !ok {
-		return "", errors.New("Z.ai account has no personal project to hold an API key")
+		return zaiKeyLocation{}, errors.New("Z.ai account has no personal project to hold an API key")
 	}
-	keysURL := zaiAPIOrigin + "/api/biz/v1/organization/" + url.PathEscape(organizationID) + "/projects/" + url.PathEscape(projectID) + "/api_keys"
+	location := zaiKeyLocation{organizationID: organizationID, projectID: projectID}
 	var keys []struct {
 		Name   string `json:"name"`
 		APIKey string `json:"apiKey"`
 	}
-	if err := h.zaiRequest(ctx, http.MethodGet, keysURL, "Bearer "+businessToken, nil, &keys); err != nil {
-		return "", err
+	if err := h.zaiRequest(ctx, http.MethodGet, location.keysURL(), "Bearer "+businessToken, nil, &keys); err != nil {
+		return zaiKeyLocation{}, err
 	}
-	var keyID string
 	for _, key := range keys {
 		if key.Name == zaiKeyName {
-			if keyID != "" || key.APIKey == "" {
-				return "", errors.New("Z.ai returned ambiguous codex-pool API keys")
+			if location.keyID != "" || key.APIKey == "" {
+				return zaiKeyLocation{}, errors.New("Z.ai returned ambiguous codex-pool API keys")
 			}
-			keyID = key.APIKey
+			location.keyID = key.APIKey
 		}
 	}
-	if keyID == "" {
+	if location.keyID == "" {
 		var created struct {
 			APIKey string `json:"apiKey"`
 		}
-		if err := h.zaiRequest(ctx, http.MethodPost, keysURL, "Bearer "+businessToken, map[string]any{"name": zaiKeyName, "usageScene": zaiCodingPlanUsageScene}, &created); err != nil {
-			return "", err
+		if err := h.zaiRequest(ctx, http.MethodPost, location.keysURL(), "Bearer "+businessToken, map[string]any{"name": zaiKeyName, "usageScene": zaiCodingPlanUsageScene}, &created); err != nil {
+			return zaiKeyLocation{}, err
 		}
-		keyID = created.APIKey
+		location.keyID = created.APIKey
 	}
-	if keyID == "" {
-		return "", errors.New("Z.ai did not return an API key ID")
+	if location.keyID == "" {
+		return zaiKeyLocation{}, errors.New("Z.ai did not return an API key ID")
 	}
-	var secret struct {
-		SecretKey string `json:"secretKey"`
-	}
-	if err := h.zaiRequest(ctx, http.MethodGet, keysURL+"/copy/"+url.PathEscape(keyID), "Bearer "+businessToken, nil, &secret); err != nil {
-		return "", err
-	}
-	if secret.SecretKey == "" {
-		return "", errors.New("Z.ai did not return an API key secret")
-	}
-	return keyID + "." + secret.SecretKey, nil
+	return location, nil
 }
 
 func (h *proxyHandler) validateZAICodingPlan(ctx context.Context, apiKey string) error {
@@ -494,7 +551,13 @@ func (h *proxyHandler) validateZAICodingPlan(ctx context.Context, apiKey string)
 		Status          string `json:"status"`
 		InCurrentPeriod *bool  `json:"inCurrentPeriod"`
 	}
-	if err := h.zaiRequest(ctx, http.MethodGet, zaiAPIOrigin+"/api/biz/subscription/list", apiKey, nil, &subscriptions); err != nil {
+	// Fixed keys go bare; project tokens may need the Bearer form.
+	subscriptionsURL := zaiAPIOrigin + "/api/biz/subscription/list"
+	err := h.zaiRequest(ctx, http.MethodGet, subscriptionsURL, apiKey, nil, &subscriptions)
+	if zaiUnauthorized(err) {
+		err = h.zaiRequest(ctx, http.MethodGet, subscriptionsURL, "Bearer "+apiKey, nil, &subscriptions)
+	}
+	if err != nil {
 		return err
 	}
 	active := false
@@ -517,6 +580,7 @@ func (h *proxyHandler) validateZAICodingPlanKey(ctx context.Context, apiKey stri
 		return err
 	}
 	req.Header.Set("X-Api-Key", apiKey)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", claudecode.AnthropicVersion)
 	client, err := h.zaiHTTPClient()

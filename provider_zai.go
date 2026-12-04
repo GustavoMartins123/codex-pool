@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -39,6 +41,11 @@ type ZAIAuthJSON struct {
 	UserID           string   `json:"user_id,omitempty"`
 	BusinessToken    string   `json:"business_token,omitempty"`
 	ZCodeJWT         string   `json:"zcode_jwt,omitempty"`
+	OAuthToken       string   `json:"zai_oauth_token,omitempty"`
+	OrganizationID   string   `json:"organization_id,omitempty"`
+	ProjectID        string   `json:"project_id,omitempty"`
+	KeyID            string   `json:"key_id,omitempty"`
+	APIKeyExpiresAt  string   `json:"api_key_expires_at,omitempty"`
 	LinkedAt         string   `json:"linked_at,omitempty"`
 	AddedAt          string   `json:"added_at,omitempty"`
 	PlanType         string   `json:"plan_type,omitempty"`
@@ -66,6 +73,10 @@ func (p *ZAIProvider) LoadAccount(name, path string, data []byte) (*Account, err
 	}
 	if zj.AuthType != "" && zj.AuthType != "oauth" {
 		return nil, fmt.Errorf("parse %s: unsupported Z.ai auth type %q", path, zj.AuthType)
+	}
+	location := zaiKeyLocation{organizationID: strings.TrimSpace(zj.OrganizationID), projectID: strings.TrimSpace(zj.ProjectID), keyID: strings.TrimSpace(zj.KeyID)}
+	if location.keyID != "" && (zj.AuthType != "oauth" || location.organizationID == "" || location.projectID == "") {
+		return nil, fmt.Errorf("parse %s: incomplete Z.ai project key location", path)
 	}
 	if zj.APIKey == "" {
 		return nil, nil
@@ -114,7 +125,126 @@ func (p *ZAIProvider) LoadAccount(name, path string, data []byte) (*Account, err
 		Disabled:         zj.Disabled,
 		Usage:            usage,
 	}
+	if location.keyID != "" {
+		// The stored key is a short-lived project token; the business token
+		// renews it.
+		acc.zai = zaiAccountState{location: location, oauthToken: strings.TrimSpace(zj.OAuthToken)}
+		acc.RefreshToken = strings.TrimSpace(zj.BusinessToken)
+		if expiresAt, err := time.Parse(time.RFC3339, zj.APIKeyExpiresAt); err == nil {
+			acc.ExpiresAt = expiresAt
+		}
+	}
 	return acc, nil
+}
+
+// zaiKeyLocation names a Z.ai API key by its organization, project and key
+// ID. The key ID is not a secret.
+type zaiKeyLocation struct {
+	organizationID string
+	projectID      string
+	keyID          string
+}
+
+func (l zaiKeyLocation) keysURL() string {
+	return zaiAPIOrigin + "/api/biz/v1/organization/" + url.PathEscape(l.organizationID) + "/projects/" + url.PathEscape(l.projectID) + "/api_keys"
+}
+
+// zaiAccountState holds what renews the project token of an account linked
+// through the Z.ai sign-in.
+type zaiAccountState struct {
+	location   zaiKeyLocation
+	oauthToken string
+}
+
+// projectTokens reports whether the account authenticates with short-lived
+// project tokens instead of a fixed API key.
+func (s zaiAccountState) projectTokens() bool {
+	return s.location.keyID != ""
+}
+
+// Project tokens last about ten minutes. They are renewed this long before
+// expiry, and never more often than the retry interval.
+const (
+	zaiProjectTokenHeadroom      = 2 * time.Minute
+	zaiProjectTokenRetryInterval = 30 * time.Second
+)
+
+// The token endpoint identifies the requesting client by type and version.
+const (
+	zaiProjectTokenClientType    = "zcode"
+	zaiProjectTokenClientVersion = "4.0.0"
+)
+
+// zaiProjectToken is a short-lived token Z.ai issues for one API key.
+type zaiProjectToken struct {
+	token     string
+	expiresAt time.Time
+}
+
+// issueZAIProjectToken asks Z.ai for a project token of the key at location.
+func issueZAIProjectToken(ctx context.Context, client *http.Client, location zaiKeyLocation, businessToken string) (zaiProjectToken, error) {
+	var data struct {
+		Enable      *bool   `json:"enable"`
+		AccessToken string  `json:"accessToken"`
+		TokenType   string  `json:"tokenType"`
+		ExpiresIn   float64 `json:"expiresIn"`
+		ExpiresAt   float64 `json:"expiresAt"`
+	}
+	started := time.Now()
+	body := map[string]string{"clientType": zaiProjectTokenClientType, "clientVersion": zaiProjectTokenClientVersion}
+	target := location.keysURL() + "/" + url.PathEscape(location.keyID) + "/access_tokens"
+	if err := zaiDo(ctx, client, http.MethodPost, target, "Bearer "+businessToken, body, &data); err != nil {
+		return zaiProjectToken{}, err
+	}
+	if data.Enable != nil && !*data.Enable {
+		return zaiProjectToken{}, errors.New("Z.ai has project tokens disabled for this key")
+	}
+	token := strings.TrimSpace(data.AccessToken)
+	if token == "" || !strings.EqualFold(data.TokenType, "Bearer") || data.ExpiresIn <= 0 || data.ExpiresAt <= 0 {
+		return zaiProjectToken{}, errors.New("Z.ai returned an invalid project token")
+	}
+	// The lifetime counts from the request, so network time does not extend it.
+	expiresAt := time.Unix(int64(data.ExpiresAt), 0)
+	if byLifetime := started.Add(time.Duration(data.ExpiresIn * float64(time.Second))); byLifetime.Before(expiresAt) {
+		expiresAt = byLifetime
+	}
+	if !expiresAt.After(time.Now()) {
+		return zaiProjectToken{}, errors.New("Z.ai returned an expired project token")
+	}
+	return zaiProjectToken{token: token, expiresAt: expiresAt}, nil
+}
+
+// RefreshToken renews the project token of an account linked through the
+// Z.ai sign-in. A business token refused with 401 is renewed once from the
+// stored OAuth token. Accounts with a fixed API key have nothing to renew.
+func (p *ZAIProvider) RefreshToken(ctx context.Context, acc *Account, transport http.RoundTripper) error {
+	acc.mu.Lock()
+	state := acc.zai
+	businessToken := acc.RefreshToken
+	acc.mu.Unlock()
+	if !state.projectTokens() {
+		return nil
+	}
+	if businessToken == "" {
+		return errors.New("Z.ai account has no business token")
+	}
+	client := &http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	issued, err := issueZAIProjectToken(ctx, client, state.location, businessToken)
+	if zaiUnauthorized(err) && state.oauthToken != "" {
+		if businessToken, err = zaiBusinessLogin(ctx, client, state.oauthToken); err == nil {
+			issued, err = issueZAIProjectToken(ctx, client, state.location, businessToken)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	acc.mu.Lock()
+	acc.AccessToken = issued.token
+	acc.ExpiresAt = issued.expiresAt
+	acc.RefreshToken = businessToken
+	acc.Dead = false
+	acc.mu.Unlock()
+	return nil
 }
 func (p *ZAIProvider) SetAuthHeaders(req *http.Request, acc *Account) {
 	req.Header.Set("X-Api-Key", acc.AccessToken)
