@@ -150,3 +150,51 @@ func TestUpdatingAnExpiredGuestPassRespectsTheCap(t *testing.T) {
 		t.Fatalf("extending an expired pass with a free slot: %v", err)
 	}
 }
+
+func TestGuestInheritsSponsorModelAndProviderPolicy(t *testing.T) {
+	passport, alpha, _ := newPassportWithTwoMembers(t)
+	soon := time.Now().Add(24 * time.Hour)
+	guest, _, _, _, err := passport.createGuest(alpha.ID, "friend", "F", &soon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passport.mu.Lock()
+	restricted := *passport.principals[alpha.ID]
+	restricted.Policy = ClientPolicy{Models: PolicySelector{Allow: []string{"gpt-5.5"}}, Providers: PolicySelector{Deny: []string{"claude"}}}
+	passport.principals[alpha.ID] = &restricted
+	passport.mu.Unlock()
+
+	_, policy, _, err := passport.evaluateClientPolicy(guest.ID, "", map[string]ClientPolicy{"role:member": {Models: PolicySelector{Deny: []string{"gpt-5.6-sol"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policyAllows(policy.Models, "gpt-5.5") {
+		t.Fatal("guest lost a model its sponsor may use")
+	}
+	if policyAllows(policy.Models, "claude-opus-5-5") {
+		t.Fatal("guest reached a model its sponsor is restricted from")
+	}
+	if policyAllows(policy.Providers, "claude") {
+		t.Fatal("guest reached a provider its sponsor is denied")
+	}
+	if policyAllows(policy.Models, "gpt-6-luna") {
+		t.Fatal("guest escaped the sponsor's model allow list")
+	}
+
+	// The sponsor's role restrictions follow the guest too.
+	passport.mu.Lock()
+	open := *passport.principals[alpha.ID]
+	open.Policy = ClientPolicy{}
+	passport.principals[alpha.ID] = &open
+	passport.mu.Unlock()
+	_, policy, _, err = passport.evaluateClientPolicy(guest.ID, "", map[string]ClientPolicy{"role:member": {Models: PolicySelector{Deny: []string{"gpt-5.6-sol"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policyAllows(policy.Models, "gpt-5.6-sol") {
+		t.Fatal("guest escaped its sponsor's role policy")
+	}
+	if !policyAllows(policy.Models, "gpt-5.5") {
+		t.Fatal("unrestricted sponsor still limited the guest")
+	}
+}
