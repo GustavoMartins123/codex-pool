@@ -63,6 +63,9 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		Email                   string      `json:"email,omitempty"`
 		AccountID               string      `json:"account_id,omitempty"`
 		IDTokenChatGPTAccountID string      `json:"id_token_chatgpt_account_id,omitempty"`
+		WorkspaceID             string      `json:"workspace_id,omitempty"`
+		WorkspaceName           string      `json:"workspace_name,omitempty"`
+		WorkspaceColor          string      `json:"workspace_color,omitempty"`
 		Disabled                bool        `json:"disabled"`
 		Dead                    bool        `json:"dead"`
 		NeedsLogin              bool        `json:"needs_login,omitempty"`
@@ -93,6 +96,11 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		Totals                  any         `json:"totals"`
 	}
 	now := time.Now()
+	// Labels are cosmetic: a read failure leaves the rows unlabelled.
+	workspaceLabels, err := h.passport.workspaceLabels()
+	if err != nil {
+		log.Printf("load workspace labels: %v", err)
+	}
 	accounts := h.pool.allAccounts()
 	out := make([]row, 0, len(accounts))
 	for _, a := range accounts {
@@ -141,6 +149,11 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		totals := a.Totals
 		stateSnap := accountStateSnapshotLocked(h.pool.antigravity, a, now)
 		a.mu.Unlock()
+		workspaceID := ""
+		if a.Type == AccountTypeCodex {
+			workspaceID = accountID
+		}
+		workspace := workspaceLabels[workspaceID]
 
 		out = append(out, row{
 			CanManage:               canManage,
@@ -153,6 +166,9 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 			Email:                   email,
 			AccountID:               accountID,
 			IDTokenChatGPTAccountID: idTokID,
+			WorkspaceID:             workspaceID,
+			WorkspaceName:           workspace.Name,
+			WorkspaceColor:          workspace.Color,
 			Disabled:                disabled,
 			Dead:                    dead,
 			NeedsLogin:              needsLogin,
