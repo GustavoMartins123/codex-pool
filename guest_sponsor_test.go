@@ -98,3 +98,55 @@ func TestMemberGuestPassesAreBounded(t *testing.T) {
 		t.Fatalf("operator passes must stay unbounded: %v", err)
 	}
 }
+
+func TestUpdatingAnExpiredGuestPassRespectsTheCap(t *testing.T) {
+	passport, alpha, _ := newPassportWithTwoMembers(t)
+	soon := time.Now().Add(24 * time.Hour)
+	expire := func(id string) {
+		t.Helper()
+		past := time.Now().Add(-time.Hour)
+		passport.mu.Lock()
+		expired := *passport.principals[id]
+		expired.ExpiresAt = &past
+		passport.principals[id] = &expired
+		passport.mu.Unlock()
+	}
+	var old []*Principal
+	for i := 0; i < maxActiveGuestPassesPerMember; i++ {
+		guest, _, _, _, err := passport.createGuest(alpha.ID, "first wave", "F", &soon)
+		if err != nil {
+			t.Fatalf("first wave %d: %v", i, err)
+		}
+		old = append(old, guest)
+	}
+	for _, guest := range old {
+		expire(guest.ID)
+	}
+	var current []*Principal
+	for i := 0; i < maxActiveGuestPassesPerMember; i++ {
+		guest, _, _, _, err := passport.createGuest(alpha.ID, "second wave", "S", &soon)
+		if err != nil {
+			t.Fatalf("expired passes still held slots: %v", err)
+		}
+		current = append(current, guest)
+	}
+
+	if _, err := passport.updateGuestPass(alpha, old[0].ID, "first wave", "F", &soon); err == nil {
+		t.Fatal("extending an expired pass revived it beyond the active cap")
+	}
+	if got := passport.principal(old[0].ID).ExpiresAt; got == nil || got.After(time.Now()) {
+		t.Fatalf("refused update still changed the expiry to %v", got)
+	}
+	// Editing a pass that is already counted never needs a free slot.
+	later := soon.Add(time.Hour)
+	if _, err := passport.updateGuestPass(alpha, current[0].ID, "second wave", "S", &later); err != nil {
+		t.Fatalf("editing an active pass at the cap: %v", err)
+	}
+	// Once a slot frees up, the expired pass can be extended again.
+	if _, err := passport.setGuestPassStatus(alpha, current[1].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := passport.updateGuestPass(alpha, old[0].ID, "first wave", "F", &soon); err != nil {
+		t.Fatalf("extending an expired pass with a free slot: %v", err)
+	}
+}
