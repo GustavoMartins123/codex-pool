@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
+import { ConnectionInterruptedError, loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,4 +31,11 @@ it("rejects a malformed recent errors response", async () => {
 it("rejects a malformed catalog instead of presenting an empty catalog", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response('{"models":null}', { status: 200 })));
   await expect(loadModelCatalog()).rejects.toThrow("models must be an array");
+});
+
+it("reports a JSON body cut off in transit as a dropped connection, not malformed JSON", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response('[{"can_manage":true,"id":"acc', { status: 200, headers: { "Content-Type": "application/json" } })));
+  await expect(loadAccountTable()).rejects.toBeInstanceOf(ConnectionInterruptedError);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("<!doctype html><title>app</title>", { status: 200, headers: { "Content-Type": "text/html" } })));
+  await expect(loadAccountTable()).rejects.toThrow("Invalid JSON response (200)");
 });

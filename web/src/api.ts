@@ -178,10 +178,17 @@ export async function setPrincipalReasoningEffort(id: string, maxReasoningEffort
   return decode(await fetch(`/api/principals/${encodeURIComponent(id)}`, { method: "PATCH", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() }, body: JSON.stringify({ max_reasoning_effort: maxReasoningEffort }) }));
 }
 
+// A JSON body that stops parsing mid-way after a success status was cut off in
+// transit (a network change, VPN or proxy reset), not malformed by the server.
+export class ConnectionInterruptedError extends Error {
+  constructor() { super("The connection dropped while loading. Retrying…"); this.name = "ConnectionInterruptedError"; }
+}
+
 async function decode<T>(response: Response): Promise<T> {
   let data: unknown;
   try { data = await response.json(); } catch {
     if ([502, 503, 504].includes(response.status)) throw new Error(`Pool service is temporarily unavailable (${response.status}). Please try again shortly.`);
+    if (response.ok && (response.headers.get("Content-Type") ?? "").includes("application/json")) throw new ConnectionInterruptedError();
     throw new Error(`Invalid JSON response (${response.status})`);
   }
   if (!response.ok) {
