@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { loadAdminAccounts, loadConsolePrincipals, operatorBootstrap } from "./api";
+import { loadAccountTable, loadConsolePrincipals, operatorBootstrap } from "./api";
 import { loadOperatorAccounts, loadOperatorAccess, setOperatorAccountAccess, setContributionPermission } from "./governance-api";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -47,5 +47,5 @@ it("rejects a console response without explicit registration permissions", async
 
 it("rejects accounts without explicit management permissions", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([{ id: "private", type: "kimi" }]))));
-  await expect(loadAdminAccounts()).rejects.toThrow("Invalid account management permissions response");
+  await expect(loadAccountTable()).rejects.toThrow("Invalid account management permissions response");
 });
