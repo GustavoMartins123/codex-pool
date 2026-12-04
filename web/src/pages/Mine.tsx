@@ -1,4 +1,4 @@
-import { MyAccounts } from "../components/MyAccounts";
+import { MemberQuotas } from "../components/MemberQuotas";
 import { UsageExport } from "../components/UsageExport";
 import { beginPasskeyRegistration, createMyClient, finishPasskeyRegistration, loadMyClients, loadMyUsage, loadPasskeys, loadPassportMe, removePasskey, revokeMyClient, rotateMyClient, setupLinkMyClient, updateMyProfile, uploadMyAvatar } from "../api";
 import { Bar, BarChart, Grid, Tooltip, XAxis, YAxis } from "../charts";
@@ -271,7 +271,7 @@ export function PassportMine({ principal, onPrincipal }: { principal: PassportPr
       </div>
     </SignalPanel>}
 
-    <MyAccounts key={principal.id} principal={principal} />
+    {principal.kind === "member" && <MemberQuotas key={principal.id} />}
 
     <section className="mine-clients" aria-labelledby="client-heading">
       <header className="section-heading">
