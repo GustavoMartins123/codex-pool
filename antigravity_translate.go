@@ -375,6 +375,8 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		attempts = accountCount
 	}
 	contextCompactionRetry := false
+	governed, r := h.beginGovernedAttempts(r, userID, conversationID, canonical)
+	defer governed.finish()
 	for attempt := 0; attempt < attempts; attempt++ {
 		selection := h.pool.selectRoute(routing.Request{
 			Mode: routing.MatchModelFamily, Provider: string(AccountTypeAntigravity),
@@ -448,9 +450,16 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 				h.contextHandoff.BindNativeSession(conversationScopedKey(userID, conversationID), AccountTypeAntigravity, jsonvalue.String(request["sessionId"]))
 			}
 		}
+		// Grant budgets and account concurrency apply here as on the generic
+		// path; a refusal moves on to the next account.
+		attemptCtx, err := governed.acquire(account)
+		if err != nil {
+			lastError = err
+			continue
+		}
 		attemptStarted := time.Now()
 		atomic.AddInt64(&account.Inflight, 1)
-		resp, err := h.doAntigravityRequestWithTransientRetry(r.Context(), r.Header, account, provider, prepared)
+		resp, err := h.doAntigravityRequestWithTransientRetry(attemptCtx, r.Header, account, provider, prepared)
 		atomic.AddInt64(&account.Inflight, -1)
 		if err != nil {
 			h.pool.recordRoutingOutcome(account.ID, time.Since(attemptStarted), 0, http.StatusServiceUnavailable, time.Now())
@@ -678,6 +687,10 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 	}
 	if lastError == nil {
 		lastError = fmt.Errorf("no eligible Antigravity account is available for %s", requestedModel)
+	}
+	if blocked, ok := governanceRefusal(lastError); ok {
+		antigravityWriteError(w, antigravityFormatForPath(r.URL.Path), blocked.Status, []byte(blocked.Message))
+		return true
 	}
 	antigravityWriteError(w, antigravityFormatForPath(r.URL.Path), http.StatusServiceUnavailable, []byte(lastError.Error()))
 	return true

@@ -143,6 +143,8 @@ func (h *proxyHandler) handleAIStudioProxy(w http.ResponseWriter, r *http.Reques
 	var lastBody []byte
 	var cooldownUntil time.Time
 	serverFailures := 0
+	governed, r := h.beginGovernedAttempts(r, userID, conversationID, model)
+	defer governed.finish()
 	for attempt := 0; attempt < attempts; attempt++ {
 		now := time.Now()
 		for _, account := range h.pool.allAccounts() {
@@ -172,9 +174,16 @@ func (h *proxyHandler) handleAIStudioProxy(w http.ResponseWriter, r *http.Reques
 		prepared.Body, replayScope, _ = h.antigravityScopedReplay(prepared.Body, conversationID, 0, false)
 		prepared.EstimatedInputTokens = estimateAntigravitySerializedTokens(prepared.Body)
 
+		// Grant budgets and key concurrency apply here as on the generic path;
+		// a refusal moves on to the next key.
+		attemptCtx, err := governed.acquire(account)
+		if err != nil {
+			lastError = err
+			continue
+		}
 		started := time.Now()
 		atomic.AddInt64(&account.Inflight, 1)
-		resp, err := h.doAIStudioRequest(r.Context(), account, provider, prepared)
+		resp, err := h.doAIStudioRequest(attemptCtx, account, provider, prepared)
 		atomic.AddInt64(&account.Inflight, -1)
 		if err != nil {
 			h.pool.recordRoutingOutcome(account.ID, time.Since(started), 0, http.StatusServiceUnavailable, time.Now())
@@ -252,6 +261,10 @@ func (h *proxyHandler) handleAIStudioProxy(w http.ResponseWriter, r *http.Reques
 	}
 	if lastError == nil {
 		lastError = fmt.Errorf("no AI Studio key currently supports %s", model)
+	}
+	if blocked, ok := governanceRefusal(lastError); ok {
+		antigravityWriteError(w, format, blocked.Status, []byte(blocked.Message))
+		return true
 	}
 	antigravityWriteError(w, format, http.StatusServiceUnavailable, []byte(lastError.Error()))
 	return true
