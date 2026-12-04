@@ -286,8 +286,8 @@ func (h *proxyHandler) checkProviderContributionAuth(w http.ResponseWriter, r *h
 	}
 	if h.passport != nil {
 		if principal, session := h.passport.authenticate(r); principal != nil {
-			if principal.Kind != PrincipalOperator && (principal.Kind != PrincipalMember || !principal.CanContribute) {
-				http.Error(w, "forbidden", http.StatusForbidden)
+			if !principal.mayContribute() {
+				httpwire.RespondJSONError(w, http.StatusForbidden, "adding provider accounts is blocked for your user; ask an operator")
 				return false
 			}
 			if !passportCSRF(r, session) {

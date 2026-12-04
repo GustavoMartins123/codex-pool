@@ -292,9 +292,11 @@ func TestAuthorityMatrix(t *testing.T) {
 		{"principal update", http.MethodPatch, "/api/principals/guest", `{}`, map[PrincipalKind]bool{PrincipalOperator: true}},
 		// Model discovery is allowed to members. Exact capacity is sanitized.
 		{"model catalog (members and operators)", http.MethodGet, "/api/pool/catalog", "", map[PrincipalKind]bool{PrincipalMember: true, PrincipalOperator: true}},
-		// Provider and operational administration.
-		{"provider OAuth contribution", http.MethodPost, "/api/pool/accounts/codex/add", `{}`, map[PrincipalKind]bool{PrincipalOperator: true}},
-		{"provider key contribution", http.MethodPost, "/api/pool/accounts/kimi/add", `{}`, map[PrincipalKind]bool{PrincipalOperator: true}},
+		// Members add their own provider accounts unless an operator blocks
+		// them; guests never do.
+		{"provider OAuth contribution", http.MethodPost, "/api/pool/accounts/codex/add", `{}`, map[PrincipalKind]bool{PrincipalMember: true, PrincipalOperator: true}},
+		{"provider key contribution", http.MethodPost, "/api/pool/accounts/kimi/add", `{}`, map[PrincipalKind]bool{PrincipalMember: true, PrincipalOperator: true}},
+		// Operational administration.
 		{"admin accounts", http.MethodGet, "/admin/accounts", "", map[PrincipalKind]bool{PrincipalOperator: true}},
 		{"admin mutation", http.MethodPost, "/admin/accounts/nonexistent/disable", "", map[PrincipalKind]bool{PrincipalOperator: true}},
 		{"reset consumption", http.MethodPost, "/admin/accounts/nonexistent/reset-credit/consume", "", map[PrincipalKind]bool{PrincipalOperator: true}},
@@ -326,7 +328,7 @@ func TestAuthorityMatrix(t *testing.T) {
 			path    string
 			body    string
 			allowed map[PrincipalKind]bool
-		}{"provider " + path, http.MethodPost, path, `{}`, map[PrincipalKind]bool{PrincipalOperator: true}})
+		}{"provider " + path, http.MethodPost, path, `{}`, map[PrincipalKind]bool{PrincipalMember: true, PrincipalOperator: true}})
 	}
 	for _, test := range tests {
 		for kind, session := range sessions {

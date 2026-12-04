@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go.etcd.io/bbolt"
 	"net/http"
 	"net/http/httptest"
@@ -58,17 +59,23 @@ func TestPrivateContributionCapabilityAndDeduplication(t *testing.T) {
 	request := func() *http.Request {
 		return passportContributionRequest("POST", "/api/pool/accounts/kimi/add", session, csrf, []byte(`{"api_key":"private-key","owner_id":"operator"}`))
 	}
+	// Members may add their own accounts unless an operator blocks them.
+	opSession, opCSRF := addTestPassportOperator(t, h.passport, "policy-operator")
+	setPermission := func(allowed bool) {
+		t.Helper()
+		permission := httptest.NewRecorder()
+		h.ServeHTTP(permission, passportContributionRequest("PUT", "/api/console/account-contribution", opSession, opCSRF, []byte(fmt.Sprintf(`{"principal_id":"member","can_contribute":%t}`, allowed))))
+		if permission.Code != 200 || !strings.Contains(permission.Body.String(), fmt.Sprintf(`"can_contribute":%t`, allowed)) {
+			t.Fatalf("set permission %t: %d %s", allowed, permission.Code, permission.Body.String())
+		}
+	}
+	setPermission(false)
 	denied := httptest.NewRecorder()
 	h.ServeHTTP(denied, request())
-	if denied.Code != 403 {
-		t.Fatalf("missing capability: %d", denied.Code)
+	if denied.Code != 403 || !strings.Contains(denied.Body.String(), "blocked") {
+		t.Fatalf("blocked member: %d %s", denied.Code, denied.Body.String())
 	}
-	opSession, opCSRF := addTestPassportOperator(t, h.passport, "policy-operator")
-	permission := httptest.NewRecorder()
-	h.ServeHTTP(permission, passportContributionRequest("PUT", "/api/console/account-contribution", opSession, opCSRF, []byte(`{"principal_id":"member","can_contribute":true}`)))
-	if permission.Code != 200 {
-		t.Fatalf("grant: %d %s", permission.Code, permission.Body.String())
-	}
+	setPermission(true)
 	saved := httptest.NewRecorder()
 	h.ServeHTTP(saved, request())
 	if saved.Code != 200 {

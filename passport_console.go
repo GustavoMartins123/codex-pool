@@ -56,7 +56,7 @@ func (p *PassportStore) consolePrincipals(usage []PrincipalUsageSummary) []Conso
 			lastSeenCopy := lastSeen
 			lastSeenAt = &lastSeenCopy
 		}
-		out = append(out, ConsolePrincipal{CanContribute: principal.Kind == PrincipalOperator || principal.CanContribute, ID: principal.ID, Kind: principal.Kind, Status: principal.Status, Note: principal.Note, DisplayName: principal.DisplayName, Username: principal.Username, Email: principal.Email, AvatarURL: avatar, ExpiresAt: principal.ExpiresAt, CreatedAt: principal.CreatedAt, LastSeenAt: lastSeenAt, BillableTokens: item.BillableTokens, RequestCount: item.RequestCount, APIEquivalentCostUSD: item.APIEquivalentCostUSD, MaxReasoningEffort: principal.MaxReasoningEffort})
+		out = append(out, ConsolePrincipal{CanContribute: principal.mayContribute(), ID: principal.ID, Kind: principal.Kind, Status: principal.Status, Note: principal.Note, DisplayName: principal.DisplayName, Username: principal.Username, Email: principal.Email, AvatarURL: avatar, ExpiresAt: principal.ExpiresAt, CreatedAt: principal.CreatedAt, LastSeenAt: lastSeenAt, BillableTokens: item.BillableTokens, RequestCount: item.RequestCount, APIEquivalentCostUSD: item.APIEquivalentCostUSD, MaxReasoningEffort: principal.MaxReasoningEffort})
 	}
 	p.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {

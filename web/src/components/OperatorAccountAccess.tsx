@@ -12,7 +12,7 @@ export function MemberContributionPermission({ principalID, allowed, onChanged }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to update account registration permission"); }
     finally { setBusy(false); }
   };
-  return <section className="mine-accounts operator-account-access"><label className="governance-consent"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => void change(event.target.checked)} />Allow this member to add private provider accounts</label><p>Registration permission does not share the member's accounts with anyone.</p>{error && <p role="alert">{error}</p>}</section>;
+  return <section className="mine-accounts operator-account-access"><label className="governance-consent"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => void change(event.target.checked)} />Allow this member to add private provider accounts</label><p>Members can add their own accounts by default; uncheck to block this member. Registration permission does not share the member's accounts with anyone.</p>{error && <p role="alert">{error}</p>}</section>;
 }
 
 function OperatorAccountRow({ account, onSaved }: { account: OperatorAccount; onSaved: (value: OperatorAccount) => void }) {

@@ -34,7 +34,7 @@ func TestRestorePreservesWithdrawalsOwnershipAndBudget(t *testing.T) {
 		if err := putJSON(tx.Bucket([]byte(bucketAccountResources)), resourceKey(resource.Provider, resource.ID), resource); err != nil {
 			return err
 		}
-		return putJSON(tx.Bucket([]byte(bucketPrincipals)), "alice", Principal{ID: "alice", Kind: PrincipalMember, Status: PrincipalActive, CanContribute: true, Budget: PolicyLimits{DailyRequests: 10}})
+		return putJSON(tx.Bucket([]byte(bucketPrincipals)), "alice", Principal{ID: "alice", Kind: PrincipalMember, Status: PrincipalActive, Budget: PolicyLimits{DailyRequests: 10}})
 	})
 	if err := copyFile(current, staged, 0o600); err != nil {
 		t.Fatal(err)
@@ -52,7 +52,8 @@ func TestRestorePreservesWithdrawalsOwnershipAndBudget(t *testing.T) {
 		if err := tx.Bucket([]byte(bucketAnalyticsState)).Put([]byte("principal_policy_usage_migrated"), []byte{1}); err != nil {
 			return err
 		}
-		return putJSON(tx.Bucket([]byte(bucketPrincipals)), "alice", Principal{ID: "alice", Kind: PrincipalMember, Status: PrincipalActive, Budget: PolicyLimits{DailyRequests: 10}})
+		// A block placed after the backup must survive restoring it.
+		return putJSON(tx.Bucket([]byte(bucketPrincipals)), "alice", Principal{ID: "alice", Kind: PrincipalMember, Status: PrincipalActive, ContributionBlocked: true, Budget: PolicyLimits{DailyRequests: 10}})
 	})
 	if err := preserveAccountSecurityOnRestore(current, staged); err != nil {
 		t.Fatal(err)
@@ -74,6 +75,13 @@ func TestRestorePreservesWithdrawalsOwnershipAndBudget(t *testing.T) {
 		}
 		if tx.Bucket([]byte(bucketAnalyticsState)).Get([]byte("principal_policy_usage_migrated")) == nil {
 			t.Fatal("budget migration state lost")
+		}
+		var alice Principal
+		if err := json.Unmarshal(tx.Bucket([]byte(bucketPrincipals)).Get([]byte("alice")), &alice); err != nil {
+			return err
+		}
+		if !alice.ContributionBlocked {
+			t.Fatal("restore lifted a contribution block placed after the backup")
 		}
 		return nil
 	})
