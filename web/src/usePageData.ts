@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
+import { ConnectionInterruptedError, loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
 import type { View } from "./navigation";
 import { ResponseVersion } from "./response-version";
 import type { AdminAccount, ModelDescriptor, PassportPrincipal, PoolStats, RecentError, SignalAnalytics } from "./types";
@@ -23,6 +23,9 @@ export function usePageData(view: View, principal: PassportPrincipal | null, ena
   const request = useRef<AbortController | null>(null);
   const [guard] = useState(() => new ResponseVersion());
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  // A dropped connection is retried a few times right away instead of
+  // leaving the error up until the next 30-second poll.
+  const quickRetry = useRef<{ timer: number | null; attempts: number }>({ timer: null, attempts: 0 });
 
   const refresh = useCallback(async (): Promise<boolean> => {
     if (!scope || activeScope.current !== scope) return false;
@@ -60,12 +63,21 @@ export function usePageData(view: View, principal: PassportPrincipal | null, ena
           throw new Error("This page does not load dashboard data");
       }
       if (!guard.isCurrent(version) || activeScope.current !== scope) return false;
+      quickRetry.current.attempts = 0;
       setSnapshot({ scope, data, loading: false, error: "" });
       return true;
     } catch (cause) {
       if (!guard.isCurrent(version) || activeScope.current !== scope) return false;
       controller.abort();
-      setSnapshot({ scope, data: null, loading: false, error: cause instanceof Error ? cause.message : "Unable to refresh page data" });
+      const interrupted = cause instanceof ConnectionInterruptedError || cause instanceof TypeError;
+      setSnapshot({ scope, data: null, loading: false, error: interrupted ? new ConnectionInterruptedError().message : cause instanceof Error ? cause.message : "Unable to refresh page data" });
+      if (interrupted && quickRetry.current.timer === null && quickRetry.current.attempts < 3) {
+        quickRetry.current.attempts++;
+        quickRetry.current.timer = window.setTimeout(() => {
+          quickRetry.current.timer = null;
+          if (activeScope.current === scope && !request.current) void refresh();
+        }, 3_000);
+      }
       return false;
     } finally {
       if (request.current === controller) request.current = null;
@@ -96,6 +108,8 @@ export function usePageData(view: View, principal: PassportPrincipal | null, ena
       return () => {
         document.removeEventListener("visibilitychange", syncVisibility);
         stopPolling();
+        if (quickRetry.current.timer !== null) window.clearTimeout(quickRetry.current.timer);
+        quickRetry.current = { timer: null, attempts: 0 };
         activeScope.current = null;
         guard.invalidate();
         request.current?.abort();
