@@ -247,17 +247,18 @@ func (a *Account) applyRequestUsage(u RequestUsage) {
 
 // CodexAuthJSON is the format for Codex auth.json files.
 type CodexAuthJSON struct {
-	OpenAIKey        *string           `json:"OPENAI_API_KEY"`
-	Tokens           *TokenData        `json:"tokens"`
-	LastRefresh      *time.Time        `json:"last_refresh"`
-	Dead             bool              `json:"dead"`
-	NeedsLogin       bool              `json:"needs_login"`
-	AuthError        string            `json:"auth_error"`
-	AllowedIP        string            `json:"allowed_ip"`
-	AllowedSourceIPs []string          `json:"allowed_source_ips"`
-	CyberAccess      bool              `json:"cyber_access"`
-	CodexCookies     map[string]string `json:"cookies"`
-	PlanType         string            `json:"plan_type"`
+	OpenAIKey        *string                `json:"OPENAI_API_KEY"`
+	Tokens           *TokenData             `json:"tokens"`
+	LastRefresh      *time.Time             `json:"last_refresh"`
+	Dead             bool                   `json:"dead"`
+	NeedsLogin       bool                   `json:"needs_login"`
+	AuthError        string                 `json:"auth_error"`
+	AllowedIP        string                 `json:"allowed_ip"`
+	AllowedSourceIPs []string               `json:"allowed_source_ips"`
+	CyberAccess      bool                   `json:"cyber_access"`
+	CodexCookies     map[string]string      `json:"cookies"`
+	PlanType         string                 `json:"plan_type"`
+	Subscription     *CodexSubscriptionJSON `json:"subscription,omitempty"`
 }
 
 type TokenData struct {
@@ -1224,6 +1225,22 @@ func saveCodexAccount(a *Account) error {
 		root["cookies"] = a.codex.Cookies
 	} else {
 		delete(root, "cookies")
+	}
+	if a.codex.SubscriptionSource == "api" && !a.codex.SubscriptionActiveUntil.IsZero() {
+		sub := CodexSubscriptionJSON{
+			ActiveUntil:   a.codex.SubscriptionActiveUntil.UTC().Format(time.RFC3339),
+			BillingPeriod: a.codex.SubscriptionBillingPeriod,
+			WillRenew:     a.codex.SubscriptionWillRenew,
+		}
+		if !a.codex.SubscriptionActiveStart.IsZero() {
+			sub.ActiveStart = a.codex.SubscriptionActiveStart.UTC().Format(time.RFC3339)
+		}
+		if !a.codex.SubscriptionCheckedAt.IsZero() {
+			sub.CheckedAt = a.codex.SubscriptionCheckedAt.UTC().Format(time.RFC3339)
+		}
+		root["subscription"] = sub
+	} else {
+		delete(root, "subscription")
 	}
 	// Persist dead flag so accounts stay dead across restarts
 	if a.Dead {

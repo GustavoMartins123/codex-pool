@@ -2207,6 +2207,10 @@ type AccountStats struct {
 	ResetCreditsAvailable     int               `json:"reset_credits_available"`
 	ResetCreditExpirations    []string          `json:"reset_credit_expirations,omitempty"`
 	ResetCreditsKnown         bool              `json:"reset_credits_known"`
+	BillingActiveUntil        string            `json:"billing_active_until,omitempty"`
+	BillingPeriod             string            `json:"billing_period,omitempty"`
+	BillingWillRenew          *bool             `json:"billing_will_renew,omitempty"`
+	BillingUnsupported        bool              `json:"billing_unsupported,omitempty"`
 
 	TokenPlanCredits      *QwenCreditSnapshot `json:"token_plan_credits,omitempty"`
 	TokenPlanCreditsError string              `json:"token_plan_credits_error,omitempty"`
@@ -2377,6 +2381,11 @@ func (h *proxyHandler) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 		}
 		scoreTooltip := scoreTooltipFromBreakdownLocked(acc, stats.GeneratedAt, breakdown)
 
+		billingUntil := ""
+		if !acc.codex.SubscriptionActiveUntil.IsZero() {
+			billingUntil = acc.codex.SubscriptionActiveUntil.UTC().Format(time.RFC3339)
+		}
+
 		as := AccountStats{
 			ID:                       hashAccountID(acc.ID),
 			Type:                     accType,
@@ -2416,6 +2425,10 @@ func (h *proxyHandler) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 			ScoreTooltip:             scoreTooltip,
 			ResetCreditsAvailable:    acc.codex.ResetCreditsAvailable,
 			ResetCreditsKnown:        !acc.codex.ResetCreditsRetrievedAt.IsZero(),
+			BillingActiveUntil:       billingUntil,
+			BillingPeriod:            acc.codex.SubscriptionBillingPeriod,
+			BillingWillRenew:         acc.codex.SubscriptionWillRenew,
+			BillingUnsupported:       acc.codex.SubscriptionUnsupported,
 			QuotaFamilies:            quotaFamilies,
 		}
 		for _, credit := range acc.codex.RateLimitResetCredits {

@@ -82,26 +82,38 @@ func (h *proxyHandler) handleCodexList(w http.ResponseWriter, r *http.Request) {
 	accounts := h.requestVisiblePool(r).allAccounts()
 
 	type accountInfo struct {
-		ID          string    `json:"id"`
-		PlanType    string    `json:"plan_type"`
-		Dead        bool      `json:"dead"`
-		Disabled    bool      `json:"disabled"`
-		CyberAccess bool      `json:"cyber_access,omitempty"`
-		ExpiresAt   time.Time `json:"expires_at,omitempty"`
-		LastRefresh time.Time `json:"last_refresh,omitempty"`
+		ID                 string    `json:"id"`
+		PlanType           string    `json:"plan_type"`
+		Dead               bool      `json:"dead"`
+		Disabled           bool      `json:"disabled"`
+		CyberAccess        bool      `json:"cyber_access,omitempty"`
+		BillingActiveUntil string    `json:"billing_active_until,omitempty"`
+		BillingPeriod      string    `json:"billing_period,omitempty"`
+		BillingWillRenew   *bool     `json:"billing_will_renew,omitempty"`
+		BillingUnsupported bool      `json:"billing_unsupported,omitempty"`
+		ExpiresAt          time.Time `json:"expires_at,omitempty"`
+		LastRefresh        time.Time `json:"last_refresh,omitempty"`
 	}
 
 	var result []accountInfo
 	for _, acc := range accounts {
 		if acc.Type == AccountTypeCodex {
+			billingUntil := ""
+			if !acc.codex.SubscriptionActiveUntil.IsZero() {
+				billingUntil = acc.codex.SubscriptionActiveUntil.UTC().Format(time.RFC3339)
+			}
 			result = append(result, accountInfo{
-				ID:          acc.ID,
-				PlanType:    acc.PlanType,
-				Dead:        acc.Dead,
-				Disabled:    acc.Disabled,
-				CyberAccess: acc.codex.CyberAccess,
-				ExpiresAt:   acc.ExpiresAt,
-				LastRefresh: acc.LastRefresh,
+				ID:                 acc.ID,
+				PlanType:           acc.PlanType,
+				Dead:               acc.Dead,
+				Disabled:           acc.Disabled,
+				CyberAccess:        acc.codex.CyberAccess,
+				BillingActiveUntil: billingUntil,
+				BillingPeriod:      acc.codex.SubscriptionBillingPeriod,
+				BillingWillRenew:   acc.codex.SubscriptionWillRenew,
+				BillingUnsupported: acc.codex.SubscriptionUnsupported,
+				ExpiresAt:          acc.ExpiresAt,
+				LastRefresh:        acc.LastRefresh,
 			})
 		}
 	}

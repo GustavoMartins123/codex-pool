@@ -154,6 +154,10 @@ export interface AccountStats {
   reset_credits_available?: number;
   reset_credit_expirations?: string[];
   reset_credits_known?: boolean;
+  billing_active_until?: string;
+  billing_period?: string;
+  billing_will_renew?: boolean;
+  billing_unsupported?: boolean;
   token_plan_credits?: TokenPlanCredits;
   token_plan_credits_error?: string;
   quota_families?: AccountQuotaFamily[];

@@ -130,6 +130,9 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .signal-main .inspector-reset-credits header,
 .signal-main .inspector-reset-credits > div,
 .signal-main .inspector-reset-credits > small,
+.signal-main .inspector-billing header,
+.signal-main .inspector-billing > div,
+.signal-main .inspector-billing > small,
 .signal-main .capacity-row small,
 .signal-main .capacity-provider small,
 .signal-main .evidence-row small,
@@ -561,6 +564,14 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .inspector-reset-credits .reset-consume button.confirm { background: var(--gold-hot); color: var(--void); }
 .inspector-reset-credits .reset-consume button:disabled { opacity: .45; cursor: not-allowed; }
 .inspector-reset-credits .reset-consume small { color: var(--muted); font-size: .6875rem; }
+.inspector-billing { margin-top: 24px; font-family: "IBM Plex Mono", monospace; }
+.inspector-billing header { min-height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: .75rem; }
+.inspector-billing header strong { color: var(--ink); font-size: .9rem; text-align: right; }
+.inspector-billing.warn header strong { color: var(--danger); }
+.inspector-billing.unknown header strong { color: var(--muted); }
+.inspector-billing > div { display: grid; gap: 5px; padding: 8px 0; color: var(--ink); font-size: .7rem; line-height: 1.5; }
+.inspector-billing > div span { overflow-wrap: anywhere; }
+.inspector-billing > small { display: block; color: var(--muted); font-size: .6875rem; }
 .inspector-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-top: 24px; }
 .operator-section { display: block; margin-top: 21px; }
 .operator-metrics { margin-top: 8px; }

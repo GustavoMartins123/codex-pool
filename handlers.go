@@ -74,6 +74,10 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		AccountVerificationURL  string      `json:"account_verification_url,omitempty"`
 		HealthError             string      `json:"health_error,omitempty"`
 		CyberAccess             bool        `json:"cyber_access,omitempty"`
+		BillingActiveUntil      string      `json:"billing_active_until,omitempty"`
+		BillingPeriod           string      `json:"billing_period,omitempty"`
+		BillingWillRenew        *bool       `json:"billing_will_renew,omitempty"`
+		BillingUnsupported      bool        `json:"billing_unsupported,omitempty"`
 		Inflight                int64       `json:"inflight"`
 		ExpiresAt               time.Time   `json:"expires_at,omitempty"`
 		LastRefresh             time.Time   `json:"last_refresh,omitempty"`
@@ -120,6 +124,13 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		healthError := a.HealthError
 		cyberAccess := a.codex.CyberAccess
+		billingUntil := ""
+		if !a.codex.SubscriptionActiveUntil.IsZero() {
+			billingUntil = a.codex.SubscriptionActiveUntil.UTC().Format(time.RFC3339)
+		}
+		billingPeriod := a.codex.SubscriptionBillingPeriod
+		billingWillRenew := a.codex.SubscriptionWillRenew
+		billingUnsupported := a.codex.SubscriptionUnsupported
 		expiresAt := a.ExpiresAt
 		lastRefresh := a.LastRefresh
 		penalty := a.Penalty
@@ -153,6 +164,10 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 			AccountVerificationURL:  accountVerificationURL,
 			HealthError:             healthError,
 			CyberAccess:             cyberAccess,
+			BillingActiveUntil:      billingUntil,
+			BillingPeriod:           billingPeriod,
+			BillingWillRenew:        billingWillRenew,
+			BillingUnsupported:      billingUnsupported,
 			Inflight:                atomic.LoadInt64(&a.Inflight),
 			ExpiresAt:               expiresAt,
 			LastRefresh:             lastRefresh,

@@ -6,7 +6,7 @@ import { Sparkline } from "../charts";
 import { type AccountStats, type AdminAccount, type PoolStats, type Provider } from "../types";
 import { type AccountSort, type AccountSortKey, loadStoredAccountSort, nextAccountSort, parseAccountSort, sortAccounts, storeAccountSort } from "../accountSort";
 import { queryValue, updateURL } from "../navigation";
-import { AccountQuotaWindows, AccountResetWindows, Instrument, QuotaFamilyBreakdown, ResetCreditExpirations, SignalSkeleton, WeeklyPace, accountThroughput, classNames, compact, focusedQuotaAccount, formatAPIValue, formatAdmission, formatTokens, money, providerDisplay, accountEmailLabel } from "../ui";
+import { AccountQuotaWindows, AccountResetWindows, CodexBillingCycle, Instrument, QuotaFamilyBreakdown, ResetCreditExpirations, SignalSkeleton, WeeklyPace, accountThroughput, classNames, compact, focusedQuotaAccount, formatAPIValue, formatAdmission, formatTokens, money, providerDisplay, accountEmailLabel } from "../ui";
 import { type ChangeEvent, type CSSProperties, type UIEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type AccountAction = "enable" | "disable" | "resurrect" | "refresh" | "consume-reset" | "delete";
@@ -444,6 +444,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                     )}
                   </section>
                 )}
+                {selectedAccount.type === "codex" && <CodexBillingCycle account={selectedAccount} />}
                 <div className="inspector-metrics">
                   <Instrument label="24h burn" value={formatTokens(accountThroughput(selectedAccount))} accent />
                   <Instrument label="Cache hit rate" value={`${selectedAccount.cache_hit_rate_pct.toFixed(1)}%`} />

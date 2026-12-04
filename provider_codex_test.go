@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,13 +56,13 @@ func TestCodexProviderNormalizeResponsesPaths(t *testing.T) {
 	provider := NewCodexProvider(base, base, base)
 
 	cases := map[string]string{
-		"/v1/responses":                      "/responses",
-		"/responses":                         "/responses",
-		"/v1/responses/compact":              "/responses/compact",
-		"/v1/responses/resp_123":             "/responses/resp_123",
-		"/v1/responses/resp_123/cancel":      "/responses/resp_123/cancel",
-		"/v1/responses/resp_123/input_items": "/responses/resp_123/input_items",
-		"/backend-api/codex/responses":       "/codex/responses",
+		"/v1/responses":                        "/responses",
+		"/responses":                           "/responses",
+		"/v1/responses/compact":                "/responses/compact",
+		"/v1/responses/resp_123":               "/responses/resp_123",
+		"/v1/responses/resp_123/cancel":        "/responses/resp_123/cancel",
+		"/v1/responses/resp_123/input_items":   "/responses/resp_123/input_items",
+		"/backend-api/codex/responses":         "/codex/responses",
 		"/backend-api/codex/responses/compact": "/codex/responses/compact",
 	}
 	for in, want := range cases {
@@ -159,5 +165,128 @@ func TestCodexProviderLoadAccountReadsCyberAccess(t *testing.T) {
 	}
 	if !acc.codex.CyberAccess {
 		t.Fatal("expected cyber access flag")
+	}
+}
+
+func codexSubscriptionIDToken(activeStart, activeUntil string) string {
+	auth := map[string]any{"chatgpt_plan_type": "plus"}
+	if activeStart != "" {
+		auth["chatgpt_subscription_active_start"] = activeStart
+	}
+	if activeUntil != "" {
+		auth["chatgpt_subscription_active_until"] = activeUntil
+	}
+	payload, _ := json.Marshal(map[string]any{"https://api.openai.com/auth": auth})
+	return "h." + base64.RawURLEncoding.EncodeToString(payload) + ".s"
+}
+
+func TestParseCodexClaimsReadsSubscriptionDates(t *testing.T) {
+	claims := parseCodexClaims(codexSubscriptionIDToken("2026-11-10T12:00:00Z", "2026-12-10T12:00:00Z"))
+	if got := claims.SubscriptionActiveStart.UTC().Format(time.RFC3339); got != "2026-11-10T12:00:00Z" {
+		t.Fatalf("SubscriptionActiveStart = %q", got)
+	}
+	if got := claims.SubscriptionActiveUntil.UTC().Format(time.RFC3339); got != "2026-12-10T12:00:00Z" {
+		t.Fatalf("SubscriptionActiveUntil = %q", got)
+	}
+
+	broken := parseCodexClaims(codexSubscriptionIDToken("", "not-a-date"))
+	if !broken.SubscriptionActiveUntil.IsZero() {
+		t.Fatalf("malformed claim should stay zero, got %v", broken.SubscriptionActiveUntil)
+	}
+}
+
+func TestCodexLoadAccountFillsSubscriptionFromClaims(t *testing.T) {
+	provider := NewCodexProvider(nil, nil, nil)
+	data, err := json.Marshal(map[string]any{"tokens": map[string]any{
+		"access_token":  jwtWithExp(time.Now().Add(time.Hour).Unix()),
+		"id_token":      codexSubscriptionIDToken("2026-11-10T12:00:00Z", "2026-12-10T12:00:00Z"),
+		"refresh_token": "refresh",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := provider.LoadAccount("plus.json", "plus.json", data)
+	if err != nil || acc == nil {
+		t.Fatalf("load: %v", err)
+	}
+	if acc.codex.SubscriptionActiveUntil.IsZero() || acc.codex.SubscriptionSource != "jwt" {
+		t.Fatalf("subscription not applied: until=%v source=%q", acc.codex.SubscriptionActiveUntil, acc.codex.SubscriptionSource)
+	}
+
+	plain, err := json.Marshal(map[string]any{"tokens": map[string]any{
+		"access_token":  jwtWithExp(time.Now().Add(time.Hour).Unix()),
+		"id_token":      jwtWithExp(time.Now().Add(time.Hour).Unix()),
+		"refresh_token": "refresh",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seat, err := provider.LoadAccount("seat.json", "seat.json", plain)
+	if err != nil || seat == nil {
+		t.Fatalf("load seat: %v", err)
+	}
+	if !seat.codex.SubscriptionActiveUntil.IsZero() || seat.codex.SubscriptionSource != "" {
+		t.Fatalf("token without claims should leave subscription empty: until=%v source=%q", seat.codex.SubscriptionActiveUntil, seat.codex.SubscriptionSource)
+	}
+}
+
+func TestCodexSubscriptionClaimsKeepAPIAuthority(t *testing.T) {
+	acc := &Account{}
+	apiUntil := time.Now().UTC().Add(10 * 24 * time.Hour).Truncate(time.Second)
+	renew := false
+	acc.codex.SubscriptionSource = "api"
+	acc.codex.SubscriptionActiveUntil = apiUntil
+	acc.codex.SubscriptionBillingPeriod = "month"
+	acc.codex.SubscriptionWillRenew = &renew
+
+	applyCodexSubscriptionClaims(acc, codexJWTClaims{SubscriptionActiveUntil: apiUntil.Add(-5 * 24 * time.Hour)})
+	if !acc.codex.SubscriptionActiveUntil.Equal(apiUntil) {
+		t.Fatalf("stale token overwrote endpoint date: %v", acc.codex.SubscriptionActiveUntil)
+	}
+
+	renewedUntil := apiUntil.Add(20 * 24 * time.Hour)
+	applyCodexSubscriptionClaims(acc, codexJWTClaims{SubscriptionActiveUntil: renewedUntil})
+	if !acc.codex.SubscriptionActiveUntil.Equal(renewedUntil) {
+		t.Fatalf("newer token date not applied: %v", acc.codex.SubscriptionActiveUntil)
+	}
+	if acc.codex.SubscriptionSource != "api" || acc.codex.SubscriptionBillingPeriod != "month" || acc.codex.SubscriptionWillRenew == nil || *acc.codex.SubscriptionWillRenew {
+		t.Fatalf("endpoint metadata lost: source=%q period=%q renew=%v", acc.codex.SubscriptionSource, acc.codex.SubscriptionBillingPeriod, acc.codex.SubscriptionWillRenew)
+	}
+}
+
+func TestCodexRefreshAppliesSubscriptionClaims(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "plus.json")
+	data, err := json.Marshal(map[string]any{"tokens": map[string]any{
+		"access_token":  jwtWithExp(time.Now().Add(time.Hour).Unix()),
+		"id_token":      jwtWithExp(time.Now().Add(time.Hour).Unix()),
+		"refresh_token": "refresh",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base, _ := url.Parse("https://auth.example")
+	provider := NewCodexProvider(base, base, base)
+	acc, err := provider.LoadAccount(filepath.Base(file), file, data)
+	if err != nil || acc == nil {
+		t.Fatalf("load: %v", err)
+	}
+	acc.vault = plainTestVault()
+
+	refreshed := codexSubscriptionIDToken("2026-11-10T12:00:00Z", "2026-12-10T12:00:00Z")
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, _ := json.Marshal(map[string]string{"access_token": jwtWithExp(time.Now().Add(2 * time.Hour).Unix()), "id_token": refreshed})
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+	})
+	if err := provider.RefreshToken(context.Background(), acc, transport); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if got := acc.codex.SubscriptionActiveUntil.UTC().Format(time.RFC3339); got != "2026-12-10T12:00:00Z" {
+		t.Fatalf("refreshed subscription until = %q", got)
+	}
+	if acc.codex.SubscriptionSource != "jwt" {
+		t.Fatalf("source = %q, want jwt", acc.codex.SubscriptionSource)
 	}
 }
