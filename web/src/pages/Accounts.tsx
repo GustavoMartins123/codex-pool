@@ -524,7 +524,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                 </div>
                 {selectedAdmin ? (
                   <>
-                    <span className="inspector-code operator-section">Operator controls · {selectedAdmin.id}</span>
+                    <span className="inspector-code operator-section">{operator ? "Operator controls" : "Account controls"} · {selectedAdmin.id}</span>
                     <div className="inspector-metrics operator-metrics">
                       <Instrument label="Score" value={selectedAdmin.score.toFixed(2)} accent />
                       <Instrument label="Penalty" value={selectedAdmin.penalty.toFixed(1)} danger={selectedAdmin.penalty > 2} />
