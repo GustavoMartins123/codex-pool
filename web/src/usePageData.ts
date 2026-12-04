@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { loadAdminAccounts, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
+import { loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
 import type { View } from "./navigation";
 import { ResponseVersion } from "./response-version";
 import type { AdminAccount, ModelDescriptor, PassportPrincipal, PoolStats, RecentError, SignalAnalytics } from "./types";
@@ -13,8 +13,11 @@ type PageData =
 type Snapshot = { scope: string; data: PageData | null; loading: boolean; error: string };
 
 export function usePageData(view: View, principal: PassportPrincipal | null, enabled: boolean) {
-  const managed = enabled && principal?.kind === "operator" && principal.status === "active"
-    && (view === "pulse" || view === "insights" || view === "accounts" || view === "models");
+  // Members share the accounts view; the server scopes it to the accounts they own.
+  const managed = enabled && principal?.status === "active" && (
+    principal.kind === "operator" && (view === "pulse" || view === "insights" || view === "accounts" || view === "models")
+    || principal.kind === "member" && view === "accounts"
+  );
   const scope = managed ? JSON.stringify([principal.id, view]) : null;
   const activeScope = useRef<string | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -44,7 +47,7 @@ export function usePageData(view: View, principal: PassportPrincipal | null, ena
           break;
         }
         case "accounts": {
-          const [stats, accounts] = await Promise.all([loadPoolStats(controller.signal), loadAdminAccounts(controller.signal)]);
+          const [stats, accounts] = await Promise.all([loadAccountTableStats(controller.signal), loadAccountTable(controller.signal)]);
           data = { view, stats, accounts };
           break;
         }

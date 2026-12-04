@@ -232,8 +232,12 @@ func (h *proxyHandler) handleCodexRelogin(w http.ResponseWriter, r *http.Request
 		httpwire.RespondJSONError(w, http.StatusNotFound, "codex account not found: "+accountID)
 		return
 	}
-	if h.pool.accountAuthority != nil {
-		if err := h.pool.accountAuthority.authorizeAccount(providerContributionActor(r), target, "manage"); err != nil {
+	authority := h.passport
+	if authority == nil {
+		authority = h.pool.accountAuthority
+	}
+	if authority != nil {
+		if err := authority.authorizeAccount(providerContributionActor(r), target, "manage"); err != nil {
 			httpwire.RespondJSONError(w, 403, "account management denied")
 			return
 		}

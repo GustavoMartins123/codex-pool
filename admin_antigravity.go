@@ -289,6 +289,12 @@ func (h *proxyHandler) handleAntigravityRelogin(w http.ResponseWriter, r *http.R
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "selected account is not Antigravity")
 		return
 	}
+	if h.passport != nil {
+		if err := h.passport.authorizeAccount(providerContributionActor(r), target, "manage"); err != nil {
+			httpwire.RespondJSONError(w, http.StatusForbidden, "account management denied")
+			return
+		}
+	}
 	h.startAntigravityOAuth(w, r, accountID)
 }
 
@@ -328,7 +334,7 @@ func (h *proxyHandler) handleAntigravityExchange(w http.ResponseWriter, r *http.
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid or expired OAuth session")
 		return
 	}
-	if session.ReloginAccountID != "" && !strings.HasPrefix(r.URL.Path, "/admin/antigravity/") {
+	if session.ReloginAccountID != "" && !strings.HasPrefix(r.URL.Path, "/admin/antigravity/") && r.URL.Path != "/api/account-relogin/antigravity/exchange" {
 		httpwire.RespondJSONError(w, http.StatusForbidden, "relogin session requires operator access")
 		return
 	}

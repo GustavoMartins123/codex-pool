@@ -50,6 +50,7 @@ func (h *proxyRoutes) newHTTPApp() *httpapi.App {
 	}
 	h.registerPassportRoutes(register)
 	h.registerPoolRoutes(register)
+	h.registerAccountTableRoutes(register)
 	h.registerAdminRoutes(register)
 	h.registerSetupRoutes(register)
 	return app

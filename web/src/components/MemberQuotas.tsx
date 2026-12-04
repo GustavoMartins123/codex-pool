@@ -12,7 +12,7 @@ function QuotaWindow({ label, window, total }: { label: string; window: MemberQu
   </> : <p>Quota unavailable <small>No recent percentage reported by the provider.</small></p>}</div>;
 }
 
-export function MemberAccounts() {
+export function MemberQuotas() {
   const [models, setModels] = useState<MemberModelQuota[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -49,8 +49,8 @@ export function MemberAccounts() {
   }, [refresh]);
   const providers = [...new Set(models?.map(model => model.provider))];
   const shown = models?.filter(model => !provider || model.provider === provider);
-  return <section className="view-stack member-accounts">
-    <div className="view-title"><h1>Accounts</h1><button className="quiet-button" disabled={loading} onClick={() => void refresh()}>Refresh quotas</button></div>
+  return <section className="view-stack member-accounts" aria-labelledby="member-quota-heading">
+    <header className="section-heading"><div><h2 id="member-quota-heading">Available quota</h2></div><button className="quiet-button" disabled={loading} onClick={() => void refresh()}>Refresh quotas</button></header>
     <p>Available quota for your permitted models. Percentages are averages across shared accounts that reported recent data. Models from the same provider may share quota; this is not a personal budget.</p>
     {error && <div className="signal-error" role="alert">{error}</div>}
     {loading && <p role="status">Checking your access and quotas…</p>}

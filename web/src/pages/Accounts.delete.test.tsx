@@ -80,7 +80,7 @@ it("posts the delete mutation with the operator CSRF token", async () => {
 
   expect(result.status).toBe("deleted");
   const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-  expect(url).toBe("/admin/accounts/pool-codex/delete");
+  expect(url).toBe("/api/account-table/pool-codex/delete");
   expect(init.method).toBe("POST");
   expect(init.credentials).toBe("same-origin");
   expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBe("operator-csrf");

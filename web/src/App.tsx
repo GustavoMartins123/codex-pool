@@ -14,7 +14,6 @@ const SetupPage = lazy(() => import("./pages/Setup").then(module => ({ default: 
 const Passes = lazy(() => import("./pages/Passes").then(module => ({ default: module.Passes })));
 const PassportConsole = lazy(() => import("./pages/Console").then(module => ({ default: module.PassportConsole })));
 const Accounts = lazy(() => import("./pages/Accounts").then(module => ({ default: module.Accounts })));
-const MemberAccounts = lazy(() => import("./pages/MemberAccounts").then(module => ({ default: module.MemberAccounts })));
 const Models = lazy(() => import("./pages/Models").then(module => ({ default: module.Models })));
 const Runners = lazy(() => import("./pages/Runners").then(module => ({ default: module.Runners })));
 const Conversations = lazy(() => import("./pages/Conversations").then(module => ({ default: module.Conversations })));
@@ -158,19 +157,19 @@ export function App() {
               {view === "mine" && <PassportMine principal={passport} onPrincipal={setPassport} />}
               {view === "passes" && passport && passport.kind !== "guest" && <Passes operator={passport.kind === "operator"} />}
               {view === "console" && passport && passport.kind === "operator" && <PassportConsole principal={passport} />}
-              {view === "accounts" && passport.kind === "member" && <MemberAccounts key={passport.id} />}
               {view === "accounts" && data?.view === "accounts" && (
                 <Accounts
                   stats={data.stats}
                   adminAccounts={data.accounts}
                   operator={passport.kind === "operator"}
+                  canContribute={passport.kind === "operator" || Boolean(passport.can_contribute)}
                   onAccountsChanged={async () => {
                     if (!await refresh()) throw new Error("Unable to refresh pool accounts");
                   }}
                 />
               )}
               {view === "models" && data?.view === "models" && <Models models={data.models} onVerified={refresh} />}
-              {(view === "accounts" || view === "models") && passport.kind === "operator" && !data && <p role="status">Loading page data…</p>}
+              {((view === "accounts" && passport.kind !== "guest") || (view === "models" && passport.kind === "operator")) && !data && <p role="status">Loading page data…</p>}
               {view === "runners" && passport && passport.kind !== "guest" && <Runners />}
               {view === "conversations" && passport && passport.kind !== "guest" && <Conversations />}
               {view === "setup" && <SetupPage />}
