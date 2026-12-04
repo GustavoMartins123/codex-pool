@@ -32,7 +32,7 @@ const probeAdminAccount = (id, type, canVerify) => ({
   can_manage: true, can_verify: canVerify, id, public_id: `public-${id}`, type, plan_type: 'pro',
   disabled: false, dead: false, inflight: 0, penalty: 0, score: 1, is_primary: false, usage: {}, totals: {},
 });
-const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width: 1365, height: 1000 }) => {
+const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width: 1365, height: 1000 }, ready = 'h1') => {
   const page = await browser.newPage();
   await page.emulateTimezone('America/Los_Angeles');
   await page.setViewport(viewport);
@@ -41,6 +41,11 @@ const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width
   let owned = ownMode ? [{ id: mode === 'my-qwen-link' ? 'private-qwen' : 'private-kimi', provider: mode === 'my-qwen-link' ? 'qwen' : 'kimi', status: 'active', state: 'ready', revision: 2 }] : [];
   let poolStats = stats;
   let adminRows = [];
+  const ownedRows = () => owned.filter(account => account.status === 'active').map(account => ({ ...probeAdminAccount(account.id, account.provider, false), owned: true }));
+  const ownedStats = () => {
+    const active = owned.filter(account => account.status === 'active');
+    return { ...stats, total_accounts: active.length, active_accounts: active.length, accounts: active.map(account => probeAccountStats(account.id, account.provider)) };
+  };
   if (mode === 'verify-probe') {
     adminRows = [probeAdminAccount('pool-codex', 'codex', true), probeAdminAccount('pool-xiaomi', 'xiaomi', false)];
     poolStats = { ...stats, total_accounts: 2, active_accounts: 2, accounts: [probeAccountStats('pool-codex', 'codex'), probeAccountStats('pool-xiaomi', 'xiaomi')] };
@@ -102,13 +107,26 @@ const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width
     else if (url.pathname === '/api/auth/join') body = { switch_required: true, current: principal };
     else if (url.pathname === '/api/auth/config') body = { operator_exists: true, legacy_signup: true };
     else if (url.pathname === '/api/auth/recover/status') body = { valid: true, expires_at: new Date(Date.now() + 600000).toISOString() };
-    else if (url.pathname === '/admin/accounts') body = adminRows;
-    else if (url.pathname === '/admin/accounts/verify') {
+    // The accounts view reads one caller-scoped table: members get the accounts they own.
+    else if (url.pathname === '/api/account-table') {
+      body = ownMode ? ownedRows() : adminRows;
+      if (mode === 'my-unavailable') { status = 503; body = { error: 'Account authority unavailable' }; }
+    }
+    else if (url.pathname === '/api/account-table/stats') body = ownMode ? ownedStats() : poolStats;
+    else if (url.pathname === '/api/account-table/verify') {
       assert.equal(request.method(), 'POST');
       assert.equal(request.headers()['x-csrf-token'], 'browser-fixture');
       body = { accounts: adminRows.filter(row => row.can_verify).map(row => ({ account_id: row.id, status: 'healthy', checked_at: '2026-11-16T12:00:00Z' })) };
     }
-    else if (url.pathname.startsWith('/admin/accounts/') && url.pathname.endsWith('/verify')) {
+    else if (url.pathname.startsWith('/api/account-table/') && url.pathname.endsWith('/delete')) {
+      assert.equal(request.method(), 'POST');
+      assert.equal(request.headers()['x-csrf-token'], 'browser-fixture');
+      const id = url.pathname.split('/')[3];
+      assert.ok(owned.some(account => account.id === id));
+      owned = owned.filter(account => account.id !== id);
+      body = { id, status: 'deleted' };
+    }
+    else if (url.pathname.startsWith('/api/account-table/') && url.pathname.endsWith('/verify')) {
       assert.equal(request.method(), 'POST');
       assert.equal(request.headers()['x-csrf-token'], 'browser-fixture');
       const id = url.pathname.split('/')[3];
@@ -129,16 +147,6 @@ const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width
       body = { id, setup_urls: { codex: `${origin}/config/codex/fixture-${id}` }, nonce_expires_at: '2099-01-01T00:00:00Z' };
     }
     else if (url.pathname === '/api/me/usage' || url.pathname.endsWith('/usage')) body = { hourly: mode === 'chart-data' ? [0, 1, 2].map(i => ({ hour: `2026-09-30T${12+i}:00:00Z`, billable_tokens: (i+1)*100, api_equivalent_cost_usd: .01 })) : [] };
-    else if (url.pathname === '/api/me/accounts') {
-      body = owned;
-      if (mode === 'my-unavailable') { status = 503; body = { error: 'Account authority unavailable' }; }
-    }
-    else if (url.pathname.startsWith('/api/me/accounts/')) {
-      assert.equal(request.headers()['x-csrf-token'], 'browser-fixture');
-      assert.equal(JSON.parse(request.postData()).revision, 2);
-      if (mode === 'my-conflict') { status = 409; body = { error: { code: 'account_revision_conflict', message: 'Account changed; reload before withdrawing' } }; }
-      else { owned = owned.map(account => ({ ...account, status: 'withdrawn', state: 'withdrawn', revision: 3 })); body = { status: 'withdrawn' }; }
-    }
     else if (url.pathname === '/api/pool/accounts/kimi/add' && mode === 'my-create') {
       assert.equal(request.headers()['x-csrf-token'], 'browser-fixture');
       owned.push({ id: 'new-private-kimi', provider: 'kimi', status: 'active', state: 'ready', revision: 2 });
@@ -323,8 +331,15 @@ const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width
     await request.respond({ status, contentType: 'application/json', body: JSON.stringify(body) });
   });
   await page.goto(origin + path);
-  await page.waitForSelector('h1');
+  await page.waitForSelector(ready);
   return { page, errors, qwenRequests, exportRequests, eventsRequests, historyRequests, agentMutations };
+};
+// The inspector keeps the governance panel open after a save; close it so the
+// next step reopens a freshly loaded form.
+const closeGovernanceAfterSave = async (page) => {
+  await page.waitForFunction(() => [...document.querySelectorAll('.account-inspector .governance-panel [role=status]')].some(node => /saved|created|updated|revoked/.test(node.textContent)));
+  await page.click('.account-inspector .governance-panel > button');
+  await page.waitForFunction(() => document.querySelector('.account-inspector .governance-panel > button')?.getAttribute('aria-expanded') === 'false');
 };
 const clickText = async (page, selector, text) => {
   await page.waitForFunction((selector, text) => [...document.querySelectorAll(selector)].some(el => el.textContent.trim() === text), {}, selector, text);
@@ -362,8 +377,9 @@ try {
     assert.deepEqual(errors, []); await page.close();
   });
   await check('members can inspect operator activations on their private accounts', async () => {
-    const { page, errors } = await open('/?view=mine', 'my-operator-access');
-    await clickText(page, 'button', 'Operator access');
+    const { page, errors } = await open('/?view=accounts&account=private-kimi', 'my-operator-access');
+    await page.waitForSelector('.account-inspector');
+    await clickText(page, '.account-inspector button', 'Operator access');
     await page.waitForFunction(() => document.body.textContent.includes('Operator support-operator'));
     assert.ok(await page.evaluate(() => document.body.textContent.includes('Support investigation')));
     assert.equal(await page.$$eval('button', nodes => nodes.some(button => button.textContent === 'Activate my access')), false);
@@ -471,8 +487,8 @@ try {
     await page.close();
   });
   await check('Qwen API key stays separate from browser sign-in and adds a private account', async () => {
-    const { page, errors, qwenRequests } = await open('/?view=mine', 'my-qwen-key');
-    await clickText(page, '.mine-accounts button', 'Add account');
+    const { page, errors, qwenRequests } = await open('/?view=accounts', 'my-qwen-key');
+    await clickText(page, '.account-title-actions button', 'Add account');
     await clickText(page, '.contribution-providers button', 'Qwen');
     await page.waitForSelector('.contribution-oauth .oauth-launch');
     assert.equal(await page.$('.contribution-dialog input'), null);
@@ -487,13 +503,13 @@ try {
     }
     await page.type('.contribution-dialog input[type=password]', 'sk-sp-browser-fixture');
     await page.click('.contribution-dialog .gold-button');
-    await page.waitForFunction(() => !document.querySelector('.contribution-dialog') && document.querySelector('.mine-accounts')?.textContent.includes('private-qwen'));
+    await page.waitForFunction(() => !document.querySelector('.contribution-dialog') && document.querySelector('.account-table')?.textContent.includes('private-qwen'));
     assert.deepEqual(qwenRequests.map(request => request.path), ['/api/pool/accounts/qwen/add']);
     assert.deepEqual(errors, []); await page.close();
   });
   await check('Qwen browser authorization adds models and displays proportional automatic credits', async () => {
-    const { page, errors, qwenRequests } = await open('/?view=mine', 'my-qwen-browser');
-    await clickText(page, '.mine-accounts button', 'Add account');
+    const { page, errors, qwenRequests } = await open('/?view=accounts', 'my-qwen-browser');
+    await clickText(page, '.account-title-actions button', 'Add account');
     await clickText(page, '.contribution-providers button', 'Qwen');
     const popupOpened = new Promise(resolve => page.once('popup', resolve));
     await page.click('.contribution-oauth .oauth-launch');
@@ -507,18 +523,19 @@ try {
     await page.waitForSelector('.contribution-dialog input[type=password]');
     await page.type('.contribution-dialog input[type=password]', 'sk-sp-browser-fixture');
     await page.click('.contribution-dialog .gold-button');
-    await page.waitForFunction(() => !document.querySelector('.contribution-dialog') && document.querySelector('.mine-accounts')?.textContent.includes('private-qwen'));
-    await clickText(page, 'button', 'Manage Token Plan credits');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts')?.textContent.includes('25.0%'));
-    assert.ok(await page.$eval('.mine-accounts', element => element.textContent.includes('Automatic balance')));
+    await page.waitForFunction(() => !document.querySelector('.contribution-dialog') && document.querySelector('.account-table')?.textContent.includes('private-qwen'));
+    await page.evaluate(() => [...document.querySelectorAll('.account-row')].find(row => row.textContent.includes('private-qwen')).click());
+    await clickText(page, '.account-inspector button', 'Manage Token Plan credits');
+    await page.waitForFunction(() => document.querySelector('.account-inspector')?.textContent.includes('25.0%'));
+    assert.ok(await page.$eval('.account-inspector', element => element.textContent.includes('Automatic balance')));
     assert.equal(await page.$$eval('label > span', labels => labels.some(label => label.textContent.includes('AccessKey'))), false);
     assert.equal(qwenRequests.some(request => request.path.endsWith('/login/complete')), true);
     assert.equal(qwenRequests.some(request => request.path.endsWith('/qwen/add')), false);
     assert.deepEqual(errors, []); await page.close();
   });
   await check('Qwen API key accounts link Cloud credits without entering Cloud credentials', async () => {
-    const { page, errors, qwenRequests } = await open('/?view=mine', 'my-qwen-link');
-    await clickText(page, 'button', 'Manage Token Plan credits');
+    const { page, errors, qwenRequests } = await open('/?view=accounts&account=private-qwen', 'my-qwen-link');
+    await clickText(page, '.account-inspector button', 'Manage Token Plan credits');
     await page.waitForSelector('.qwen-token-plan-fields select');
     await page.select('.qwen-token-plan-fields select', 'personal_browser');
     const popupOpened = new Promise(resolve => page.once('popup', resolve));
@@ -528,9 +545,9 @@ try {
     await popup.close();
     await page.type('.contribution-oauth input', 'http://127.0.0.1:12345/cli/callback?code=fixture&state=fixture');
     await clickText(page, 'button', 'Confirm Alibaba Cloud authorization');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts')?.textContent.includes('25.0%'));
+    await page.waitForFunction(() => document.querySelector('.account-inspector')?.textContent.includes('25.0%'));
     assert.equal(await page.$('.contribution-oauth input'), null);
-    assert.ok(await page.$eval('.mine-accounts', element => element.textContent.includes('Alibaba Cloud account linked.')));
+    assert.ok(await page.$eval('.account-inspector', element => element.textContent.includes('Alibaba Cloud account linked.')));
     assert.deepEqual(qwenRequests.find(request => request.path.endsWith('/login/init')).body, { account_id: 'private-qwen' });
     assert.equal(qwenRequests.some(request => request.path.endsWith('/login/complete') || request.path.endsWith('/qwen/add')), false);
     await clickText(page, 'button', 'Refresh Cloud balance');
@@ -539,16 +556,16 @@ try {
     assert.deepEqual(errors, []); await page.close();
   });
   await check('Qwen key and browser failures keep the dialog open with explicit errors', async () => {
-    const { page, errors } = await open('/?view=mine', 'my-qwen-key-error');
-    await clickText(page, '.mine-accounts button', 'Add account');
+    const { page, errors } = await open('/?view=accounts', 'my-qwen-key-error');
+    await clickText(page, '.account-title-actions button', 'Add account');
     await clickText(page, '.contribution-providers button', 'Qwen API key');
     await page.type('.contribution-dialog input[type=password]', 'sk-sp-browser-fixture');
     await page.click('.contribution-dialog .gold-button');
     await page.waitForSelector('.contribution-dialog [role=alert]');
     assert.equal(await page.$eval('.contribution-dialog input', input => input.value), 'sk-sp-browser-fixture');
     assert.deepEqual(errors, []); await page.close();
-    const { page: unavailable, errors: loginErrors } = await open('/?view=mine', 'my-qwen-login-error');
-    await clickText(unavailable, '.mine-accounts button', 'Add account');
+    const { page: unavailable, errors: loginErrors } = await open('/?view=accounts', 'my-qwen-login-error');
+    await clickText(unavailable, '.account-title-actions button', 'Add account');
     await clickText(unavailable, '.contribution-providers button', 'Qwen');
     await unavailable.click('.contribution-oauth .oauth-launch');
     await unavailable.waitForFunction(() => document.querySelector('.contribution-dialog [role=alert]')?.textContent.includes('Too many pending Qwen logins'));
@@ -741,53 +758,48 @@ try {
     assert.equal(await page.$eval('.live-status', el => el.textContent), 'disconnected');
     assert.deepEqual(errors, []); await page.close();
   });
-  await check('private account contribution and withdrawal work for members', async () => {
-    const { page, errors } = await open('/?view=mine', 'my-create');
-    await page.waitForSelector('.mine-accounts');
-    await clickText(page, '.mine-accounts button', 'Add account');
+  await check('members add and delete their own accounts from the accounts table', async () => {
+    const { page, errors } = await open('/?view=accounts', 'my-create');
+    await page.waitForSelector('.account-table');
+    assert.equal(await page.$$eval('button', nodes => nodes.some(node => ['Reload pool', 'Export accounts', 'Import accounts'].includes(node.textContent))), false);
+    await clickText(page, '.account-title-actions button', 'Add account');
     await clickText(page, '.contribution-providers button', 'Kimi');
     await page.type('.contribution-field input', 'synthetic-private-key');
     await page.click('.contribution-dialog .gold-button');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts').textContent.includes('new-private-kimi'));
+    await page.waitForFunction(() => document.querySelector('.account-table').textContent.includes('new-private-kimi'));
     await page.waitForFunction(() => !document.querySelector('.contribution-dialog'));
-    await page.click('.mine-accounts .danger-action');
-    await clickText(page, '.mine-accounts button', 'Confirm withdrawal');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts').textContent.includes('withdrawn'));
-    assert.equal(await page.$$eval('.mine-accounts .danger-action', nodes => nodes.length), 0);
+    await page.evaluate(() => [...document.querySelectorAll('.account-row')].find(row => row.textContent.includes('new-private-kimi')).click());
+    await clickText(page, '.account-inspector button', 'Delete account');
+    await clickText(page, '.account-inspector button', 'Confirm delete');
+    await page.waitForFunction(() => document.querySelector('.account-message')?.textContent.includes('new-private-kimi deleted') && !document.querySelector('.account-table').textContent.includes('new-private-kimi'));
+    assert.ok(await page.$eval('.account-table', el => el.textContent.includes('private-kimi')));
     assert.deepEqual(errors, []);
     await page.close();
   });
-  await check('private account conflicts and authority failures remain explicit', async () => {
-    const { page } = await open('/?view=mine', 'my-conflict');
-    await page.waitForSelector('.mine-accounts .danger-action');
-    await page.click('.mine-accounts .danger-action');
-    await clickText(page, '.mine-accounts button', 'Confirm withdrawal');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts [role=alert]')?.textContent.includes('Account changed'));
-    assert.ok(await page.$eval('.mine-accounts', el => el.textContent.includes('private-kimi')));
-    await page.close();
-    const { page: unavailable } = await open('/?view=mine', 'my-unavailable');
-    await unavailable.waitForSelector('.mine-accounts [role=alert]');
-    assert.equal(await unavailable.$eval('.mine-accounts', el => el.textContent.includes('No provider accounts yet.')), false);
+  await check('member account authority failures remain explicit', async () => {
+    const { page: unavailable } = await open('/?view=accounts', 'my-unavailable', undefined, '[role=alert]');
+    await unavailable.waitForFunction(() => document.querySelector('[role=alert]')?.textContent.includes('Account authority unavailable'));
+    assert.equal(await unavailable.evaluate(() => document.body.textContent.includes('You have not added any accounts yet.')), false);
     await unavailable.close();
   });
   await check('private account list fits mobile and respects contribution permission', async () => {
-    const { page } = await open('/?view=mine', 'my-disabled');
-    await page.waitForSelector('.mine-accounts .client-card');
-    assert.equal(await page.$$eval('.mine-accounts button', nodes => nodes.some(el => el.textContent === 'Add account')), false);
+    const { page } = await open('/?view=accounts', 'my-disabled');
+    await page.waitForFunction(() => document.querySelector('.account-table')?.textContent.includes('private-kimi'));
+    assert.equal(await page.$$eval('button', nodes => nodes.some(el => el.textContent === 'Add account')), false);
     for (const width of [390, 768, 1365]) {
       await page.setViewport({ width, height: 900 });
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `My accounts overflows at ${width}px`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Member accounts overflow at ${width}px`);
     }
     await page.close();
   });
   await check('persistent controls save and fit mobile', async () => {
-    const { page, errors } = await open('/?view=mine', 'my-controls');
+    const { page, errors } = await open('/?view=accounts&account=private-kimi', 'my-controls');
     await clickText(page, 'button', 'Controls and sharing');
     await page.waitForSelector('.governance-form select');
     await page.select('.governance-form select', 'draining');
     await page.type('.governance-form input[maxlength="240"]', 'Finish active conversations');
     await clickText(page, 'button', 'Save account controls');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts .governance-panel button')?.getAttribute('aria-expanded') === 'false');
+    await closeGovernanceAfterSave(page);
     await clickText(page, 'button', 'Controls and sharing');
     await page.waitForSelector('.governance-form select');
     assert.equal(await page.$eval('.governance-form select', el => el.value), 'draining');
@@ -795,7 +807,7 @@ try {
     assert.deepEqual(errors, []); await page.close();
   });
   await check('sharing loads and updates a saved grant and requires confirmation to revoke', async () => {
-    const { page, errors } = await open('/?view=mine', 'my-sharing');
+    const { page, errors } = await open('/?view=accounts&account=private-kimi', 'my-sharing');
     await clickText(page, 'button', 'Controls and sharing'); await clickText(page, 'button', 'Sharing');
     await page.waitForSelector('.governance-form input[type="datetime-local"]');
     await page.waitForSelector('.grant-save-actions button');
@@ -816,7 +828,7 @@ try {
     assert.ok(await page.$eval('.grant-save-help', el => el.textContent.includes('Ready to save this account grant.')));
     await page.$eval('.grant-save-actions button', el => el.scrollIntoView({ block: 'center' }));
     await page.click('.grant-save-actions button');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts .governance-panel button')?.getAttribute('aria-expanded') === 'false');
+    await closeGovernanceAfterSave(page);
     await clickText(page, 'button', 'Controls and sharing'); await clickText(page, 'button', 'Sharing');
     await clickText(page, 'button', 'Edit account access');
     await page.waitForFunction(() => document.querySelector('.governance-form input[aria-label="kimi-k2.5"]').checked);
@@ -828,7 +840,7 @@ try {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await page.click('.grant-save-actions button');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts .governance-panel button')?.getAttribute('aria-expanded') === 'false');
+    await closeGovernanceAfterSave(page);
     await clickText(page, 'button', 'Controls and sharing'); await clickText(page, 'button', 'Sharing');
     await clickText(page, 'button', 'Edit account access');
     await page.waitForFunction(() => [...document.querySelectorAll('.governance-form label')].find(el => el.firstChild?.textContent === 'Daily requests')?.querySelector('input').value === '200');
@@ -854,7 +866,7 @@ try {
     await clickText(page, 'button', 'Revoke grant');
     assert.equal(await page.$$eval('.governance-form span', nodes => nodes.some(el => el.textContent === 'Revoked')), false);
     await clickText(page, 'button', 'Confirm revoke');
-    await page.waitForFunction(() => document.querySelector('.mine-accounts .governance-panel button')?.getAttribute('aria-expanded') === 'false');
+    await closeGovernanceAfterSave(page);
     await clickText(page, 'button', 'Controls and sharing'); await clickText(page, 'button', 'Sharing');
     await page.waitForFunction(() => document.querySelector('.governance-form')?.textContent.includes('Revoked'));
     assert.deepEqual(errors, []); await page.close();
