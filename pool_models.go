@@ -360,13 +360,40 @@ func servePoolModels(w http.ResponseWriter, pools ...*poolState) {
 
 func serveClientPoolModels(w http.ResponseWriter, pool *poolState) {
 	models := poolModelsForClients(pool)
+	clearClientModelCapacity(models)
+	httpwire.RespondJSON(w, map[string]any{"schema_version": poolModelsSchemaVersion, "models": models})
+}
+
+// clearClientModelCapacity drops the account counts and quota a member
+// catalog does not show.
+func clearClientModelCapacity(models []poolModelDescriptor) {
 	for i := range models {
 		models[i].SupportingAccounts = 0
 		models[i].AvailableAccounts = 0
 		models[i].QuotaRemaining = nil
 		models[i].NextResetAt = nil
 	}
-	httpwire.RespondJSON(w, map[string]any{"schema_version": poolModelsSchemaVersion, "models": models})
+}
+
+// withUnavailableCatalogModels adds every model of catalog that models lacks,
+// marked unavailable with no accounts, so a catalog view lists each provider
+// the pool supports and not only those the viewer has accounts for.
+func withUnavailableCatalogModels(models, catalog []poolModelDescriptor) []poolModelDescriptor {
+	listed := make(map[string]bool, len(models))
+	for _, model := range models {
+		listed[model.Provider+"\x00"+model.ID] = true
+	}
+	for _, model := range catalog {
+		if model.Provider == "pool" || listed[model.Provider+"\x00"+model.ID] {
+			continue
+		}
+		model.SupportingAccounts, model.AvailableAccounts, model.AvailableNow = 0, 0, false
+		model.QuotaRemaining, model.NextResetAt, model.Stale = nil, nil, false
+		model.CodexCatalogEntry = nil
+		listed[model.Provider+"\x00"+model.ID] = true
+		models = append(models, model)
+	}
+	return models
 }
 
 func serveUnifiedOpenAIModels(w http.ResponseWriter, pools ...*poolState) {

@@ -254,11 +254,22 @@ func (h *proxyHandler) handlePoolCatalog(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if h.isOperatorRequest(r) {
+	complete := r.URL.Query().Get("complete") == "1"
+	if h.isOperatorRequest(r) && !complete {
 		servePoolModels(w, visible)
-	} else {
-		serveClientPoolModels(w, visible)
+		return
 	}
+	if !complete {
+		serveClientPoolModels(w, visible)
+		return
+	}
+	// The built-in catalog plus the models accounts the viewer cannot see
+	// have discovered; their capacity is cleared.
+	models := withUnavailableCatalogModels(poolModelsForClients(visible), poolModelDescriptors(h.pool))
+	if !h.isOperatorRequest(r) {
+		clearClientModelCapacity(models)
+	}
+	httpwire.RespondJSON(w, map[string]any{"schema_version": poolModelsSchemaVersion, "models": models})
 }
 
 func (h *proxyRoutes) registerSetupRoutes(register httpRouteRegister) {
