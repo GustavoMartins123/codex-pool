@@ -55,7 +55,7 @@ export function usePageData(view: View, principal: PassportPrincipal | null, ena
           break;
         }
         case "models": {
-          const catalog = await loadModelCatalog(controller.signal);
+          const catalog = await loadModelCatalog(controller.signal, { complete: true });
           data = { view, models: catalog.models };
           break;
         }

@@ -220,8 +220,9 @@ export async function loadRecentErrors(signal?: AbortSignal): Promise<RecentErro
   return result.errors;
 }
 
-export async function loadModelCatalog(signal?: AbortSignal): Promise<ModelCatalog> {
-  const catalog = await decode<ModelCatalog>(await fetch("/api/pool/catalog", { credentials: "same-origin", cache: "no-store", signal }));
+// complete also lists built-in models no visible account serves, as unavailable.
+export async function loadModelCatalog(signal?: AbortSignal, options: { complete?: boolean } = {}): Promise<ModelCatalog> {
+  const catalog = await decode<ModelCatalog>(await fetch(options.complete ? "/api/pool/catalog?complete=1" : "/api/pool/catalog", { credentials: "same-origin", cache: "no-store", signal }));
   if (!Array.isArray(catalog.models)) throw new Error("Invalid catalog response: models must be an array");
   if (catalog.models.some(model => model.compatibility !== undefined && !validCompatibility(model.compatibility, model.id, model.provider))) throw new Error("Invalid model verification response");
   return catalog;
