@@ -341,9 +341,11 @@ const closeGovernanceAfterSave = async (page) => {
   await page.click('.account-inspector .governance-panel > button');
   await page.waitForFunction(() => document.querySelector('.account-inspector .governance-panel > button')?.getAttribute('aria-expanded') === 'false');
 };
+// A disabled control drops clicks (forms disable their tabs while loading), so
+// wait until the matching control can actually take the click.
 const clickText = async (page, selector, text) => {
-  await page.waitForFunction((selector, text) => [...document.querySelectorAll(selector)].some(el => el.textContent.trim() === text), {}, selector, text);
-  await page.evaluate((selector, text) => [...document.querySelectorAll(selector)].find(el => el.textContent.trim() === text).click(), selector, text);
+  await page.waitForFunction((selector, text) => [...document.querySelectorAll(selector)].some(el => el.textContent.trim() === text && !el.disabled), {}, selector, text);
+  await page.evaluate((selector, text) => [...document.querySelectorAll(selector)].find(el => el.textContent.trim() === text && !el.disabled).click(), selector, text);
 };
 const waitFor = async (predicate, timeout = 10000) => {
   const start = Date.now();
