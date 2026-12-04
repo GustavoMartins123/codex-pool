@@ -648,13 +648,21 @@ func TestAccountsImportHTTP(t *testing.T) {
 		return changed
 	}
 	ciphertext := func(document map[string]any) string { return document["ciphertext"].(string) }
+	// Always change the first character: overwriting it with a fixed letter
+	// is a no-op whenever the random value already starts with that letter.
+	flipFirst := func(value string) string {
+		if value[0] == 'B' {
+			return "C" + value[1:]
+		}
+		return "B" + value[1:]
+	}
 	changedCiphertext := func(mutate func(string) string) func(map[string]any) {
 		return func(document map[string]any) { document["ciphertext"] = mutate(ciphertext(document)) }
 	}
 	for name, changed := range map[string][]byte{
-		"changed ciphertext":  tamper(changedCiphertext(func(value string) string { return "B" + value[1:] })),
+		"changed ciphertext":  tamper(changedCiphertext(flipFirst)),
 		"extended ciphertext": tamper(changedCiphertext(func(value string) string { return value + "AAAA" })),
-		"changed nonce":       tamper(func(document map[string]any) { document["nonce"] = "B" + document["nonce"].(string)[1:] }),
+		"changed nonce":       tamper(func(document map[string]any) { document["nonce"] = flipFirst(document["nonce"].(string)) }),
 		"no ciphertext":       tamper(func(document map[string]any) { delete(document, "ciphertext") }),
 	} {
 		refused := httptest.NewRecorder()

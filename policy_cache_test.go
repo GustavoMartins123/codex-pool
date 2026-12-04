@@ -64,7 +64,7 @@ func TestPolicyCacheIsBounded(t *testing.T) {
 	p := &PassportStore{}
 	for i := 0; i < policyCacheMaxEntries+20; i++ {
 		pr := &Principal{ID: fmt.Sprint(i), Kind: PrincipalMember, PolicyRevision: uint64(i)}
-		if _, err := p.cachedEffectivePolicy(pr, nil, nil); err != nil {
+		if _, err := p.cachedEffectivePolicy(pr, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -82,11 +82,11 @@ func BenchmarkEffectivePolicy(b *testing.B) {
 		models[i] = fmt.Sprintf("model-%d", i)
 	}
 	configured := map[string]ClientPolicy{"*": {Models: PolicySelector{Allow: models}}, "role:member": {Models: PolicySelector{Allow: models}}}
-	sources := policySourcesFor(principal, client, configured)
+	sources := policySourcesFor(principal, nil, client, configured)
 	b.Run("cached", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			if _, err := p.cachedEffectivePolicy(principal, client, configured); err != nil {
+			if _, err := p.cachedEffectivePolicy(principal, nil, client, configured); err != nil {
 				b.Fatal(err)
 			}
 		}

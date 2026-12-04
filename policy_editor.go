@@ -121,8 +121,37 @@ func principalClientPolicy(principal *Principal) ClientPolicy {
 	return policy
 }
 
-func policySourcesFor(principal *Principal, client *ClientCredential, configured map[string]ClientPolicy) []policySource {
+// sponsorRestrictions keeps only what a sponsor may use (models and
+// providers). The sponsor's limits are charged on its own budget scope, and
+// routing stays the guest's own choice.
+func sponsorRestrictions(policy ClientPolicy) ClientPolicy {
+	return ClientPolicy{Models: policy.Models, Providers: policy.Providers}
+}
+
+// sponsorOfLocked returns a copy of the principal that issued a guest's pass.
+// The caller holds p.mu.
+func (p *PassportStore) sponsorOfLocked(principal *Principal) *Principal {
+	if principal == nil || principal.Kind != PrincipalGuest || principal.CreatedBy == "" {
+		return nil
+	}
+	sponsor := p.principals[principal.CreatedBy]
+	if sponsor == nil {
+		return nil
+	}
+	cp := *sponsor
+	return &cp
+}
+
+// policySourcesFor lists the policies a principal's requests must satisfy. A
+// guest also inherits its sponsor's model and provider restrictions, so a pass
+// cannot reach models its sponsor is denied.
+func policySourcesFor(principal, sponsor *Principal, client *ClientCredential, configured map[string]ClientPolicy) []policySource {
 	sources := []policySource{{Source: "global", Policy: configured["*"]}, {Source: "role:" + string(principal.Kind), Policy: configured["role:"+string(principal.Kind)]}, {Source: "principal:" + principal.ID, Policy: principalClientPolicy(principal)}}
+	if sponsor != nil {
+		sources = append(sources,
+			policySource{Source: "sponsor-role:" + string(sponsor.Kind), Policy: sponsorRestrictions(configured["role:"+string(sponsor.Kind)])},
+			policySource{Source: "sponsor:" + sponsor.ID, Policy: sponsorRestrictions(sponsor.Policy)})
+	}
 	if client != nil {
 		sources = append(sources, policySource{Source: "configuration:" + client.ID, Policy: configured[client.ID]}, policySource{Source: "credential:" + client.ID, Policy: client.Policy})
 	}
@@ -151,8 +180,9 @@ func (p *PassportStore) evaluateClientPolicy(principalID, clientID string, confi
 		cp := *client
 		credential = &cp
 	}
+	sponsor := p.sponsorOfLocked(&principal)
 	p.mu.RUnlock()
-	policy, err := p.cachedEffectivePolicy(&principal, credential, configured)
+	policy, err := p.cachedEffectivePolicy(&principal, sponsor, credential, configured)
 	return &principal, policy, credential != nil, err
 }
 
@@ -213,6 +243,7 @@ func (h *proxyHandler) policyEditorView(principalID string, q *policyEditorReque
 		return nil, accountControlError("principal_not_found", 404)
 	}
 	principal := *pr
+	sponsor := p.sponsorOfLocked(&principal)
 	clients := []clientCredentialView{}
 	var selected *ClientCredential
 	for _, c := range p.clients {
@@ -257,7 +288,7 @@ func (h *proxyHandler) policyEditorView(principalID string, q *policyEditorReque
 			return nil, accountControlError("policy_target_invalid", 400)
 		}
 	}
-	sources := policySourcesFor(&principal, selected, h.cfg.hotClientPolicies())
+	sources := policySourcesFor(&principal, sponsor, selected, h.cfg.hotClientPolicies())
 	policy, err := combinePolicySources(sources, principal.Kind)
 	if err != nil {
 		return nil, &policyError{Status: 400, Code: "policy_invalid", Message: err.Error()}

@@ -21,7 +21,9 @@ func TestHandlerWithoutSignInAnswersUnavailable(t *testing.T) {
 		"/api/me/passkeys/register/finish",
 	} {
 		response := httptest.NewRecorder()
-		h.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}")))
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+		request.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(response, request)
 		if response.Code != http.StatusServiceUnavailable {
 			t.Errorf("POST %s = %d, want 503", path, response.Code)
 		}

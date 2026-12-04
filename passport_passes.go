@@ -358,6 +358,8 @@ func (h *proxyHandler) handlePasses(w http.ResponseWriter, r *http.Request) {
 			httpwire.RespondJSONError(w, 400, err.Error())
 			return
 		}
+		// The guest is held to its sponsor's reasoning-effort cap as well.
+		h.effortCap.SetParent(pr.ID, actor.ID)
 		httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(pr), "link": "/join#" + token})
 	default:
 		http.Error(w, "method not allowed", 405)
@@ -367,6 +369,9 @@ func (h *proxyHandler) handleJoin(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !sessionRequestFromThisSite(w, r) {
 		return
 	}
 	ip := clientip.Get(r)

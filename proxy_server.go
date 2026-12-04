@@ -456,6 +456,9 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	if passport != nil && h.effortCap != nil {
 		passport.mu.RLock()
 		for _, pr := range passport.principals {
+			if pr.Kind == PrincipalGuest && pr.CreatedBy != "" {
+				h.effortCap.SetParent(pr.ID, pr.CreatedBy)
+			}
 			if pr.MaxReasoningEffort != "" {
 				h.effortCap.SetDynamicUser(pr.ID, pr.MaxReasoningEffort)
 				if pr.Username != "" {

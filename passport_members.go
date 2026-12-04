@@ -586,6 +586,9 @@ func (h *proxyHandler) handleMemberRecovery(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !sessionRequestFromThisSite(w, r) {
+		return
+	}
 	ip := clientip.Get(r)
 	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
 		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
