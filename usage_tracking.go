@@ -1431,50 +1431,34 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		a.mu.Lock()
-		a.Dead = true
-		a.Penalty += 100.0
-		a.mu.Unlock()
-		logger.Warn("marking zai account as dead", "account", a.ID, "models_status", resp.StatusCode)
-		if err := saveAccount(u.pool.antigravity, a); err != nil {
-			logger.Warn("failed to save dead zai account", "account", a.ID, "error", err)
-		}
+		u.retireZAIKey(a, resp.Status)
 		return fmt.Errorf("zai models unauthorized: %s", resp.Status)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("zai models bad status: %s", resp.Status)
 	}
 
-	var payload struct {
-		Data []struct {
-			ID          string `json:"id"`
-			DisplayName string `json:"display_name"`
-		} `json:"data"`
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read zai models: %w", err)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+	models, err := parseZAIModels(body)
+	var rejected *zaiModelError
+	if errors.As(err, &rejected) {
+		if rejected.credentialRejected() {
+			u.retireZAIKey(a, fmt.Sprintf("HTTP %d, Z.ai code %d", resp.StatusCode, rejected.Code))
+			return fmt.Errorf("zai models unauthorized: %w", err)
+		}
+		return fmt.Errorf("zai models rejected: %w", err)
+	}
+	if err != nil {
 		return fmt.Errorf("decode zai models: %w", err)
 	}
 
 	snap, hasHeaderQuota := parseZAIResponseRateLimits(resp.Header)
 
 	a.mu.Lock()
-	if a.Models == nil {
-		a.Models = make(map[string]DiscoveredModel)
-	}
-	for _, m := range payload.Data {
-		if m.ID == "" {
-			continue
-		}
-		displayName := m.DisplayName
-		if displayName == "" {
-			displayName = strings.ToUpper(m.ID)
-		}
-		a.Models[m.ID] = DiscoveredModel{
-			ID:            m.ID,
-			DisplayName:   displayName,
-			ContextWindow: 1000000,
-		}
-	}
+	a.Models = models
 	a.ModelsFetchedAt = now
 
 	if hasHeaderQuota {
@@ -1494,6 +1478,17 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	restoreValidatedAccount(u.pool.antigravity, a, "Z.ai model API")
 	_ = saveAccount(u.pool.antigravity, a)
 	return nil
+}
+
+func (u *usagePoller) retireZAIKey(a *Account, status string) {
+	a.mu.Lock()
+	a.Dead = true
+	a.Penalty += 100.0
+	a.mu.Unlock()
+	logger.Warn("marking zai account as dead", "account", a.ID, "models_status", status)
+	if err := saveAccount(u.pool.antigravity, a); err != nil {
+		logger.Warn("failed to save dead zai account", "account", a.ID, "error", err)
+	}
 }
 
 // applyMinimaxRateLimits extracts rate limit data from MiniMax response headers and updates the account.

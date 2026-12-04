@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +71,7 @@ func TestModelRouteOverrideZAIModelUsesZAIBase(t *testing.T) {
 		t.Fatalf("unexpected rewritten body: %s", rewritten)
 	}
 }
+
 func TestZAILongContextAliasesRouteToBaseModels(t *testing.T) {
 	t.Parallel()
 
@@ -105,7 +109,6 @@ func TestZAILongContextAliasesRouteToBaseModels(t *testing.T) {
 		}
 	}
 }
-
 
 func TestZAIAccountLoadAndPlanSupport(t *testing.T) {
 	data := []byte(`{
@@ -366,5 +369,108 @@ func TestSyncZAIUsageMockServer(t *testing.T) {
 	}
 	if acc.Usage.SecondaryUsedPercent < 0.09 || acc.Usage.SecondaryUsedPercent > 0.11 {
 		t.Errorf("SecondaryUsedPercent = %v, want 0.10", acc.Usage.SecondaryUsedPercent)
+	}
+}
+
+func zaiSyncHandler(status int, body string) *proxyHandler {
+	return &proxyHandler{
+		cfg:  &config{zaiBase: mustParse("http://mock-zai.local/api/anthropic")},
+		pool: newPoolState(nil, false),
+		transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		}),
+	}
+}
+
+func TestSyncZAIUsageRetiresKeyRejectedInsideHTTP200(t *testing.T) {
+	h := zaiSyncHandler(http.StatusOK, `{"code":1000,"msg":"身份验证失败。","success":false}`)
+	acc := &Account{Type: AccountTypeZAI, ID: "zai_revoked", AccessToken: "revoked-key", PlanType: "coding_plan"}
+
+	if err := h.usagePoller().syncZAIUsage(time.Now(), acc); err == nil {
+		t.Fatal("expected the sync to fail when Z.ai rejects the credential")
+	}
+	if !acc.Dead {
+		t.Fatal("a credential Z.ai rejected must mark the account dead")
+	}
+
+	dead := &Account{Type: AccountTypeZAI, ID: "zai_dead", AccessToken: "revoked-key", PlanType: "coding_plan", Dead: true}
+	if err := h.usagePoller().syncZAIUsage(time.Now(), dead); err == nil || !dead.Dead {
+		t.Fatalf("rejected credential revived a dead account: dead=%v err=%v", dead.Dead, err)
+	}
+}
+
+func TestSyncZAIUsageKeepsAccountOnTransientEnvelopeFailure(t *testing.T) {
+	h := zaiSyncHandler(http.StatusOK, `{"code":1302,"msg":"Rate limit reached for requests","success":false}`)
+	before := map[string]DiscoveredModel{"glm-5.3": {ID: "glm-5.3", DisplayName: "GLM-5.3"}}
+	acc := &Account{Type: AccountTypeZAI, ID: "zai_limited", AccessToken: "key", PlanType: "coding_plan", Models: before}
+
+	if err := h.usagePoller().syncZAIUsage(time.Now(), acc); err == nil {
+		t.Fatal("expected the sync to fail on a rejected model list")
+	}
+	if acc.Dead {
+		t.Fatal("a rate-limited model list must not mark the account dead")
+	}
+	if !reflect.DeepEqual(acc.Models, before) {
+		t.Fatalf("models = %#v, want the previous catalog %#v", acc.Models, before)
+	}
+}
+
+func TestSyncZAIUsageAppliesCatalogMetadataAndDropsRetiredModels(t *testing.T) {
+	body := `{"code":0,"msg":"","success":true,"data":[{"id":"glm-5.3"},{"id":"glm-5.4"},{"id":"glm-5.3-highspeed"}]}`
+	h := zaiSyncHandler(http.StatusOK, body)
+	acc := &Account{
+		Type:        AccountTypeZAI,
+		ID:          "zai_catalog",
+		AccessToken: "key",
+		PlanType:    "coding_plan",
+		Models:      map[string]DiscoveredModel{"glm-4.7": {ID: "glm-4.7", DisplayName: "GLM-4.7", ContextWindow: 1000000}},
+	}
+
+	if err := h.usagePoller().syncZAIUsage(time.Now(), acc); err != nil {
+		t.Fatalf("syncZAIUsage failed: %v", err)
+	}
+	if _, ok := acc.Models["glm-4.7"]; ok {
+		t.Fatal("a model Z.ai no longer lists must leave the account catalog")
+	}
+	known := acc.Models["glm-5.3"]
+	if known.DisplayName != "GLM-5.3" || known.ContextWindow != 1000000 || known.MaxOutputTokens != 131072 || !known.Reasoning || !known.WebSearch {
+		t.Fatalf("catalog model metadata = %#v", known)
+	}
+	if !reflect.DeepEqual(known.Modalities, []string{"text"}) {
+		t.Fatalf("catalog model modalities = %#v, want [text]", known.Modalities)
+	}
+	flagship := acc.Models["glm-5.4"]
+	if flagship.DisplayName != "GLM-5.4" || flagship.ContextWindow != 1000000 || flagship.MaxOutputTokens != 131072 || !flagship.Reasoning || !flagship.WebSearch {
+		t.Fatalf("GLM-5.4 metadata = %#v", flagship)
+	}
+	if !reflect.DeepEqual(flagship.Modalities, []string{"text", "image"}) {
+		t.Fatalf("GLM-5.4 modalities = %#v, want [text image]", flagship.Modalities)
+	}
+	unknown := acc.Models["glm-5.3-highspeed"]
+	if unknown.DisplayName != "GLM-5.3-HIGHSPEED" || unknown.ContextWindow != 0 || unknown.Reasoning {
+		t.Fatalf("unknown model metadata = %#v, want upstream facts only", unknown)
+	}
+
+	snapshot, err := fetchProviderModels(context.Background(), h.transport, NewZAIProvider(h.cfg.zaiBase), acc)
+	if err != nil {
+		t.Fatalf("fetchProviderModels failed: %v", err)
+	}
+	if !reflect.DeepEqual(acc.Models, snapshot.Models) {
+		t.Fatalf("usage sync models = %#v, discovery models = %#v", acc.Models, snapshot.Models)
+	}
+}
+
+func TestDiscoveredZAICatalogModelsKeepReasoningForPoolAuto(t *testing.T) {
+	h := zaiSyncHandler(http.StatusOK, `{"code":0,"success":true,"data":[{"id":"glm-5.3"},{"id":"glm-5.3-flash"}]}`)
+	acc := &Account{Type: AccountTypeZAI, ID: "zai_auto", AccessToken: "key", PlanType: "coding_plan"}
+	if err := h.usagePoller().syncZAIUsage(time.Now(), acc); err != nil {
+		t.Fatalf("syncZAIUsage failed: %v", err)
+	}
+	pool := newPoolState([]*Account{acc}, false)
+
+	for _, model := range []string{"glm-5.3", "glm-5.3-flash"} {
+		if ok, reason := isModelCompatible(model, RequestCapabilities{Modalities: []string{"text"}, Reasoning: true, WebSearch: true}, pool); !ok {
+			t.Fatalf("%s rejected for a reasoning request: %s", model, reason)
+		}
 	}
 }

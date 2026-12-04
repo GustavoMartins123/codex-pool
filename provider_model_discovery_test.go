@@ -129,6 +129,34 @@ func TestFetchProviderModelsUsesProviderModelEndpoint(t *testing.T) {
 	}
 }
 
+func TestFetchProviderModelsReadsZAIEnvelope(t *testing.T) {
+	provider := NewZAIProvider(mustParse("https://api.z.ai/api/anthropic"))
+	account := &Account{ID: "zai", Type: AccountTypeZAI, AccessToken: "secret"}
+	respond := func(body string) http.RoundTripper {
+		return roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		})
+	}
+
+	rejected := `{"code":1001,"msg":"Authentication parameter not received in Header, unable to authenticate","success":false}`
+	if _, err := fetchProviderModels(context.Background(), respond(rejected), provider, account); err == nil {
+		t.Fatal("Z.ai rejecting the credential inside HTTP 200 was accepted as a model list")
+	}
+	limited := `{"code":1302,"msg":"Rate limit reached for requests","success":false}`
+	if _, err := fetchProviderModels(context.Background(), respond(limited), provider, account); err == nil {
+		t.Fatal("Z.ai refusing the model list inside HTTP 200 was accepted as a catalog")
+	}
+
+	snapshot, err := fetchProviderModels(context.Background(), respond(`{"code":0,"msg":"","success":true,"data":[{"id":"glm-5.3-flash"}]}`), provider, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := snapshot.Models["glm-5.3-flash"]
+	if model.DisplayName != "GLM-5.3-Flash" || model.ContextWindow != 1000000 || model.MaxOutputTokens != 131072 || !model.Reasoning || !model.WebSearch {
+		t.Fatalf("glm-5.3-flash = %#v", model)
+	}
+}
+
 func TestFetchCodexModelsKeepsUpstreamCatalogEntries(t *testing.T) {
 	wham, _ := url.Parse("https://chatgpt.com/backend-api")
 	provider := NewCodexProvider(wham, wham, nil)
