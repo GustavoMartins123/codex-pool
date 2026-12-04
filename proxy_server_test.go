@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,5 +32,36 @@ func TestBuildProxyServerReleasesUsageStoreOnError(t *testing.T) {
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPublicHTTPServerRejectsOversizedHeaders(t *testing.T) {
+	srv := newPublicHTTPServer("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	ts := httptest.NewUnstartedServer(srv.Handler)
+	ts.Config = srv
+	ts.Start()
+	defer ts.Close()
+
+	send := func(authorization string) int {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, ts.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", authorization)
+		response, err := ts.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	if code := send("Bearer " + strings.Repeat("a", 8<<10)); code != http.StatusNoContent {
+		t.Fatalf("8 KiB header status = %d, want 204", code)
+	}
+	if code := send("Bearer ya29.pool-" + strings.Repeat("_", 128<<10)); code != http.StatusRequestHeaderFieldsTooLarge {
+		t.Fatalf("128 KiB header status = %d, want 431", code)
 	}
 }
