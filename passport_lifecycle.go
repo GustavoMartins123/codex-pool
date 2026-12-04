@@ -335,6 +335,10 @@ func (p *PassportStore) updateGuestPass(actor *Principal, principalID, note, dis
 	if err != nil {
 		return nil, err
 	}
+	// Same lock as create and restore, so the active-pass limit is counted
+	// against a stable set of passes.
+	p.guestPassMu.Lock()
+	defer p.guestPassMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	current := p.principals[principalID]
@@ -343,6 +347,16 @@ func (p *PassportStore) updateGuestPass(actor *Principal, principalID, note, dis
 	}
 	if actor.Kind != PrincipalOperator && current.CreatedBy != actor.ID {
 		return nil, errors.New("guest pass not found")
+	}
+	// A pass that had expired no longer counts toward the limit; extending it
+	// makes it usable again, so it must fit under the limit like a new pass.
+	now := time.Now()
+	counted := current.Status == PrincipalActive && (current.ExpiresAt == nil || current.ExpiresAt.After(now))
+	willCount := current.Status == PrincipalActive && (expiresAt == nil || expiresAt.After(now))
+	if !counted && willCount {
+		if err := p.checkGuestPassCapLocked(actor, principalID, now); err != nil {
+			return nil, err
+		}
 	}
 	actorID := actor.ID
 	updated := *current
