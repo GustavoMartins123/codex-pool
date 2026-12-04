@@ -33,6 +33,7 @@ func (h *proxyRoutes) registerAdminRoutes(register httpRouteRegister) {
 	register("/admin/clear-rate-limits", h.adminRoute(http.MethodPost, h.clearAllRateLimits))
 	register("/admin/purge-anonymous", h.adminRoute(http.MethodPost, h.purgeAnonymousUsers))
 	h.registerAdminAccountRoutes(register)
+	register("PUT /admin/workspaces/{id}", admin(h.handleWorkspaceLabel))
 
 	// OAuth redirects are public. Credential exchange uses operator authority.
 	register("/admin/claude/callback", h.serveClaudeAdmin)

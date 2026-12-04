@@ -597,6 +597,36 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .account-filters > div button.active { background: var(--gold); color: var(--void); }
 .account-filters > div button.active b { color: var(--void); }
 
+/* Workspace grouping: a colour stripe ties each Codex account to the ChatGPT workspace it shares. */
+.account-row.has-workspace, .account-row.has-workspace:hover, .account-row.has-workspace.selected { background-image: linear-gradient(to right, var(--workspace) 3px, transparent 3px); }
+.account-identity small .workspace-chip { flex: 0 0 auto; max-width: 16ch; padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--workspace, var(--muted)) 55%, transparent); color: var(--workspace, var(--muted)); }
+.workspace-group { border-bottom: 1px solid var(--rule); }
+.workspace-group:last-child { border-bottom: 0; }
+.workspace-group-head { min-height: 44px; display: flex; align-items: center; gap: 8px; padding-right: 9px; border-bottom: 1px solid var(--rule); background: color-mix(in srgb, var(--workspace, var(--gold)) 7%, transparent); box-shadow: inset 3px 0 0 var(--workspace, var(--rule-hot)); }
+.workspace-group-toggle { flex: 1 1 auto; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 9px 0 14px; border: 0; background: transparent; color: var(--ink); cursor: pointer; text-align: left; font: .78rem "IBM Plex Mono", monospace; }
+.workspace-group-toggle i { width: 12px; color: var(--workspace, var(--gold)); font-style: normal; }
+.workspace-group-toggle b { min-width: 0; overflow: hidden; color: var(--workspace, var(--gold)); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-group-toggle small { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: .6875rem; }
+.workspace-group-edit { min-height: 30px; padding: 0 10px; border: 1px solid var(--rule); background: transparent; color: var(--muted); cursor: pointer; font: .6875rem "IBM Plex Mono", monospace; }
+.workspace-group-edit:hover, .workspace-group-edit:focus-visible { border-color: var(--rule-hot); color: var(--gold); }
+.workspace-editor { display: grid; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--rule); font: .72rem "IBM Plex Mono", monospace; }
+.workspace-editor label { display: grid; gap: 6px; color: var(--muted); }
+.workspace-editor input { min-height: 36px; border: 1px solid var(--rule); background: #050504; color: var(--ink); padding: 0 10px; font: inherit; }
+.workspace-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.workspace-swatch { width: 26px; height: 26px; border: 1px solid var(--rule); background: var(--swatch); cursor: pointer; }
+.workspace-swatch.none { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--rule-hot) 5px 6px); }
+.workspace-swatch.active { outline: 2px solid var(--ink); outline-offset: 2px; }
+.workspace-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.workspace-editor-actions button { min-height: 32px; padding: 0 12px; border: 1px solid var(--rule-hot); background: transparent; color: var(--gold); cursor: pointer; font: inherit; }
+.workspace-editor-actions button[type="submit"] { background: var(--gold); color: var(--void); }
+.workspace-editor-error { color: #ff8b80; }
+.inspector-workspace { margin-top: 24px; padding-left: 12px; box-shadow: inset 3px 0 0 var(--workspace); font-family: "IBM Plex Mono", monospace; }
+.inspector-workspace header { min-height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: .75rem; }
+.inspector-workspace header strong { color: var(--ink); font-size: .9rem; overflow-wrap: anywhere; text-align: right; }
+.inspector-workspace summary { padding: 6px 0; color: var(--gold); cursor: pointer; font-size: .72rem; }
+.inspector-workspace .workspace-editor { padding: 8px 0 12px; border-bottom: 0; }
+.inspector-workspace > small { display: block; color: var(--muted); font-size: .6875rem; }
+
 .model-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin-bottom: 20px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .model-summary .instrument:last-child { border-right: 0; }
 .model-controls { min-height: 62px; display: grid; grid-template-columns: minmax(260px,390px) minmax(0,1fr) auto; align-items: stretch; border: 1px solid var(--rule); border-bottom: 0; font-family: "IBM Plex Mono", monospace; }
