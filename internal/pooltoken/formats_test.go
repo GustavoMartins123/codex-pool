@@ -63,6 +63,29 @@ func TestGeminiOAuthTokenRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGeminiOAuthTokenRejectsOversizedAndUnderscoreFloods(t *testing.T) {
+	issued := time.Now().UTC().Truncate(time.Second)
+	// Identities may contain underscores; the fixed signature split must still parse them.
+	token := NewGeminiOAuthToken(formatSecret, "alice_c_laptop", issued, issued.Add(time.Hour))
+	if identity, _, ok := ParseGeminiOAuthToken(formatSecret, token); !ok || identity != "alice_c_laptop" {
+		t.Fatalf("parse = (%q, %v)", identity, ok)
+	}
+	for name, attack := range map[string]string{
+		"1 MiB of underscores": "ya29.pool-" + strings.Repeat("_", 1<<20),
+		"just over the cap":    "ya29.pool-" + strings.Repeat("_", maxGeminiOAuthTokenLen),
+		"underscores at cap":   "ya29.pool-" + strings.Repeat("_", maxGeminiOAuthTokenLen-len("ya29.pool-")),
+		"no separator":         "ya29.pool-" + strings.Repeat("a", 200),
+	} {
+		started := time.Now()
+		if _, _, ok := ParseGeminiOAuthToken(formatSecret, attack); ok {
+			t.Fatalf("%s: accepted", name)
+		}
+		if elapsed := time.Since(started); elapsed > 50*time.Millisecond {
+			t.Fatalf("%s: rejection took %v", name, elapsed)
+		}
+	}
+}
+
 func TestClaudeTokenRoundTrip(t *testing.T) {
 	issued := time.Unix(1_800_000_000, 0).UTC()
 	token := NewClaudeToken(formatSecret, "alice-c-laptop", issued)
