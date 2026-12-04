@@ -106,6 +106,8 @@ func (u *usagePoller) poll() {
 		accType := a.Type
 		rateLimitUntil := a.RateLimitUntil
 		resetCreditsRetrievedAt := a.codex.ResetCreditsRetrievedAt
+		subscriptionCheckedAt := a.codex.SubscriptionCheckedAt
+		planType := a.PlanType
 		a.mu.Unlock()
 
 		// Codex accounts can carry stale dead state from an earlier transient
@@ -119,6 +121,12 @@ func (u *usagePoller) poll() {
 			if !resetCreditsFresh {
 				if err := u.fetchCodexResetCredits(a); err != nil && u.cfg.debug.Load() {
 					logger.Warn("reset credit fetch failed", "account", a.ID, "error", err)
+				}
+			}
+			subscriptionFresh := !subscriptionCheckedAt.IsZero() && now.Sub(subscriptionCheckedAt) < codexSubscriptionPollInterval
+			if !subscriptionFresh && !strings.EqualFold(planType, "free") {
+				if err := u.fetchCodexSubscription(a); err != nil && u.cfg.debug.Load() {
+					logger.Warn("subscription fetch failed", "account", a.ID, "error", err)
 				}
 			}
 		}

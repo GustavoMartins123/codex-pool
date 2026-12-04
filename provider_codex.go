@@ -41,6 +41,7 @@ type codexAccountState struct {
 	SubscriptionWillRenew     *bool
 	SubscriptionCheckedAt     time.Time
 	SubscriptionSource        string // "jwt" (token claims) or "api" (subscriptions endpoint)
+	SubscriptionUnsupported   bool   // last probe found no subscription record (e.g. education plans)
 }
 
 type CodexProvider struct {
@@ -122,6 +123,9 @@ func (p *CodexProvider) LoadAccount(name, path string, data []byte) (*Account, e
 	acc.Email = strings.TrimSpace(claims.Email)
 	if aj.PlanType != "" {
 		acc.PlanType = account.NormalizeCodexPlanType(aj.PlanType)
+	}
+	if aj.Subscription != nil {
+		applyPersistedCodexSubscription(acc, aj.Subscription)
 	}
 	applyCodexSubscriptionClaims(acc, claims)
 	acc.ExpiresAt = parseCodexClaims(aj.Tokens.AccessToken).ExpiresAt
