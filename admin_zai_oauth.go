@@ -108,7 +108,7 @@ func (s *zaiLoginSessions) finishPoll(session *zaiLoginSession, result *zaiLogin
 }
 
 type zaiEnvelope struct {
-	Code    *int            `json:"code"`
+	Code    json.RawMessage `json:"code"`
 	Msg     string          `json:"msg"`
 	Success *bool           `json:"success"`
 	Data    json.RawMessage `json:"data"`
@@ -171,7 +171,8 @@ func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authoriza
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil {
 		return fmt.Errorf("decode Z.ai %s: %w", req.URL.Path, err)
 	}
-	if envelope.Code == nil || (*envelope.Code != 0 && *envelope.Code != 200) || (envelope.Success != nil && !*envelope.Success) {
+	// Z.ai reports success as 0 or 200, as a number or a string.
+	if code := zaiCodeString(envelope.Code); (code != "0" && code != "200") || (envelope.Success != nil && !*envelope.Success) {
 		return fmt.Errorf("Z.ai %s rejected request: %s", req.URL.Path, strings.TrimSpace(envelope.Msg))
 	}
 	if len(envelope.Data) == 0 || string(envelope.Data) == "null" {
