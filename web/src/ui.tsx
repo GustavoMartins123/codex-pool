@@ -257,6 +257,43 @@ function ResetCreditBadge({ account }: { account: AccountStats }) {
 }
 
 
+const BILLING_PERIOD_LABELS: Record<string, string> = {
+  week: "weekly",
+  month: "monthly",
+  quarter: "quarterly",
+  year: "annual",
+};
+
+export type BillingCycleDisplay = { tone: "ok" | "warn" | "unknown"; headline: string; detail: string };
+
+export function billingCycleDisplay(account: AccountStats, now = Date.now()): BillingCycleDisplay {
+  const until = account.billing_active_until ? new Date(account.billing_active_until).valueOf() : NaN;
+  if (account.billing_unsupported || Number.isNaN(until)) {
+    return { tone: "unknown", headline: "Unavailable", detail: "No subscription record is reported for this plan." };
+  }
+  const period = BILLING_PERIOD_LABELS[account.billing_period ?? ""] ?? "";
+  const dateLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(until));
+  if (account.billing_will_renew === false) {
+    return { tone: "warn", headline: "Does not renew", detail: `${period ? `${period} · ` : ""}ends ${dateLabel}` };
+  }
+  const detail = period ? `${period} · ${dateLabel}` : dateLabel;
+  const days = Math.ceil((until - now) / 86_400_000);
+  if (days <= 0) return { tone: "ok", headline: "Renewal due", detail };
+  return { tone: "ok", headline: `Renews in ${days} day${days === 1 ? "" : "s"}`, detail };
+}
+
+export function CodexBillingCycle({ account }: { account: AccountStats }) {
+  const billing = billingCycleDisplay(account);
+  return (
+    <section className={classNames("inspector-billing", billing.tone)} aria-label="Billing cycle">
+      <header><span>Billing cycle</span><strong>{billing.headline}</strong></header>
+      <div><span>{billing.detail}</span></div>
+      <small>Reported by the provider and rechecked about every 6 hours.</small>
+    </section>
+  );
+}
+
+
 export function classNames(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
