@@ -437,6 +437,9 @@ func (h *proxyHandler) validateZAICodingPlanKey(ctx context.Context, apiKey stri
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if zaiErrorCode(body) == zaiNoQuotaCode {
+			return errors.New(zaiNoQuotaMessage + zaiReasonSuffix(body))
+		}
 		return fmt.Errorf("Z.ai Coding Plan model request returned HTTP %d%s", resp.StatusCode, zaiReasonSuffix(body))
 	}
 	return nil

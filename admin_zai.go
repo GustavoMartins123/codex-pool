@@ -83,12 +83,56 @@ func (h *proxyHandler) handleZAIAdd(w http.ResponseWriter, r *http.Request) {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)"+zaiReasonSuffix(responseBody))
 		return
 	}
+	if zaiErrorCode(responseBody) == zaiNoQuotaCode {
+		httpwire.RespondJSONError(w, http.StatusBadRequest, zaiNoQuotaMessage+zaiReasonSuffix(responseBody))
+		return
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		httpwire.RespondJSONError(w, http.StatusBadGateway, fmt.Sprintf("Z.ai refused the key check with HTTP %d%s", resp.StatusCode, zaiReasonSuffix(responseBody)))
 		return
 	}
 
 	h.saveAPIKeyAccountFile(w, r, AccountTypeZAI, "zai", apiKey)
+}
+
+// zaiNoQuotaCode is the Z.ai refusal for a valid key whose account has
+// neither an active Coding Plan nor balance. Z.ai sends it with HTTP 429,
+// but retrying cannot help.
+const zaiNoQuotaCode = "1113"
+
+const zaiNoQuotaMessage = "the Z.ai key is valid, but its account has no active Coding Plan or balance"
+
+// zaiErrorCode reads the business code of a Z.ai error body, which Z.ai
+// sends as a number or a string, under "error" or at the top level.
+func zaiErrorCode(body []byte) string {
+	var envelope struct {
+		Error struct {
+			Code json.RawMessage `json:"code"`
+		} `json:"error"`
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return ""
+	}
+	for _, raw := range []json.RawMessage{envelope.Error.Code, envelope.Code} {
+		if code := zaiCodeString(raw); code != "" {
+			return code
+		}
+	}
+	return ""
+}
+
+// zaiCodeString returns a JSON number or string code as text.
+func zaiCodeString(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return strings.TrimSpace(text)
+	}
+	var number json.Number
+	if json.Unmarshal(raw, &number) == nil {
+		return number.String()
+	}
+	return ""
 }
 
 // zaiReasonSuffix extracts the reason Z.ai gives in an error body, so a
