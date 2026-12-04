@@ -66,8 +66,8 @@ type codexCyberSwapResult struct {
 // no candidate was available; frame is the original upstream payload,
 // forwarded to the client when the swap is skipped or fails so the user
 // sees the real upstream error instead of a fabricated message. quota
-// marks a usage-threshold swap (any eligible account) as opposed to the
-// one-shot cyber_policy swap.
+// marks a retry swap to any eligible account (exhausted quota or a model
+// at capacity) as opposed to the one-shot cyber_policy swap.
 type swapPendingErr struct {
 	next           *Account
 	frame          []byte
@@ -269,6 +269,9 @@ type codexRelayTurn struct {
 	// outputForwarded marks response output already sent to the client;
 	// replaying the turn elsewhere would duplicate it.
 	outputForwarded bool
+	// overloadedAccounts lists the accounts whose upstream refused this
+	// turn for lack of model capacity, so a retry never lands on them again.
+	overloadedAccounts []string
 }
 
 type codexRelayState struct {
@@ -627,6 +630,21 @@ func (s *codexRelayState) inspectUpstream(data []byte) ([]byte, error) {
 			logger.InfoContext(s.ctx, "quota exhausted and the turn cannot be replayed; asking the client to reconnect", "account", s.activeAccount.ID, "next_account", cand.ID)
 			return nil, &reconnectPendingErr{next: cand, conversationID: turn.conversationID, reason: "account quota exhausted"}
 		}
+	}
+	if turn != nil && len(s.turns) == 1 && turn == s.turns[0] && isCodexCapacityError(data) {
+		// The model has no capacity on this account right now. Upstream
+		// asks the client to wait minutes before retrying, so move the turn
+		// to another account while nothing has reached the client yet.
+		turn.overloadedAccounts = append(turn.overloadedAccounts, s.activeAccount.ID)
+		var cand *Account
+		if len(turn.overloadedAccounts) <= maxCodexCapacitySwaps && turn.replayable() && !turn.outputForwarded {
+			cand = s.pickCapacitySwapCandidate(turn.model, turn.overloadedAccounts)
+		}
+		if cand != nil {
+			logger.InfoContext(s.ctx, "model at capacity; swapping account and replaying turn", "account", s.activeAccount.ID, "next_account", cand.ID, "model", turn.model, "attempt", len(turn.overloadedAccounts))
+			return nil, &swapPendingErr{next: cand, frame: data, conversationID: turn.conversationID, quota: true}
+		}
+		logger.WarnContext(s.ctx, "model at capacity and no retry available; forwarding upstream error", "account", s.activeAccount.ID, "model", turn.model, "attempts", len(turn.overloadedAccounts))
 	}
 	if !errclass.IsCyberPolicy(data) {
 		s.observeTurnEvent(turn, data)
@@ -1157,6 +1175,71 @@ func isCodexQuotaExhaustedError(data []byte) bool {
 	}
 	return strings.Contains(message, "out of credits") ||
 		strings.Contains(message, "usage limit")
+}
+
+// maxCodexCapacitySwaps bounds how many accounts one turn may try after
+// upstream reports the model at capacity.
+const maxCodexCapacitySwaps = 3
+
+// isCodexCapacityError matches the upstream error frame sent when the
+// requested model has no capacity ("Our servers are currently
+// overloaded"). Like the quota matcher, only the structured error envelope
+// is inspected.
+func isCodexCapacityError(data []byte) bool {
+	if len(data) == 0 || data[0] != '{' || !bytes.Contains(data, []byte(`"error"`)) {
+		return false
+	}
+	var env struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Response struct {
+			Error struct {
+				Type    string `json:"type"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(data, &env); err != nil {
+		return false
+	}
+	if env.Type != "error" && env.Type != "response.failed" {
+		return false
+	}
+	detail := env.Error
+	if detail.Code == "" && detail.Message == "" {
+		detail = env.Response.Error
+	}
+	if detail.Code == "server_is_overloaded" {
+		return true
+	}
+	message := strings.ToLower(detail.Message)
+	return detail.Type == "service_unavailable_error" && strings.Contains(message, "overloaded")
+}
+
+// pickCapacitySwapCandidate returns another routing-eligible Codex account
+// for a turn refused for lack of model capacity, skipping every account
+// that already refused it.
+func (s *codexRelayState) pickCapacitySwapCandidate(model string, refused []string) *Account {
+	if s.h == nil || s.h.pool == nil {
+		return nil
+	}
+	exclude := map[string]bool{}
+	for _, id := range refused {
+		exclude[id] = true
+	}
+	if s.activeAccount != nil {
+		exclude[s.activeAccount.ID] = true
+	}
+	return s.h.pool.selectRoute(routing.Request{
+		UserID: s.opts.UserID, ConversationID: s.activeConversationID, Exclude: exclude,
+		Provider: string(AccountTypeCodex), RequiredPlan: s.opts.RequiredPlan, ClientIP: s.opts.ClientIP,
+		Model: model, Profile: string(s.opts.RoutingProfile),
+	}).Account
 }
 
 func (s *codexRelayState) legacyPin(conversationID string) {
