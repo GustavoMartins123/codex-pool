@@ -195,7 +195,7 @@ func preserveAccountSecurityOnRestore(currentPath, stagedPath string) error {
 					previous.Budget = current.Budget
 					previous.Policy = current.Policy
 					previous.PolicyRevision = current.PolicyRevision
-					previous.CanContribute = current.CanContribute
+					previous.ContributionBlocked = current.ContributionBlocked
 					if previous.Kind != current.Kind {
 						return errors.New("backup principal authority conflicts with current authority")
 					}

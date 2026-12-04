@@ -173,10 +173,12 @@ const (
 )
 
 type Principal struct {
-	Policy                ClientPolicy    `json:"policy"`
-	PolicyRevision        uint64          `json:"policy_revision"`
-	Budget                PolicyLimits    `json:"budget,omitempty"`
-	CanContribute         bool            `json:"can_contribute"`
+	Policy         ClientPolicy `json:"policy"`
+	PolicyRevision uint64       `json:"policy_revision"`
+	Budget         PolicyLimits `json:"budget,omitempty"`
+	// ContributionBlocked stops a member from adding provider accounts. Members
+	// may add their own accounts unless an operator blocks them.
+	ContributionBlocked   bool            `json:"contribution_blocked,omitempty"`
 	ID                    string          `json:"id"`
 	Kind                  PrincipalKind   `json:"kind"`
 	Status                PrincipalStatus `json:"status"`
@@ -195,6 +197,12 @@ type Principal struct {
 	AvatarUpdatedAt       *time.Time      `json:"avatar_updated_at,omitempty"`
 	WebAuthnUserID        []byte          `json:"webauthn_user_id,omitempty"`
 	MaxReasoningEffort    string          `json:"max_reasoning_effort,omitempty"`
+}
+
+// mayContribute reports whether the principal may add provider accounts:
+// every operator, and every member an operator has not blocked.
+func (p *Principal) mayContribute() bool {
+	return p != nil && (p.Kind == PrincipalOperator || p.Kind == PrincipalMember && !p.ContributionBlocked)
 }
 
 type ClientCredential struct {

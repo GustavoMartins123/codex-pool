@@ -32,7 +32,7 @@ func (p *PassportStore) contributionActorAllowed(actor string) bool {
 		return true
 	}
 	pr := p.principal(actor)
-	return pr != nil && pr.Status == PrincipalActive && (pr.ExpiresAt == nil || pr.ExpiresAt.After(time.Now())) && (pr.Kind == PrincipalOperator || pr.Kind == PrincipalMember && pr.CanContribute)
+	return pr != nil && pr.Status == PrincipalActive && (pr.ExpiresAt == nil || pr.ExpiresAt.After(time.Now())) && pr.mayContribute()
 }
 
 // contributionIdentity is the provider account a contribution registers.
@@ -257,7 +257,7 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 		return
 	}
 	updated := *pr
-	updated.CanContribute = *q.CanContribute
+	updated.ContributionBlocked = !*q.CanContribute
 	if err := p.db.Update(func(tx *bbolt.Tx) error {
 		pr, err := accountPrincipal(tx, operator.ID)
 		if err != nil || !principalIsUsableOperator(pr) {
@@ -272,5 +272,5 @@ func (h *proxyHandler) handleContributionPolicy(w http.ResponseWriter, r *http.R
 		return
 	}
 	p.principals[updated.ID] = &updated
-	httpwire.RespondJSON(w, map[string]any{"principal_id": updated.ID, "can_contribute": updated.CanContribute})
+	httpwire.RespondJSON(w, map[string]any{"principal_id": updated.ID, "can_contribute": updated.mayContribute()})
 }
