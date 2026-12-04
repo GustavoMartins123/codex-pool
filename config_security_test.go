@@ -177,8 +177,15 @@ func TestIPAccessForwardingChainUsesNearestUntrustedHop(t *testing.T) {
 	if ip, err := policy.ResolveClientIP(r); err != nil || ip != "203.0.113.1" {
 		t.Fatalf("spoofed leftmost origin accepted: %s %v", ip, err)
 	}
+	// From a non-Cloudflare hop CF-Connecting-IP is attacker-controlled and ignored.
 	r.Header.Set("CF-Connecting-IP", "invalid")
 	r.Header.Set("X-Real-IP", "127.0.0.1")
+	if ip, err := policy.ResolveClientIP(r); err != nil || ip != "203.0.113.1" {
+		t.Fatalf("CF-Connecting-IP from a direct hop changed attribution: %s %v", ip, err)
+	}
+	// From a Cloudflare edge it is authoritative, so an invalid value must not
+	// fall back to a secondary origin.
+	r.Header.Set("X-Forwarded-For", "127.0.0.1, 162.158.10.20, 10.0.0.2")
 	if ip, err := policy.ResolveClientIP(r); err == nil || ip != "" {
 		t.Fatalf("invalid canonical header selected secondary origin: %s %v", ip, err)
 	}

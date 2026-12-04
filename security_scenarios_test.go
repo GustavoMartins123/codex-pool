@@ -464,7 +464,9 @@ func TestSecurityClientIPHeaderSpoofing(t *testing.T) {
 		t.Fatalf("victim IP %s was framed and banned!", victimIP)
 	}
 
-	// 5. Trusted proxy (e.g. loopback) properly forwards client IP
+	// 5. Trusted proxy (e.g. loopback) properly forwards client IP. Parsed
+	// settings carry the Cloudflare edge ranges, as the server's do.
+	policy = testIPAccessSettings(t, nil, nil, nil)
 	trustedReq := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	trustedReq.RemoteAddr = "127.0.0.1:44321" // Loopback proxy (Caddy/Nginx)
 	trustedReq.Header.Set("X-Forwarded-For", "198.51.100.77, 127.0.0.1")
@@ -472,9 +474,16 @@ func TestSecurityClientIPHeaderSpoofing(t *testing.T) {
 		t.Fatalf("trusted proxy XFF should be respected, got %s", ip)
 	}
 
+	// A client that reaches the origin directly can send CF-Connecting-IP
+	// through a trusted proxy; it is ignored unless the hop that reached the
+	// proxy is a Cloudflare edge.
 	trustedReq.Header.Set("CF-Connecting-IP", "199.45.144.95")
+	if ip := testResolvedClientIP(t, policy, trustedReq); ip != "198.51.100.77" {
+		t.Fatalf("CF-Connecting-IP from a non-Cloudflare hop must be ignored, got %s", ip)
+	}
+	trustedReq.Header.Set("X-Forwarded-For", "162.158.10.20, 127.0.0.1")
 	if ip := testResolvedClientIP(t, policy, trustedReq); ip != "199.45.144.95" {
-		t.Fatalf("trusted proxy CF-Connecting-IP should take precedence, got %s", ip)
+		t.Fatalf("CF-Connecting-IP from a Cloudflare edge should take precedence, got %s", ip)
 	}
 
 	// 6. Explicitly configured trusted proxy CIDR
