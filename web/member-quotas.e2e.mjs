@@ -30,14 +30,14 @@ try {
     { name: 'pool_csrf', value: process.env.E2E_MEMBER_CSRF, url: origin },
   );
   await page.setViewport({ width: 1440, height: 1000 });
-  await page.goto(`${origin}/?view=accounts`, { waitUntil: 'networkidle0' });
+  await page.goto(`${origin}/?view=mine`, { waitUntil: 'networkidle0' });
   const text = () => page.evaluate(() => document.body.innerText);
   assert.match(await text(), /No models available/); checks++;
   assert.equal(await page.$$eval('meter', nodes => nodes.length), 0); checks++;
   assert.ok(!requests.some(path => path === '/admin/accounts' || path === '/api/pool/stats')); checks++;
 
   await save({ allow: ['claude'] });
-  await page.click('.member-accounts .view-title button');
+  await page.click('.member-accounts .section-heading button');
   await page.waitForFunction(() => document.body.innerText.includes('75%'));
   assert.match(await text(), /Claude Opus 5\.5/); checks++;
   assert.match(await text(), /40%/); checks++;
@@ -70,7 +70,7 @@ try {
   }, evidence);
   await opPage.waitForFunction(() => document.body.innerText.includes('Verification registered.'));
   checks++;
-  await page.click('.member-accounts .view-title button');
+  await page.click('.member-accounts .section-heading button');
   await page.waitForFunction(() => document.body.innerText.includes('Operator-attested'));
   assert.equal(await page.$$eval('.compatibility-check.passed', nodes => nodes.length), 2); checks++;
   assert.equal(await page.$$eval('.compatibility-check.failed', nodes => nodes.length), 1); checks++;
