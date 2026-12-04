@@ -1,5 +1,5 @@
 import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON } from "@simplewebauthn/browser";
-import type { AccountsImportResult, AdminAccount, MyAccount, ClientCredential, ConsolePrincipal, GuestPass, ModelCatalog, PasskeyCredential, PassportAuditEntry, PassportPrincipal, PassportUsagePoint, PoolStats, RecentError, SignalAnalytics, TokenPlanCredits } from "./types";
+import type { AccountsImportResult, AdminAccount, ClientCredential, ConsolePrincipal, GuestPass, ModelCatalog, PasskeyCredential, PassportAuditEntry, PassportPrincipal, PassportUsagePoint, PoolStats, RecentError, SignalAnalytics, TokenPlanCredits } from "./types";
 
 import { validCompatibility } from "./compatibility";
 
@@ -230,14 +230,20 @@ export async function loadLiveCuteCodeSettings(downloadToken: string): Promise<s
   return JSON.stringify(config, null, 2);
 }
 
-export async function loadAdminAccounts(signal?: AbortSignal): Promise<AdminAccount[]> {
-  const result = await decode<AdminAccount[]>(await fetch("/admin/accounts", { credentials: "same-origin", cache: "no-store", signal }));
+// The account table serves operators and members alike: the server scopes
+// rows and stats to the caller (members see only the accounts they own).
+export async function loadAccountTable(signal?: AbortSignal): Promise<AdminAccount[]> {
+  const result = await decode<AdminAccount[]>(await fetch("/api/account-table", { credentials: "same-origin", cache: "no-store", signal }));
   if (!Array.isArray(result) || result.some(item => !item || typeof item.can_manage !== "boolean")) throw new Error("Invalid account management permissions response");
   return result;
 }
 
+export async function loadAccountTableStats(signal?: AbortSignal): Promise<PoolStats> {
+  return decode(await fetch("/api/account-table/stats", { credentials: "same-origin", cache: "no-store", signal }));
+}
+
 export async function mutateAccount(accountID: string, action: "enable" | "disable" | "resurrect" | "refresh") {
-  return decode<Record<string, unknown>>(await fetch(`/admin/accounts/${encodeURIComponent(accountID)}/${action}`, {
+  return decode<Record<string, unknown>>(await fetch(`/api/account-table/${encodeURIComponent(accountID)}/${action}`, {
     method: "POST",
     credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken() },
   }));
@@ -266,7 +272,7 @@ export interface AccountDeletionResult {
 }
 
 export async function deleteAccount(accountID: string) {
-  return decode<AccountDeletionResult>(await fetch(`/admin/accounts/${encodeURIComponent(accountID)}/delete`, {
+  return decode<AccountDeletionResult>(await fetch(`/api/account-table/${encodeURIComponent(accountID)}/delete`, {
     method: "POST",
     credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken() },
   }));
@@ -282,14 +288,14 @@ export interface AccountVerifyResult {
 }
 
 export async function verifyAccount(accountID: string) {
-  return decode<AccountVerifyResult>(await fetch(`/admin/accounts/${encodeURIComponent(accountID)}/verify`, {
+  return decode<AccountVerifyResult>(await fetch(`/api/account-table/${encodeURIComponent(accountID)}/verify`, {
     method: "POST",
     credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken() },
   }));
 }
 
 export async function verifyAllAccounts() {
-  const result = await decode<{ accounts: AccountVerifyResult[] }>(await fetch("/admin/accounts/verify", {
+  const result = await decode<{ accounts: AccountVerifyResult[] }>(await fetch("/api/account-table/verify", {
     method: "POST",
     credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken() },
   }));
@@ -423,7 +429,7 @@ export async function completeQwenLogin(sessionID: string, apiKey: string) {
 }
 
 export async function startCodexRelogin(accountID: string) {
-  return decode<AccountContributionResult>(await fetch("/admin/codex/relogin", {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/codex", {
     method: "POST",
     credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify({ account_id: accountID }),
@@ -431,7 +437,7 @@ export async function startCodexRelogin(accountID: string) {
 }
 
 export async function exchangeCodexRelogin(code: string, verifier: string) {
-  return decode<AccountContributionResult>(await fetch("/admin/codex/exchange", {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/codex/exchange", {
     method: "POST",
     credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify({ code, verifier }),
@@ -439,7 +445,7 @@ export async function exchangeCodexRelogin(code: string, verifier: string) {
 }
 
 export async function startClaudeRelogin(accountID: string) {
-  return decode<AccountContributionResult>(await fetch("/admin/claude/relogin", {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/claude", {
     method: "POST",
     credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify({ account_id: accountID }),
@@ -447,7 +453,7 @@ export async function startClaudeRelogin(accountID: string) {
 }
 
 export async function exchangeClaudeRelogin(code: string, verifier: string) {
-  return decode<AccountContributionResult>(await fetch("/admin/claude/exchange", {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/claude/exchange", {
     method: "POST",
     credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify({ code, verifier }),
@@ -471,7 +477,7 @@ export async function startAntigravityOAuth() {
 }
 
 export async function startAntigravityRelogin(accountID: string) {
-  return decode<AccountContributionResult>(await fetch("/admin/antigravity/relogin", {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/antigravity", {
     method: "POST",
     credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify({ account_id: accountID }),
@@ -481,7 +487,7 @@ export async function startAntigravityRelogin(accountID: string) {
 export async function exchangeAntigravityRelogin(sessionID: string, value: string, state: string) {
   const trimmed = value.trim();
   const isCallback = /^https?:\/\//i.test(trimmed);
-  return decode<AccountContributionResult>(await fetch("/admin/antigravity/exchange", {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/antigravity/exchange", {
     method: "POST",
     credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
     body: JSON.stringify({ session_id: sessionID, ...(isCallback ? { callback_url: trimmed } : { code: trimmed, state }) }),
@@ -527,17 +533,5 @@ export async function exportAccounts(): Promise<void> {
 export async function importAccounts(file: Blob): Promise<AccountsImportResult> {
   return decode<AccountsImportResult>(await fetch("/admin/accounts/import", {
     method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() }, body: await file.text(),
-  }));
-}
-
-export async function loadMyAccounts(): Promise<MyAccount[]> {
-  const accounts = await decode<MyAccount[]>(await fetch("/api/me/accounts", { credentials: "same-origin", cache: "no-store" }));
-  if (!Array.isArray(accounts) || accounts.some((account) => !account || typeof account.id !== "string" || typeof account.provider !== "string" || !["active", "pending", "withdrawn"].includes(account.status) || !Number.isSafeInteger(account.revision) || account.revision < 1 || typeof account.state !== "string")) throw new Error("Invalid account response");
-  return accounts;
-}
-
-export async function withdrawMyAccount(account: MyAccount): Promise<void> {
-  await decode(await fetch(`/api/me/accounts/${encodeURIComponent(account.provider)}/${encodeURIComponent(account.id)}/withdraw`, {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() }, body: JSON.stringify({ revision: account.revision }),
   }));
 }

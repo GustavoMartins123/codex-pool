@@ -445,7 +445,7 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if session.ReloginAccountID != "" {
-		if r.URL.Path != "/admin/claude/exchange" {
+		if r.URL.Path != "/admin/claude/exchange" && r.URL.Path != "/api/account-relogin/claude/exchange" {
 			httpwire.RespondJSONError(w, http.StatusForbidden, "relogin session requires operator access")
 			return
 		}

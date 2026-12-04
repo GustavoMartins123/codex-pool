@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { loadAdminAccounts, mutateAccount, operatorBootstrap, reloadAccounts, recoverMemberStatus } from "./api";
+import { loadAccountTable, mutateAccount, operatorBootstrap, reloadAccounts, recoverMemberStatus } from "./api";
 import { AccountResetWindows, formatAPIValue, poolSurplus, providerDisplay } from "./ui";
 import { isArmedAccountAction } from "./pages/Accounts";
 import { MemberRecovery, RecoveryUnavailable } from "./access";
@@ -234,13 +234,13 @@ describe("operator account requests", () => {
       .mockResolvedValueOnce(new Response("ok", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await loadAdminAccounts();
+    await loadAccountTable();
     await mutateAccount("account-1", "disable");
     await reloadAccounts();
 
     const calls = fetchMock.mock.calls as Array<[string, RequestInit]>;
     expect(calls.map(([url]) => url)).toEqual([
-      "/admin/accounts", "/admin/accounts/account-1/disable", "/admin/reload",
+      "/api/account-table", "/api/account-table/account-1/disable", "/admin/reload",
     ]);
     for (const [, init] of calls) {
       expect(init.credentials).toBe("same-origin");

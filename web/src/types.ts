@@ -8,15 +8,6 @@ export interface ResetWindowPolicy {
   secondary: ResetWindowKind;
 }
 
-export interface MyAccount {
-  id: string;
-  provider: Provider;
-  status: "pending" | "active" | "withdrawn";
-  state: string;
-  revision: number;
-  withdrawn_at?: string;
-}
-
 export interface PassportPrincipal {
   can_contribute?: boolean;
   id: string;
@@ -95,7 +86,6 @@ export interface PassportUsagePoint {
   request_count: number;
   api_equivalent_cost_usd: number;
 }
-
 
 export interface AccountQuotaWindow {
   used_pct: number;
@@ -361,6 +351,7 @@ export interface SignalAnalytics {
 
 export interface AdminAccount {
   can_manage: boolean;
+  owned?: boolean;
   can_consume_reset?: boolean;
   can_verify: boolean;
   id: string;

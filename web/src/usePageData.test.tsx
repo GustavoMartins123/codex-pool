@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { loadAdminAccounts, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
+import { loadAccountTable, loadAccountTableStats, loadModelCatalog, loadPoolStats, loadRecentErrors, loadSignalAnalytics } from "./api";
 import type { View } from "./navigation";
 import type { ModelDescriptor, PassportPrincipal, PoolStats, RecentError, SignalAnalytics } from "./types";
 import { usePageData } from "./usePageData";
 
 vi.mock("./api", () => ({
-  loadAdminAccounts: vi.fn(), loadModelCatalog: vi.fn(), loadPoolStats: vi.fn(), loadRecentErrors: vi.fn(), loadSignalAnalytics: vi.fn(),
+  loadAccountTable: vi.fn(), loadAccountTableStats: vi.fn(), loadModelCatalog: vi.fn(), loadPoolStats: vi.fn(), loadRecentErrors: vi.fn(), loadSignalAnalytics: vi.fn(),
 }));
 
 const operator: PassportPrincipal = { id: "alice", kind: "operator", status: "active" };
@@ -15,7 +15,7 @@ const stats = { generated_at: "2026-09-29T00:00:00Z" } as PoolStats;
 const analytics = { generated_at: "2026-09-29T00:00:00Z" } as SignalAnalytics;
 const model = (id: string) => ({ id } as ModelDescriptor);
 const recentErrors: RecentError[] = [{ at: "2026-09-29T00:00:00Z", message: "codex upstream returned 502" }];
-const endpoints = [loadPoolStats, loadSignalAnalytics, loadAdminAccounts, loadModelCatalog, loadRecentErrors];
+const endpoints = [loadPoolStats, loadSignalAnalytics, loadAccountTable, loadModelCatalog, loadRecentErrors, loadAccountTableStats];
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -28,7 +28,8 @@ beforeEach(() => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   vi.mocked(loadPoolStats).mockResolvedValue(stats);
   vi.mocked(loadSignalAnalytics).mockResolvedValue(analytics);
-  vi.mocked(loadAdminAccounts).mockResolvedValue([]);
+  vi.mocked(loadAccountTable).mockResolvedValue([]);
+  vi.mocked(loadAccountTableStats).mockResolvedValue(stats);
   vi.mocked(loadModelCatalog).mockResolvedValue({ models: [model("current")] });
   vi.mocked(loadRecentErrors).mockResolvedValue(recentErrors);
 });
@@ -45,10 +46,10 @@ async function setVisibility(state: DocumentVisibilityState) {
 
 describe("page data requests", () => {
   it.each([
-    ["pulse", [1, 1, 0, 0, 1]], ["insights", [1, 1, 0, 0, 0]],
-    ["accounts", [1, 0, 1, 0, 0]], ["models", [0, 0, 0, 1, 0]],
-    ["mine", [0, 0, 0, 0, 0]], ["passes", [0, 0, 0, 0, 0]],
-    ["console", [0, 0, 0, 0, 0]], ["setup", [0, 0, 0, 0, 0]],
+    ["pulse", [1, 1, 0, 0, 1, 0]], ["insights", [1, 1, 0, 0, 0, 0]],
+    ["accounts", [0, 0, 1, 0, 0, 1]], ["models", [0, 0, 0, 1, 0, 0]],
+    ["mine", [0, 0, 0, 0, 0, 0]], ["passes", [0, 0, 0, 0, 0, 0]],
+    ["console", [0, 0, 0, 0, 0, 0]], ["setup", [0, 0, 0, 0, 0, 0]],
   ] as const)("loads only the endpoints needed by %s", async (view, calls) => {
     const { result } = renderHook(() => usePageData(view, operator, true));
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -64,6 +65,19 @@ describe("page data requests", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     endpoints.forEach(endpoint => expect(endpoint).not.toHaveBeenCalled());
     expect(result.current.data).toBeNull();
+  });
+
+  it("loads the scoped accounts table for members and nothing pool-wide", async () => {
+    const member: PassportPrincipal = { ...operator, kind: "member" };
+    const { result, rerender } = renderHook(({ view }: { view: View }) => usePageData(view, member, true), { initialProps: { view: "accounts" as View } });
+    await waitFor(() => expect(result.current.data?.view).toBe("accounts"));
+    expect(loadAccountTable).toHaveBeenCalledOnce();
+    expect(loadAccountTableStats).toHaveBeenCalledOnce();
+    rerender({ view: "models" });
+    await waitFor(() => expect(result.current.data).toBeNull());
+    expect(loadPoolStats).not.toHaveBeenCalled();
+    expect(loadSignalAnalytics).not.toHaveBeenCalled();
+    expect(loadModelCatalog).not.toHaveBeenCalled();
   });
 
   it("carries recent errors on pulse only", async () => {
@@ -96,7 +110,7 @@ describe("page data requests", () => {
     rerender({ view: "setup" });
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(loadModelCatalog).toHaveBeenCalledTimes(2);
-    expect(loadAdminAccounts).not.toHaveBeenCalled();
+    expect(loadAccountTable).not.toHaveBeenCalled();
     expect(result.current.data).toBeNull();
   });
 
@@ -126,8 +140,9 @@ describe("page data requests", () => {
     rerender({ view: "accounts" });
     await setVisibility("visible");
     expect(result.current.data?.view).toBe("accounts");
-    expect(loadPoolStats).toHaveBeenCalledOnce();
-    expect(loadAdminAccounts).toHaveBeenCalledOnce();
+    expect(loadAccountTableStats).toHaveBeenCalledOnce();
+    expect(loadAccountTable).toHaveBeenCalledOnce();
+    expect(loadPoolStats).not.toHaveBeenCalled();
     expect(loadSignalAnalytics).not.toHaveBeenCalled();
     expect(loadModelCatalog).not.toHaveBeenCalled();
   });
@@ -216,7 +231,7 @@ describe("page data requests", () => {
   it("clears stale data on failure and retries only the current page endpoints", async () => {
     const { result } = renderHook(() => usePageData("accounts", operator, true));
     await waitFor(() => expect(result.current.loading).toBe(false));
-    vi.mocked(loadAdminAccounts).mockRejectedValueOnce(new Error("account service unavailable"));
+    vi.mocked(loadAccountTable).mockRejectedValueOnce(new Error("account service unavailable"));
     await act(async () => { expect(await result.current.refresh()).toBe(false); });
     expect(result.current.data).toBeNull();
     expect(result.current.error).toBe("account service unavailable");

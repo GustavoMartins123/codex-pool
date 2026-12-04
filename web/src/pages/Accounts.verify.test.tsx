@@ -135,7 +135,7 @@ it("shows the server error when the verification fails", async () => {
 it("posts both verify mutations with the operator CSRF token", async () => {
   document.cookie = "pool_csrf=operator-csrf";
   const fetchMock = vi.fn().mockImplementation(async (url: string) => new Response(
-    JSON.stringify(url === "/admin/accounts/verify" ? { accounts: [healthyResult] } : healthyResult),
+    JSON.stringify(url === "/api/account-table/verify" ? { accounts: [healthyResult] } : healthyResult),
     { status: 200 },
   ));
   vi.stubGlobal("fetch", fetchMock);
@@ -147,12 +147,12 @@ it("posts both verify mutations with the operator CSRF token", async () => {
   expect(single.status).toBe("healthy");
   expect(batch.accounts).toHaveLength(1);
   const [singleURL, singleInit] = fetchMock.mock.calls[0] as [string, RequestInit];
-  expect(singleURL).toBe("/admin/accounts/pool-ag/verify");
+  expect(singleURL).toBe("/api/account-table/pool-ag/verify");
   expect(singleInit.method).toBe("POST");
   expect(singleInit.credentials).toBe("same-origin");
   expect((singleInit.headers as Record<string, string>)["X-CSRF-Token"]).toBe("operator-csrf");
   const [batchURL, batchInit] = fetchMock.mock.calls[1] as [string, RequestInit];
-  expect(batchURL).toBe("/admin/accounts/verify");
+  expect(batchURL).toBe("/api/account-table/verify");
   expect(batchInit.method).toBe("POST");
   expect((batchInit.headers as Record<string, string>)["X-CSRF-Token"]).toBe("operator-csrf");
 });
