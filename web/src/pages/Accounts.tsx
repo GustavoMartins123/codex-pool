@@ -2,11 +2,13 @@ import { consumeResetCredit, deleteAccount, exportAccounts, importAccounts, muta
 import { AccountContribution } from "../components/AccountContribution";
 import { AccountGovernance } from "../components/AccountGovernance";
 import { QwenCreditBalance, QwenCreditManager } from "../components/QwenTokenPlan";
+import { WorkspaceLabelEditor } from "../components/WorkspaceLabelEditor";
 import { Sparkline } from "../charts";
 import { type AccountStats, type AdminAccount, type PoolStats, type Provider } from "../types";
 import { type AccountSort, type AccountSortKey, loadStoredAccountSort, nextAccountSort, parseAccountSort, sortAccounts, storeAccountSort } from "../accountSort";
 import { queryValue, updateURL } from "../navigation";
-import { AccountQuotaWindows, AccountResetWindows, CodexBillingCycle, Instrument, QuotaFamilyBreakdown, ResetCreditExpirations, SignalSkeleton, WeeklyPace, accountThroughput, classNames, compact, focusedQuotaAccount, formatAPIValue, formatAdmission, formatTokens, money, providerDisplay, accountEmailLabel } from "../ui";
+import { type AccountListEntry, type WorkspaceGroup, groupAccountsByWorkspace, loadCollapsedWorkspaces, loadWorkspaceGrouping, storeCollapsedWorkspaces, storeWorkspaceGrouping, summarizeWorkspace, workspaceColor, workspaceDisplayName } from "../workspaceGroups";
+import { AccountQuotaWindows, AccountResetWindows, CodexBillingCycle, Instrument, QuotaFamilyBreakdown, ResetCreditExpirations, SignalSkeleton, WeeklyPace, accountThroughput, classNames, compact, focusedQuotaAccount, formatAPIValue, formatAdmission, formatReset, formatTokens, money, providerDisplay, accountEmailLabel } from "../ui";
 import { type ChangeEvent, type CSSProperties, type UIEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type AccountAction = "enable" | "disable" | "resurrect" | "refresh" | "consume-reset" | "delete";
@@ -39,6 +41,9 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
   const [query, setQuery] = useState("");
   const [attentionOnly, setAttentionOnly] = useState(() => queryValue("accounts") === "attention");
   const [sort, setSort] = useState<AccountSort | null>(() => parseAccountSort(queryValue("sort"), queryValue("dir")) ?? loadStoredAccountSort());
+  const [groupByWorkspace, setGroupByWorkspace] = useState(loadWorkspaceGrouping);
+  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState(loadCollapsedWorkspaces);
+  const [editingWorkspace, setEditingWorkspace] = useState<string | null>(null);
   const [mobileInspector, setMobileInspector] = useState(() => window.matchMedia("(max-width: 1300px)").matches);
   const [contributing, setContributing] = useState(false);
   const [reloginAccountID, setReloginAccountID] = useState<string | null>(null);
@@ -85,6 +90,8 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
     updateURL({ sort: sort?.key ?? null, dir: sort?.direction ?? null }, "replace");
     storeAccountSort(sort);
   }, [sort]);
+  useEffect(() => storeWorkspaceGrouping(groupByWorkspace), [groupByWorkspace]);
+  useEffect(() => storeCollapsedWorkspaces(collapsedWorkspaces), [collapsedWorkspaces]);
   useEffect(() => {
     const restoreAccountState = () => {
       selectAccount(queryValue("account"));
@@ -151,13 +158,23 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
     return account.status !== "healthy" || (quota.secondary_window_available && quota.secondary_window_used_pct >= 80);
   };
   const normalizedQuery = query.trim().toLowerCase();
-  const displayID = (account: AccountStats) => adminAccounts.find((candidate) => candidate.public_id === account.id)?.id ?? account.id;
+  const adminFor = (account: AccountStats) => adminAccounts.find((candidate) => candidate.public_id === account.id);
+  const displayID = (account: AccountStats) => adminFor(account)?.id ?? account.id;
   const filteredAccounts = sortAccounts(stats.accounts.filter((account) => {
     if (attentionOnly && !needsAttention(account)) return false;
     if (!normalizedQuery) return true;
     const provider = providerDisplay(account.type);
-    return [provider.label, account.type, account.plan_type, account.id].some((value) => value?.toLowerCase().includes(normalizedQuery));
+    return [provider.label, account.type, account.plan_type, account.id, adminFor(account)?.workspace_name].some((value) => value?.toLowerCase().includes(normalizedQuery));
   }), sort, displayID);
+  const listEntries: AccountListEntry[] = groupByWorkspace
+    ? groupAccountsByWorkspace(filteredAccounts, adminFor)
+    : filteredAccounts.map((account) => ({ kind: "account", account }));
+  const toggleWorkspace = (workspaceID: string) => setCollapsedWorkspaces((current) => {
+    const next = new Set(current);
+    if (next.has(workspaceID)) next.delete(workspaceID);
+    else next.add(workspaceID);
+    return next;
+  });
   const sortHeader = (key: AccountSortKey, label: string) => {
     const active = sort?.key === key;
     return (
@@ -170,6 +187,62 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
     );
   };
   const ariaSort = (key: AccountSortKey) => sort?.key === key ? (sort.direction === "asc" ? "ascending" : "descending") : undefined;
+  // Inside a workspace group the header already names the workspace, so rows carry only its colour.
+  const renderAccountRow = (account: AccountStats, inGroup = false) => {
+    const adminMatch = adminFor(account);
+    const stripe = workspaceColor(adminMatch?.workspace_color);
+    const rowID = adminMatch?.id ?? account.id;
+    const provider = providerDisplay(account.type);
+    return (
+      <button
+        className={classNames("account-row", selected === rowID && "selected", stripe && "has-workspace")}
+        key={account.id}
+        onClick={(event) => {
+          accountTriggerRef.current = event.currentTarget;
+          updateURL({ account: rowID }, "push");
+          selectAccount(rowID);
+        }}
+        style={{ "--provider": provider.color, ...(stripe ? { "--workspace": stripe } : {}) } as CSSProperties}
+        aria-label={`Open ${provider.label} ${account.plan_type || "account"} details`}
+      >
+        <span className="account-identity"><i className="provider-mark" aria-hidden="true" /><b>{provider.label}</b><small><em>{account.plan_type || "unknown plan"}</em><span>{adminMatch?.id ?? account.id}</span>{!inGroup && adminMatch?.workspace_name && <span className="workspace-chip">{adminMatch.workspace_name}</span>}</small></span>
+        <span className={`state ${account.status}`} data-label="State">{account.status === "dead" ? "offline" : account.status === "verification_required" ? "revalidation" : account.status === "needs_login" ? "relogin" : account.status}</span>
+        <span className="account-pace" data-label="Weekly pace"><WeeklyPace account={focusedQuotaAccount(account)} /></span>
+        <span className="account-windows" data-label="Reset windows">
+          <AccountQuotaWindows account={account} />
+        </span>
+        <span data-label="24h burn">{formatTokens(accountThroughput(account))}</span>
+        <strong data-label="API value">{formatAPIValue(account.api_cost_estimate)}</strong>
+        <span className="account-spark" aria-hidden="true"><Sparkline data={[0, account.total_input_tokens, accountThroughput(account), account.total_output_tokens]} color={provider.dither} /></span>
+      </button>
+    );
+  };
+  const renderWorkspaceGroup = (group: WorkspaceGroup) => {
+    const collapsed = collapsedWorkspaces.has(group.id) && !group.accounts.some((account) => displayID(account) === selected);
+    const summary = summarizeWorkspace(group.accounts);
+    const label = workspaceDisplayName(group.id, group.name);
+    const color = workspaceColor(group.color);
+    return (
+      <section key={`workspace-${group.id}`} className={classNames("workspace-group", color && "has-workspace")} style={color ? { "--workspace": color } as CSSProperties : undefined} aria-label={`Workspace ${label}`}>
+        <div className="workspace-group-head">
+          <button type="button" className="workspace-group-toggle" aria-expanded={!collapsed} onClick={() => toggleWorkspace(group.id)}>
+            <i aria-hidden="true">{collapsed ? "▸" : "▾"}</i>
+            <b>{label}</b>
+            <small>
+              <span>{summary.count} account{summary.count === 1 ? "" : "s"}</span>
+              {summary.weeklyUsedPct !== null && <span>weekly avg {Math.round(summary.weeklyUsedPct)}%</span>}
+              {summary.nextResetMinutes !== null && <span>next reset {formatReset(summary.nextResetMinutes)}</span>}
+            </small>
+          </button>
+          {operator && editingWorkspace !== group.id && <button type="button" className="workspace-group-edit" onClick={() => setEditingWorkspace(group.id)} aria-label={`Edit workspace ${label}`}>Edit</button>}
+        </div>
+        {operator && editingWorkspace === group.id && (
+          <WorkspaceLabelEditor key={`${group.id}-${group.name ?? ""}-${group.color ?? ""}`} workspaceID={group.id} name={group.name} color={group.color} onSaved={onAccountsChanged} onCancel={() => setEditingWorkspace(null)} />
+        )}
+        {!collapsed && group.accounts.map((account) => renderAccountRow(account, true))}
+      </section>
+    );
+  };
   const attentionCount = stats.accounts.filter(needsAttention).length;
   const selectedAdmin = adminAccounts.find((account) => account.id === selected) ?? null;
   const selectedAccount = stats.accounts.find((account) => {
@@ -350,6 +423,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
         <div>
           <button className={!attentionOnly ? "active" : ""} aria-pressed={!attentionOnly} onClick={() => { updateURL({ accounts: null }, "push"); setAttentionOnly(false); }}>All <b>{stats.accounts.length}</b></button>
           <button className={attentionOnly ? "active" : ""} aria-pressed={attentionOnly} onClick={() => { updateURL({ accounts: "attention" }, "push"); setAttentionOnly(true); }}>Needs attention <b>{attentionCount}</b></button>
+          <button className={groupByWorkspace ? "active" : ""} aria-pressed={groupByWorkspace} onClick={() => setGroupByWorkspace((current) => !current)} title="Group Codex accounts that share a ChatGPT workspace">Group by workspace</button>
         </div>
       </section>
       <div className={classNames("accounts-layout", selected && "inspecting")}>
@@ -364,34 +438,9 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
             <span aria-hidden="true">Trend</span>
           </div>
           {filteredAccounts.length === 0 && <div className="empty-state">{stats.accounts.length === 0 ? "No provider accounts are connected." : "No accounts match this filter."}</div>}
-          {filteredAccounts.map((account) => {
-            const adminMatch = adminAccounts.find((candidate) => candidate.public_id === account.id);
-            const rowID = adminMatch?.id ?? account.id;
-            const provider = providerDisplay(account.type);
-            return (
-              <button
-                className={classNames("account-row", selected === rowID && "selected")}
-                key={account.id}
-                onClick={(event) => {
-                  accountTriggerRef.current = event.currentTarget;
-                  updateURL({ account: rowID }, "push");
-                  selectAccount(rowID);
-                }}
-                style={{ "--provider": provider.color } as CSSProperties}
-                aria-label={`Open ${provider.label} ${account.plan_type || "account"} details`}
-              >
-                <span className="account-identity"><i className="provider-mark" aria-hidden="true" /><b>{provider.label}</b><small><em>{account.plan_type || "unknown plan"}</em><span>{adminMatch?.id ?? account.id}</span></small></span>
-                <span className={`state ${account.status}`} data-label="State">{account.status === "dead" ? "offline" : account.status === "verification_required" ? "revalidation" : account.status === "needs_login" ? "relogin" : account.status}</span>
-                <span className="account-pace" data-label="Weekly pace"><WeeklyPace account={focusedQuotaAccount(account)} /></span>
-                <span className="account-windows" data-label="Reset windows">
-                  <AccountQuotaWindows account={account} />
-                </span>
-                <span data-label="24h burn">{formatTokens(accountThroughput(account))}</span>
-                <strong data-label="API value">{formatAPIValue(account.api_cost_estimate)}</strong>
-                <span className="account-spark" aria-hidden="true"><Sparkline data={[0, account.total_input_tokens, accountThroughput(account), account.total_output_tokens]} color={provider.dither} /></span>
-              </button>
-            );
-          })}
+          {listEntries.map((entry) => entry.kind === "account"
+            ? renderAccountRow(entry.account)
+            : renderWorkspaceGroup(entry.group))}
         </div>
         {selected && (
           <aside
@@ -408,6 +457,24 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                 <span className="inspector-code">Account details</span>
                 <h2 id="account-inspector-title">{selectedAdmin?.id ?? selectedAccount.id}</h2>
                 <div className="inspector-provider" style={{ color: providerDisplay(selectedAccount.type).color }}>{providerDisplay(selectedAccount.type).label} · {selectedAccount.plan_type}</div>
+                {selectedAdmin?.workspace_id && (
+                  <section className="inspector-workspace" aria-label="Workspace" style={{ "--workspace": workspaceColor(selectedAdmin.workspace_color) ?? "var(--rule)" } as CSSProperties}>
+                    <header><span>Workspace</span><strong>{workspaceDisplayName(selectedAdmin.workspace_id, selectedAdmin.workspace_name)}</strong></header>
+                    {operator && (
+                      <details>
+                        <summary>Name and color</summary>
+                        <WorkspaceLabelEditor
+                          key={`${selectedAdmin.workspace_id}-${selectedAdmin.workspace_name ?? ""}-${selectedAdmin.workspace_color ?? ""}`}
+                          workspaceID={selectedAdmin.workspace_id}
+                          name={selectedAdmin.workspace_name}
+                          color={selectedAdmin.workspace_color}
+                          onSaved={onAccountsChanged}
+                        />
+                      </details>
+                    )}
+                    <small>Every account signed in to this ChatGPT workspace shares the label.</small>
+                  </section>
+                )}
                 {(selectedAdmin?.needs_login || selectedAccount.status === "needs_login") && (
                   <div className="inspector-alert" role="alert">
                     <b>{selectedAdmin?.awaiting_login ? "Imported without credentials — sign in to activate" : "Credentials rejected — relogin required"}</b>
