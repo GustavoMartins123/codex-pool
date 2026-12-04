@@ -142,7 +142,8 @@ func (s *codexRelayState) observeTurnEvent(turn *codexRelayTurn, data []byte) {
 		return
 	}
 	switch event.Type {
-	case "response.created", "response.in_progress", "response.queued":
+	// response.metadata carries moderation metadata, not model output.
+	case "response.created", "response.in_progress", "response.queued", "response.metadata":
 	default:
 		turn.outputForwarded = true
 	}
