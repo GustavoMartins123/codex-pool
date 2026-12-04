@@ -164,7 +164,8 @@ func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authoriza
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Z.ai %s returned HTTP %d", req.URL.Path, resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("Z.ai %s returned HTTP %d%s", req.URL.Path, resp.StatusCode, zaiReasonSuffix(body))
 	}
 	var envelope zaiEnvelope
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil {
@@ -435,7 +436,8 @@ func (h *proxyHandler) validateZAICodingPlanKey(ctx context.Context, apiKey stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Z.ai Coding Plan model request returned HTTP %d", resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("Z.ai Coding Plan model request returned HTTP %d%s", resp.StatusCode, zaiReasonSuffix(body))
 	}
 	return nil
 }

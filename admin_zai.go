@@ -76,17 +76,47 @@ func (h *proxyHandler) handleZAIAdd(w http.ResponseWriter, r *http.Request) {
 		httpwire.RespondJSONError(w, http.StatusBadGateway, "failed to validate key: "+err.Error())
 		return
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)")
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)"+zaiReasonSuffix(responseBody))
 		return
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		httpwire.RespondJSONError(w, http.StatusBadGateway, fmt.Sprintf("key validation returned status %d", resp.StatusCode))
+		httpwire.RespondJSONError(w, http.StatusBadGateway, fmt.Sprintf("Z.ai refused the key check with HTTP %d%s", resp.StatusCode, zaiReasonSuffix(responseBody)))
 		return
 	}
 
 	h.saveAPIKeyAccountFile(w, r, AccountTypeZAI, "zai", apiKey)
+}
+
+// zaiReasonSuffix extracts the reason Z.ai gives in an error body, so a
+// refusal says why (no Coding Plan, no balance, unknown model) and not only
+// its status code. Z.ai answers in both the Anthropic and its own envelope.
+func zaiReasonSuffix(body []byte) string {
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Msg     string `json:"msg"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return ""
+	}
+	reason := strings.TrimSpace(envelope.Error.Message)
+	if reason == "" {
+		reason = strings.TrimSpace(envelope.Msg)
+	}
+	if reason == "" {
+		reason = strings.TrimSpace(envelope.Message)
+	}
+	if reason == "" {
+		return ""
+	}
+	if runes := []rune(reason); len(runes) > 200 {
+		reason = string(runes[:200]) + "…"
+	}
+	return ": " + reason
 }
