@@ -131,7 +131,7 @@ func TestZAIOAuthRenewsRefusedBusinessTokenAndCreatesCodingPlanKey(t *testing.T)
 				return zaiTestResponse(200, `{"code":"200","data":{"access_token":"business-token"}}`), nil
 			case "/api/biz/customer/getCustomerInfo":
 				switch req.Header.Get("Authorization") {
-				case "stale-business-token":
+				case "stale-business-token", "Bearer stale-business-token":
 					return zaiTestResponse(http.StatusUnauthorized, `{"code":401,"msg":"token expired"}`), nil
 				case "business-token":
 					return zaiTestResponse(200, `{"code":0,"data":{"organizations":[{"organizationId":"org-1","organizationName":"默认机构","projects":[{"projectId":"team-1","projectType":2},{"projectId":"project-1","projectName":"默认项目","projectType":"1"}]}]}}`), nil
@@ -188,6 +188,33 @@ func TestZAIOAuthRenewsRefusedBusinessTokenAndCreatesCodingPlanKey(t *testing.T)
 	}
 	if account.APIKey != "key-id.secret" || account.BusinessToken != "business-token" {
 		t.Fatal("linked account did not keep the renewed business token and the Coding Plan key")
+	}
+}
+
+func TestZAICustomerInfoFallsBackToBearerToken(t *testing.T) {
+	var sent []string
+	h := &proxyHandler{transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/biz/customer/getCustomerInfo":
+			sent = append(sent, req.Header.Get("Authorization"))
+			if req.Header.Get("Authorization") != "Bearer business-token" {
+				return zaiTestResponse(http.StatusUnauthorized, `{"code":401,"msg":"unauthorized"}`), nil
+			}
+			return zaiTestResponse(200, `{"code":0,"data":{"organizations":[{"organizationId":"org-1","projects":[{"projectId":"project-1","projectType":1}]}]}}`), nil
+		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys":
+			return zaiTestResponse(200, `{"code":0,"data":[{"name":"codex-pool","apiKey":"key-id"}]}`), nil
+		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/copy/key-id":
+			return zaiTestResponse(200, `{"code":0,"data":{"secretKey":"secret"}}`), nil
+		}
+		t.Fatalf("unexpected request: %s", req.URL)
+		return nil, nil
+	})}
+	key, err := h.zaiAccountAPIKey(context.Background(), "business-token")
+	if err != nil || key != "key-id.secret" {
+		t.Fatalf("key %q, err %v", key, err)
+	}
+	if strings.Join(sent, "|") != "business-token|Bearer business-token" {
+		t.Fatalf("customer info Authorization attempts: %v", sent)
 	}
 }
 
