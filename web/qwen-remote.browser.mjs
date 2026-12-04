@@ -63,13 +63,14 @@ try {
   const page = await browser.newPage();
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error' && message.text().includes('Mixed Content')) errors.push(message.text()); });
-  await page.goto(origin.origin + '/?view=mine');
-  await page.waitForSelector('.mine-accounts');
+  await page.goto(origin.origin + '/?view=accounts');
+  await page.waitForSelector('.account-title-actions');
+  // A disabled control drops clicks, so wait until the match can take one.
   const clickText = async (selector, text) => {
-    await page.waitForFunction((selector, text) => [...document.querySelectorAll(selector)].some(element => element.textContent.trim() === text), {}, selector, text);
-    await page.evaluate((selector, text) => [...document.querySelectorAll(selector)].find(element => element.textContent.trim() === text).click(), selector, text);
+    await page.waitForFunction((selector, text) => [...document.querySelectorAll(selector)].some(element => element.textContent.trim() === text && !element.disabled), {}, selector, text);
+    await page.evaluate((selector, text) => [...document.querySelectorAll(selector)].find(element => element.textContent.trim() === text && !element.disabled).click(), selector, text);
   };
-  await clickText('.mine-accounts button', 'Add account');
+  await clickText('.account-title-actions button', 'Add pool account');
   await clickText('.contribution-providers button', 'Qwen');
   const popupOpened = new Promise(resolve => page.once('popup', resolve));
   const initialized = page.waitForResponse(response => new URL(response.url()).pathname === '/api/pool/accounts/qwen/login/init');
@@ -109,10 +110,11 @@ try {
   await page.waitForSelector('.contribution-oauth input[type=password]');
   await page.type('.contribution-oauth input[type=password]', 'sk-sp-browser-test-key');
   await page.click('.contribution-oauth .gold-button');
-  await page.waitForFunction(() => !document.querySelector('.contribution-dialog') && document.querySelector('.mine-accounts .client-card strong')?.textContent === 'Qwen');
-  await clickText('button', 'Manage Token Plan credits');
-  await page.waitForFunction(() => document.querySelector('.mine-accounts')?.textContent.includes('25.0%'));
-  assert.ok(await page.$eval('.mine-accounts', element => element.textContent.includes('Automatic balance')));
+  await page.waitForFunction(() => !document.querySelector('.contribution-dialog') && [...document.querySelectorAll('.account-row .account-identity b')].some(label => label.textContent === 'Qwen'));
+  await page.evaluate(() => [...document.querySelectorAll('.account-row')].find(row => row.querySelector('.account-identity b')?.textContent === 'Qwen').click());
+  await clickText('.account-inspector button', 'Manage Token Plan credits');
+  await page.waitForFunction(() => document.querySelector('.account-inspector')?.textContent.includes('25.0%'));
+  assert.ok(await page.$eval('.account-inspector', element => element.textContent.includes('Automatic balance')));
   const refreshed = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/token-plan') && response.request().method() === 'POST');
   await clickText('button', 'Refresh Cloud balance');
   const response = await refreshed;
