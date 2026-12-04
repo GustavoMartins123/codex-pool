@@ -67,8 +67,11 @@ try {
   await page.waitForSelector('.account-title-actions');
   // A disabled control drops clicks, so wait until the match can take one.
   const clickText = async (selector, text) => {
-    await page.waitForFunction((selector, text) => [...document.querySelectorAll(selector)].some(element => element.textContent.trim() === text && !element.disabled), {}, selector, text);
-    await page.evaluate((selector, text) => [...document.querySelectorAll(selector)].find(element => element.textContent.trim() === text && !element.disabled).click(), selector, text);
+    await page.waitForFunction((selector, text) => {
+      const target = [...document.querySelectorAll(selector)].find(element => element.textContent.trim() === text && !element.disabled);
+      target?.click();
+      return Boolean(target);
+    }, {}, selector, text);
   };
   await clickText('.account-title-actions button', 'Add pool account');
   await clickText('.contribution-providers button', 'Qwen');

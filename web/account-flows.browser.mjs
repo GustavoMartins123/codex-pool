@@ -343,9 +343,14 @@ const closeGovernanceAfterSave = async (page) => {
 };
 // A disabled control drops clicks (forms disable their tabs while loading), so
 // wait until the matching control can actually take the click.
+// Find and click in one evaluation: a separate find could see the control
+// disabled again by the time the click runs.
 const clickText = async (page, selector, text) => {
-  await page.waitForFunction((selector, text) => [...document.querySelectorAll(selector)].some(el => el.textContent.trim() === text && !el.disabled), {}, selector, text);
-  await page.evaluate((selector, text) => [...document.querySelectorAll(selector)].find(el => el.textContent.trim() === text && !el.disabled).click(), selector, text);
+  await page.waitForFunction((selector, text) => {
+    const target = [...document.querySelectorAll(selector)].find(el => el.textContent.trim() === text && !el.disabled);
+    target?.click();
+    return Boolean(target);
+  }, {}, selector, text);
 };
 const waitFor = async (predicate, timeout = 10000) => {
   const start = Date.now();
