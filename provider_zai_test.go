@@ -12,12 +12,19 @@ func TestIsZAIModelHandlesCodingPlanModels(t *testing.T) {
 	t.Parallel()
 
 	for model, wantCanonical := range map[string]string{
-		"glm-5.3":       "glm-5.3",
-		"GLM-5.3":       "glm-5.3",
-		"glm-5.3-flash": "glm-5.3-flash",
-		"GLM-5.3-Flash": "glm-5.3-flash",
-		"glm-5.2":       "glm-5.3", // Upgrade existing installed configurations.
-		"GLM-5.2":       "glm-5.3",
+		"glm-5.4":            "glm-5.4",
+		"GLM-5.4":            "glm-5.4",
+		"glm-5.4[1m]":        "glm-5.4",
+		"glm-5.3":            "glm-5.3",
+		"GLM-5.3":            "glm-5.3",
+		"glm-5.3[1m]":        "glm-5.3",
+		"glm-5.3-flash":      "glm-5.3-flash",
+		"GLM-5.3-Flash":      "glm-5.3-flash",
+		"glm-5.3-flash[1m]":  "glm-5.3-flash",
+		"GLM-5.3-Flash[1M]":  "glm-5.3-flash",
+		"glm-5.3-flashx[1m]": "glm-5.3-flashx",
+		"glm-5.2":            "glm-5.3", // Upgrade existing installed configurations.
+		"GLM-5.2":            "glm-5.3",
 	} {
 		if !isZAIModel(model) {
 			t.Fatalf("expected %q to route to zai", model)
@@ -61,6 +68,44 @@ func TestModelRouteOverrideZAIModelUsesZAIBase(t *testing.T) {
 		t.Fatalf("unexpected rewritten body: %s", rewritten)
 	}
 }
+func TestZAILongContextAliasesRouteToBaseModels(t *testing.T) {
+	t.Parallel()
+
+	zaiBase, _ := url.Parse("https://api.z.ai/api/anthropic")
+	handler := &proxyHandler{
+		registry: NewProviderRegistry(
+			&CodexProvider{},
+			&ClaudeProvider{},
+			&GeminiProvider{},
+			NewZAIProvider(zaiBase),
+		),
+	}
+
+	for requested, canonical := range map[string]string{
+		"glm-5.4[1m]":        "glm-5.4",
+		"GLM-5.4[1M]":        "glm-5.4",
+		"glm-5.3-flash[1m]":  "glm-5.3-flash",
+		"glm-5.3-flashx[1m]": "glm-5.3-flashx",
+		"glm-5.3[1m]":        "glm-5.3",
+	} {
+		provider, base, rewritten := handler.modelRouteOverride("/v1/messages", requested, []byte(`{"model":"`+requested+`"}`))
+		if provider == nil || provider.Type() != AccountTypeZAI {
+			t.Fatalf("%s provider = %v, want zai", requested, provider)
+		}
+		if base == nil || base.String() != zaiBase.String() {
+			t.Fatalf("expected zai base %s, got %v", zaiBase, base)
+		}
+		if string(rewritten) != `{"model":"`+canonical+`"}` {
+			t.Fatalf("unexpected rewritten body for %s: %s", requested, rewritten)
+		}
+
+		streamed, _, streamedCanonical := handler.resolveStreamedModelRoute("/v1/messages", requested)
+		if streamed == nil || streamed.Type() != AccountTypeZAI || streamedCanonical != canonical {
+			t.Fatalf("streamed %s route = %v, canonical %q, want zai/%s", requested, streamed, streamedCanonical, canonical)
+		}
+	}
+}
+
 
 func TestZAIAccountLoadAndPlanSupport(t *testing.T) {
 	data := []byte(`{

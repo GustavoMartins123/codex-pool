@@ -218,10 +218,11 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 	if zai.API != "anthropic-messages" {
 		t.Fatalf("zai api = %q", zai.API)
 	}
-	if len(zai.Models) != 3 {
+	if len(zai.Models) != 4 {
 		t.Fatalf("zai model count = %d", len(zai.Models))
 	}
 	wantZAIContexts := map[string]int{
+		"glm-5.4":        1000000,
 		"glm-5.3":        1000000,
 		"glm-5.3-flash":  1000000,
 		"glm-5.3-flashx": 1000000,
@@ -237,7 +238,11 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		if model.MaxTokens != 131072 {
 			t.Fatalf("zai model %q max tokens = %d, want 131072", model.ID, model.MaxTokens)
 		}
-		if len(model.Input) != 1 || model.Input[0] != "text" {
+		if model.ID == "glm-5.4" {
+			if len(model.Input) != 2 || model.Input[0] != "text" || model.Input[1] != "image" {
+				t.Fatalf("glm-5.4 inputs = %#v, want text+image", model.Input)
+			}
+		} else if len(model.Input) != 1 || model.Input[0] != "text" {
 			t.Fatalf("zai model %q inputs = %#v, want text", model.ID, model.Input)
 		}
 		delete(wantZAIContexts, model.ID)

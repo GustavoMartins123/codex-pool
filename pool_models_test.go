@@ -32,6 +32,7 @@ func TestPoolModelDescriptorsCoverEveryProvider(t *testing.T) {
 		"k3":                "anthropic",
 		"kimi-for-coding":   "anthropic",
 		"MiniMax-M3":        "anthropic",
+		"glm-5.4":           "anthropic",
 		"glm-5.3":           "anthropic",
 		"glm-5.3-flash":     "anthropic",
 		"mimo-v2.5-pro":     "anthropic",
@@ -48,12 +49,23 @@ func TestPoolModelDescriptorsCoverEveryProvider(t *testing.T) {
 		if descriptor.ContextWindow <= 0 {
 			t.Fatalf("model %q has invalid context window %d", id, descriptor.ContextWindow)
 		}
+		if id == "glm-5.4" {
+			if descriptor.ContextWindow != 1000000 || descriptor.MaxOutputTokens != 131072 {
+				t.Fatalf("GLM-5.4 limits = %d/%d, want 1000000/131072", descriptor.ContextWindow, descriptor.MaxOutputTokens)
+			}
+			if !slices.Equal(descriptor.Aliases, []string{"glm-5.4[1m]"}) {
+				t.Fatalf("GLM-5.4 aliases = %#v, want [glm-5.4[1m]]", descriptor.Aliases)
+			}
+			if !slices.Equal(descriptor.Modalities, []string{"text", "image"}) {
+				t.Fatalf("GLM-5.4 modalities = %#v, want [text image]", descriptor.Modalities)
+			}
+		}
 		if id == "glm-5.3" {
 			if descriptor.MaxOutputTokens != 131072 {
 				t.Fatalf("GLM-5.3 max output tokens = %d, want 131072", descriptor.MaxOutputTokens)
 			}
-			if len(descriptor.Aliases) != 1 || descriptor.Aliases[0] != "glm-5.2" {
-				t.Fatalf("GLM-5.3 aliases = %#v, want [glm-5.2]", descriptor.Aliases)
+			if !slices.Equal(descriptor.Aliases, []string{"glm-5.2", "glm-5.3[1m]"}) {
+				t.Fatalf("GLM-5.3 aliases = %#v, want [glm-5.2 glm-5.3[1m]]", descriptor.Aliases)
 			}
 		}
 	}
