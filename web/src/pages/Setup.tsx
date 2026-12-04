@@ -97,7 +97,8 @@ export function SetupPage() {
       name: "Antigravity",
       install: "curl -fsSL https://antigravity.google/cli/install.sh | bash    # or Windows: irm https://antigravity.google/cli/install.ps1 | iex",
       oneliner: `curl -sL "${base}/setup/antigravity/${nonce("antigravity")}" | bash`,
-      powershell: `irm "${base}/setup/antigravity/${nonce("antigravity")}?shell=powershell" | iex`,
+      // Reads only the JSON config: antivirus blocks a pasted `irm | iex` as a clipboard attack.
+      powershell: `& { $ErrorActionPreference = 'Stop'; $c = irm "${base}/config/antigravity/${nonce("antigravity")}"; $f = Join-Path $HOME '.gemini\\antigravity-cli\\settings.json'; New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; $s = $null; if (Test-Path $f) { Copy-Item $f "$f.bak" -Force; $s = Get-Content $f -Raw | ConvertFrom-Json }; if (-not $s) { $s = [pscustomobject]@{} }; $c.settings.PSObject.Properties | ForEach-Object { $s | Add-Member -NotePropertyName $_.Name -NotePropertyValue $_.Value -Force }; [IO.File]::WriteAllText($f, ($s | ConvertTo-Json -Depth 20)); $c.env.PSObject.Properties | ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $_.Value, 'User'); Set-Item "Env:$($_.Name)" $_.Value }; 'Antigravity now uses the pool. Open a new terminal and run agy.' }`,
       manual: [
         { file: "~/.gemini/antigravity-cli/settings.json", body: '{\n  "modelProvider": "gemini"\n}', note: "Merge into the existing file, keeping other keys. GEMINI_API_KEY alone is not enough — modelProvider must be set." },
         { file: "shell profile exports", url: `${base}/config/antigravity/${nonce("antigravity")}`, note: "The one-time JSON returns api_key and base_url. Export GEMINI_API_KEY (api_key) and GOOGLE_GEMINI_BASE_URL (base_url) in your shell profile." },
