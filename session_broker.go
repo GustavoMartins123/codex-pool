@@ -594,7 +594,11 @@ func (b *sessionBroker) sweep() error {
 	defer b.mu.Unlock()
 	now := b.now()
 	for _, r := range b.runners {
-		if now.Sub(r.lastSeen) > sessionLeaseTTL || !runnerPrincipalUsable(b.store.principal(r.principal), now) {
+		principal := b.store.principal(r.principal)
+		// A credential cutoff after the runner connected (a password change
+		// or a suspension) ends the connection; its record is revoked or its
+		// owner unusable, so it cannot connect again.
+		if now.Sub(r.lastSeen) > sessionLeaseTTL || !runnerPrincipalUsable(principal, now) || principal.CredentialsValidAfter.After(r.connectedAt) || principal.PasswordChangedAt.After(r.connectedAt) {
 			r.stop()
 		}
 	}

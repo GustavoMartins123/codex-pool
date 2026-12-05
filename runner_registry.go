@@ -29,6 +29,7 @@ type connectedRunner struct {
 	id, principal string
 	hello         runnerproto.Hello
 	lastSeen      time.Time
+	connectedAt   time.Time
 	out           chan runnerproto.Message
 	stop          func()
 }

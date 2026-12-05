@@ -173,6 +173,9 @@ func (b *sessionBroker) connectRunner(r *connectedRunner) error {
 	if b.runners[r.id] != nil {
 		return errors.New("runner already connected")
 	}
+	if r.connectedAt.IsZero() {
+		r.connectedAt = b.now()
+	}
 	if err := b.store.db.Update(func(tx *bbolt.Tx) error {
 		bucket := tx.Bucket([]byte(bucketRunners))
 		var record runnerRecord
