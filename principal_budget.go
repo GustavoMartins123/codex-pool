@@ -148,6 +148,66 @@ func (p *PassportStore) reservePolicyRequest(principalID, clientID string, confi
 	return a, nil
 }
 
+// chargeRequest counts one more request against the request limits of an
+// admission that is already open, for transports that carry several requests
+// on one admission. It takes no concurrency slot and reserves no tokens: the
+// admission already holds the slot, and token budgets refuse such transports.
+func (a *policyAdmission) chargeRequest(now time.Time) error {
+	if a == nil || a.store == nil || a.readOnly || len(a.holds) == 0 {
+		return nil
+	}
+	p := a.store
+	p.policyMu.Lock()
+	defer p.policyMu.Unlock()
+	return p.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte(bucketPassportPolicyUsage))
+		if b == nil {
+			return errors.New("policy usage unavailable")
+		}
+		type counted struct {
+			minuteKey, dayKey, monthKey string
+			minute, day, month          policyUsageCounter
+			scope                       string
+		}
+		next := make([]counted, 0, len(a.holds))
+		for _, hold := range a.holds {
+			minuteKey, dayKey, monthKey := policyUsageKeys(hold.Scope, now)
+			minute, err := readPolicyCounter(b, minuteKey)
+			if err != nil {
+				return err
+			}
+			day, err := readPolicyCounter(b, dayKey)
+			if err != nil {
+				return err
+			}
+			month, err := readPolicyCounter(b, monthKey)
+			if err != nil {
+				return err
+			}
+			if err := checkBudget(hold.Limits, minute, day, month); err != nil {
+				return err
+			}
+			minute.Requests++
+			day.Requests++
+			month.Requests++
+			next = append(next, counted{minuteKey, dayKey, monthKey, minute, day, month, hold.Scope})
+		}
+		// Every scope is checked before any is written, so a refusal by one
+		// scope leaves the others untouched.
+		for _, c := range next {
+			for key, counter := range map[string]policyUsageCounter{c.minuteKey: c.minute, c.dayKey: c.day, c.monthKey: c.month} {
+				if err := writePolicyCounter(b, key, counter); err != nil {
+					return err
+				}
+			}
+			if err := pruneMinuteCounters(b, c.scope, c.minuteKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (a *policyAdmission) releaseBudgetHolds() {
 	p := a.store
 	p.policyMu.Lock()
