@@ -23,6 +23,15 @@ func (h *proxyHandler) proxyRequest(w http.ResponseWriter, r *http.Request, reqI
 	if !ok {
 		return
 	}
+	if caller.passthroughSet {
+		release, ok := h.admitPassthrough(w, r, caller)
+		if !ok {
+			return
+		}
+		defer release()
+		h.proxyPassthrough(w, r, reqID, caller.passthrough, start, rt)
+		return
+	}
 	userID := caller.userID
 	shadow, internalShadow := trafficShadowFromRequest(r)
 	r, admission, release, ok := h.admitProxyRequest(w, r, caller, shadow, internalShadow)
