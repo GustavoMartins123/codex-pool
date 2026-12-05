@@ -203,6 +203,9 @@ const (
 	maxGeminiOAuthTokenLen = 2048
 )
 
+// GeminiAPIKeyPrefix starts every pool Gemini API key.
+const GeminiAPIKeyPrefix = "AIzaSy-pool-"
+
 // NewGeminiAPIKey creates a pool API key for Gemini CLI in API key mode.
 // Format: AIzaSy-pool-<user_id>.<timestamp>.<signature>
 // This bypasses OAuth completely and lets Gemini CLI work with our proxy.
@@ -210,16 +213,16 @@ func NewGeminiAPIKey(secret, identity string, issuedAt time.Time) string {
 	timestamp := issuedAt.Unix()
 	payload := fmt.Sprintf("%s.%d", identity, timestamp)
 	sig := hmacSign(secret, []byte(payload))
-	return fmt.Sprintf("AIzaSy-pool-%s.%d.%s", identity, timestamp, base64.RawURLEncoding.EncodeToString(sig)[:16])
+	return fmt.Sprintf(GeminiAPIKeyPrefix+"%s.%d.%s", identity, timestamp, base64.RawURLEncoding.EncodeToString(sig)[:16])
 }
 
 // ParseGeminiAPIKey verifies a pool Gemini API key and returns its identity
 // and issue time.
 func ParseGeminiAPIKey(secret, apiKey string) (string, time.Time, bool) {
-	if secret == "" || !strings.HasPrefix(apiKey, "AIzaSy-pool-") {
+	if secret == "" || !strings.HasPrefix(apiKey, GeminiAPIKeyPrefix) {
 		return "", time.Time{}, false
 	}
-	parts := strings.Split(strings.TrimPrefix(apiKey, "AIzaSy-pool-"), ".")
+	parts := strings.Split(strings.TrimPrefix(apiKey, GeminiAPIKeyPrefix), ".")
 	if len(parts) != 3 || parts[0] == "" {
 		return "", time.Time{}, false
 	}

@@ -283,6 +283,40 @@ func removeConflictingProxyHeaders(h http.Header) {
 	h.Del("X-Real-Ip")
 	h.Del("Via")
 	h.Del("True-Client-Ip")
+	// Pool credentials authenticate the client to the pool and never reach
+	// an upstream: the Passport session cookie and the X-Pool-Token carrier.
+	// Account cookies are added after this cleanup.
+	h.Del("Cookie")
+	h.Del("X-Pool-Token")
+}
+
+// removePoolQueryCredential drops a pool Gemini API key passed as ?key=,
+// which authenticated the client to the pool. A provider's own key in that
+// parameter is left in place.
+func removePoolQueryCredential(u *url.URL) {
+	if u == nil || u.RawQuery == "" {
+		return
+	}
+	q := u.Query()
+	keys := q["key"]
+	if len(keys) == 0 {
+		return
+	}
+	kept := keys[:0]
+	for _, key := range keys {
+		if !strings.HasPrefix(key, pooltoken.GeminiAPIKeyPrefix) {
+			kept = append(kept, key)
+		}
+	}
+	if len(kept) == len(keys) {
+		return
+	}
+	if len(kept) == 0 {
+		q.Del("key")
+	} else {
+		q["key"] = kept
+	}
+	u.RawQuery = q.Encode()
 }
 
 func normalizePath(basePath, incoming string) string {

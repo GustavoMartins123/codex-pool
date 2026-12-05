@@ -143,6 +143,7 @@ func (h *proxyHandler) proxyRequestWebSocket(
 
 	outURL := new(url.URL)
 	*outURL = *r.URL
+	removePoolQueryCredential(outURL)
 	outURL.Scheme = targetBase.Scheme
 	outURL.Host = targetBase.Host
 	outURL.Path = singleJoin(targetBase.Path, provider.NormalizePath(r.URL.Path))
@@ -338,6 +339,7 @@ func (h *proxyHandler) proxyPassthroughWebSocket(
 ) {
 	outURL := new(url.URL)
 	*outURL = *r.URL
+	removePoolQueryCredential(outURL)
 	outURL.Scheme = targetBase.Scheme
 	outURL.Host = targetBase.Host
 	outURL.Path = singleJoin(targetBase.Path, provider.NormalizePath(r.URL.Path))
