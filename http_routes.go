@@ -99,6 +99,8 @@ func (h *proxyRoutes) registerPassportRoutes(register httpRouteRegister) {
 	register.subtree("/api/passes", h.handlePasses, h.handlePassItem)
 	register.subtree("/api/me/accounts", h.handleMyAccounts, h.handleMyAccountItem)
 	register("/api/me/quotas", h.handleMyQuotas)
+	register("/api/me/shared-with-me", h.handleSharedWithMe)
+	register("/api/sharing/people", h.handleSharingPeople)
 	register("/api/verification/target", h.handleVerificationTarget)
 	register("/api/console/model-verifications", h.handleModelVerification)
 	register.subtree("/api/me/clients", h.handlePassportClients, h.handlePassportClientItem)
