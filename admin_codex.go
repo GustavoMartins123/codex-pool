@@ -204,8 +204,8 @@ func (h *proxyHandler) handleCodexRelogin(w http.ResponseWriter, r *http.Request
 	var req struct {
 		AccountID string `json:"account_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+	if err := decodeJSONBody(w, r, credentialJSONBodyLimit, &req); err != nil {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json: "+err.Error())
 		return
 	}
 	accountID := strings.TrimSpace(req.AccountID)
@@ -270,8 +270,8 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 	}
 
 	if r.Header.Get("Content-Type") == "application/json" {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		if err := decodeJSONBody(w, r, credentialJSONBodyLimit, &req); err != nil {
+			httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json: "+err.Error())
 			return
 		}
 	} else {

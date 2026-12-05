@@ -41,8 +41,8 @@ func (h *proxyHandler) handleXiaomiAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Header.Get("Content-Type") == "application/json" {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		if err := decodeJSONBody(w, r, formJSONBodyLimit, &req); err != nil {
+			httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json: "+err.Error())
 			return
 		}
 	} else {
