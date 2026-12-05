@@ -110,7 +110,7 @@ export function Runners() {
     {message && <div className={classNames("account-message", message.tone === "error" && "error")} role={message.tone === "error" ? "alert" : "status"}>{message.text}</div>}
     <div className="view-title">
       <h1>Runners</h1>
-      <p>Machines that execute agent sessions for your account. Start <code>runnerd pair</code> on a machine, then approve it here with the code it prints.</p>
+      <p>Machines that execute agent sessions for your account. Start <code>runnerd pair</code> on a machine, then approve or deny it here with the code it prints.</p>
     </div>
     <h2 className="panel-title">Pending pairings</h2>
     {loading ? <div className="empty-state" role="status">Loading runners…</div> : pairings.length === 0 ? <div className="empty-state">No pending pairings.</div> : <div className="pairing-list" role="list" aria-label="Pending pairings">
@@ -124,7 +124,7 @@ export function Runners() {
         {codeError?.id === pairing.id && <div className="signal-error" role="alert">{codeError.text}</div>}
         <div className="row-actions">
           <button className="gold-button" disabled={busy || !(codes[pairing.id] ?? "").trim()} onClick={() => void decide(pairing, "approve")}>Approve</button>
-          <button className={classNames("danger-action", isArmedRunnerAction(armed, pairing.id, "deny") && "confirm")} disabled={busy} onClick={() => armOrRun(pairing.id, "deny", () => decide(pairing, "deny"))}>{isArmedRunnerAction(armed, pairing.id, "deny") ? "Confirm deny" : "Deny"}</button>
+          <button className={classNames("danger-action", isArmedRunnerAction(armed, pairing.id, "deny") && "confirm")} disabled={busy || !(codes[pairing.id] ?? "").trim()} onClick={() => armOrRun(pairing.id, "deny", () => decide(pairing, "deny"))}>{isArmedRunnerAction(armed, pairing.id, "deny") ? "Confirm deny" : "Deny"}</button>
         </div>
       </article>)}
     </div>}
