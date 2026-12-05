@@ -212,6 +212,52 @@ func (a *policyAdmission) settleTokenAttempt(attempt *policyTokenAttempt) {
 	attempt.settled = true
 }
 
+// releaseTokenAttempt returns the reservation of an attempt that consumed no
+// tokens, such as one the upstream refused or never answered. A retry then
+// reserves again instead of stacking ceilings on the day and month budgets.
+func (a *policyAdmission) releaseTokenAttempt(attempt *policyTokenAttempt) {
+	a.attemptMu.Lock()
+	defer a.attemptMu.Unlock()
+	if attempt == nil || attempt.settled {
+		return
+	}
+	p := a.store
+	p.policyMu.Lock()
+	defer p.policyMu.Unlock()
+	if err := p.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte(bucketPassportPolicyUsage))
+		if b == nil {
+			return errors.New("policy usage unavailable")
+		}
+		for _, hold := range attempt.holds {
+			for _, key := range []string{hold.Day, hold.Month} {
+				c, err := readPolicyCounter(b, key)
+				if err != nil {
+					return err
+				}
+				if c.ReservedTokens < hold.Tokens {
+					return errors.New("policy reservation underflow")
+				}
+				c.ReservedTokens -= hold.Tokens
+				if err := writePolicyCounter(b, key, c); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Printf("policy: releasing a failed attempt's reservation failed: %v", err)
+		return
+	}
+	for _, hold := range attempt.holds {
+		p.policyReserved[hold.Scope] -= hold.Tokens
+	}
+	attempt.settled = true
+	if a.attempt == attempt {
+		a.attempt = nil
+	}
+}
+
 type policyCompletionBody struct {
 	io.ReadCloser
 	admission               *policyAdmission
@@ -351,6 +397,10 @@ func (h *proxyHandler) clientPolicyRoundTrip(r *http.Request, provider AccountTy
 	resp, err := h.transport.RoundTrip(r)
 	if err == nil && resp != nil && resp.Body != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		resp.Body = &policyCompletionBody{ReadCloser: resp.Body, admission: admission, attempt: attempt, json: strings.Contains(resp.Header.Get("Content-Type"), "application/json")}
+		return resp, nil
 	}
+	// No response, or one that refused the request: the upstream generated
+	// nothing, so the reservation goes back before any retry reserves again.
+	admission.releaseTokenAttempt(attempt)
 	return resp, err
 }
