@@ -33,6 +33,14 @@ it("rejects a malformed catalog instead of presenting an empty catalog", async (
   await expect(loadModelCatalog()).rejects.toThrow("models must be an array");
 });
 
+it("asks for the complete catalog only when requested", async () => {
+  const fetchMock = vi.fn(async (_url: string) => new Response('{"models":[]}', { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  await loadModelCatalog();
+  await loadModelCatalog(undefined, { complete: true });
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/pool/catalog", "/api/pool/catalog?complete=1"]);
+});
+
 it("reports a JSON body cut off in transit as a dropped connection, not malformed JSON", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response('[{"can_manage":true,"id":"acc', { status: 200, headers: { "Content-Type": "application/json" } })));
   await expect(loadAccountTable()).rejects.toBeInstanceOf(ConnectionInterruptedError);
