@@ -66,17 +66,14 @@ func (h *proxyHandler) accountTableOperator(actor string) bool {
 }
 
 // accountTableVisible reports whether the account belongs in the actor's
-// table: readable for operators, owned (manageable) for everyone else, so a
-// member never sees accounts that were only shared with them.
+// table: every account the actor may read, which for a member means the
+// accounts they own and the accounts shared with them. Management stays
+// with the owner; serveAccounts hides the owner's identity on shared rows.
 func (h *proxyHandler) accountTableVisible(actor string, a *Account) bool {
 	if h.passport == nil || a == nil {
 		return false
 	}
-	action := "manage"
-	if h.accountTableOperator(actor) {
-		action = "read"
-	}
-	return h.passport.authorizeAccount(actor, a, action) == nil
+	return h.passport.authorizeAccount(actor, a, "read") == nil
 }
 
 func (h *proxyHandler) accountTableAccounts(actor string) []*Account {
