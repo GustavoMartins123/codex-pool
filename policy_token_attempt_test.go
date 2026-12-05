@@ -240,3 +240,60 @@ func TestTokenAttemptUsesItsOwnUTCAccountingWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRefusedTokenAttemptReturnsItsReservation(t *testing.T) {
+	p, _, a := tokenBudgetAdmission(t, testTokenCeiling)
+	// The first attempt takes over the admission's own small reservation, so
+	// a released attempt leaves nothing reserved.
+	const released int64 = 0
+	responses := []func() (*http.Response, error){
+		func() (*http.Response, error) { return nil, io.ErrUnexpectedEOF },
+		func() (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"busy"}`))}, nil
+		},
+		func() (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":70,"output_tokens":20}}`))}, nil
+		},
+	}
+	call := 0
+	h := &proxyHandler{transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		respond := responses[call]
+		call++
+		return respond()
+	})}
+	body := `{"model":"` + defaultCodexModel + `","input":"hi"}`
+	send := func() (*http.Response, error) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+		return h.clientPolicyRoundTrip(req, AccountTypeCodex, a)
+	}
+
+	// Each refused attempt returns its ceiling, so the budget still has room
+	// for the next one; without the release the second attempt would not fit.
+	if _, err := send(); err == nil {
+		t.Fatal("transport error was swallowed")
+	}
+	if got := principalTokenCounter(t, p).ReservedTokens; got != released {
+		t.Fatalf("reserved after a transport error = %d, want %d", got, released)
+	}
+	resp, err := send()
+	if err != nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("refused attempt: %v %v", resp, err)
+	}
+	if got := principalTokenCounter(t, p).ReservedTokens; got != released {
+		t.Fatalf("reserved after a refused attempt = %d, want %d", got, released)
+	}
+	resp, err = send()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("served attempt: %v %v", resp, err)
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	// The proxy records durable usage as it does for every served request.
+	a.recordAttemptUsage(90, true)
+	a.Release()
+	if c := principalTokenCounter(t, p); c.ReservedTokens != 0 || c.Tokens != 90 {
+		t.Fatalf("after the served attempt: %+v", c)
+	}
+}
