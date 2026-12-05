@@ -404,7 +404,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 			W: writer,
 			Callback: func(data []byte) {
 				if provider.WireFormat() == WireResponses && !acc.codex.CyberAccess && errclass.IsCyberPolicy(data) {
-					if h.pinConversationToCyberAccess(conversationID, accountType, requiredPlan, clientIP, acc.ID, reqID) {
+					if h.pinConversationToCyberAccess(userID, conversationID, accountType, requiredPlan, clientIP, acc.ID, reqID) {
 						cyberPinned = true
 						cancel()
 					}
@@ -466,6 +466,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 		if provider.WireFormat() == WireResponses && !acc.codex.CyberAccess {
 			suppressor := &cyberPolicyHTTPSuppressor{
 				h:              h,
+				owner:          userID,
 				reqID:          reqID,
 				conversationID: conversationID,
 				requiredPlan:   requiredPlan,

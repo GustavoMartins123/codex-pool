@@ -192,7 +192,9 @@ func extractConversationIDFromHeaders(headers http.Header) string {
 	return ""
 }
 
-func (h *proxyHandler) pinConversationToCyberAccess(conversationID string, accountType AccountType, requiredPlan, clientIP, currentAccountID, reqID string) bool {
+// pinConversationToCyberAccess pins owner's conversation to a cyber_access
+// account; the pin binds only owner's requests.
+func (h *proxyHandler) pinConversationToCyberAccess(owner, conversationID string, accountType AccountType, requiredPlan, clientIP, currentAccountID, reqID string) bool {
 	if conversationID == "" || accountType != AccountTypeCodex {
 		return false
 	}
@@ -210,7 +212,9 @@ func (h *proxyHandler) pinConversationToCyberAccess(conversationID string, accou
 		}
 		return false
 	}
-	h.pool.pin(conversationID, acc.ID)
+	if err := h.pool.pinForUser(owner, conversationID, acc.ID); err != nil {
+		return false
+	}
 	if h.cfg.debug.Load() {
 		log.Printf("[%s] pinned conversation %s to cyber_access account %s after cyber_policy", reqID, conversationID, acc.ID)
 	}
@@ -244,7 +248,7 @@ func (h *proxyHandler) shouldRetryBufferedSSEForCyberPolicy(cyberPinned bool, at
 // non-streaming buffered paths where we can't synthesize a refusal
 // inline (the buffered translator owns the final shape) — the loop's
 // retry mechanism then discards the buffer and tries a cyber account.
-func (h *proxyHandler) wrapBufferedSSEWithCyberDetector(under io.Writer, accountType AccountType, acc *Account, conversationID, requiredPlan, originIP, reqID string, cyberPinned *bool) io.Writer {
+func (h *proxyHandler) wrapBufferedSSEWithCyberDetector(under io.Writer, accountType AccountType, acc *Account, owner, conversationID, requiredPlan, originIP, reqID string, cyberPinned *bool) io.Writer {
 	if accountType != AccountTypeCodex || acc == nil || acc.codex.CyberAccess {
 		return under
 	}
@@ -257,7 +261,7 @@ func (h *proxyHandler) wrapBufferedSSEWithCyberDetector(under io.Writer, account
 			if h.metrics != nil {
 				h.metrics.incCyberPolicy(acc.ID, "suppressed_buffered")
 			}
-			if h.pinConversationToCyberAccess(conversationID, accountType, requiredPlan, originIP, acc.ID, reqID) {
+			if h.pinConversationToCyberAccess(owner, conversationID, accountType, requiredPlan, originIP, acc.ID, reqID) {
 				if cyberPinned != nil {
 					*cyberPinned = true
 				}

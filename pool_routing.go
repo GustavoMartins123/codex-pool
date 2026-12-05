@@ -270,10 +270,10 @@ func (p *poolState) describeTierSelection(req routing.Request, account *Account)
 	now := time.Now()
 	decision := routeSelection{Account: account, Policy: "balanced", Reasons: []string{"healthy"}}
 	family := req.Mode == routing.MatchModelFamily
-	pinned := p.convPin[req.ConversationID] == account.ID
+	pinned := p.pinnedForLocked(req.UserID, req.ConversationID) == account.ID
 	if family {
 		key := "antigravity:" + antigravityCanonicalModel(p.antigravity, req.Model) + ":" + req.ConversationID
-		pinned = pinned || p.convPin[key] == account.ID
+		pinned = pinned || p.pinnedForLocked(req.UserID, key) == account.ID
 	}
 	if req.ConversationID != "" && pinned {
 		decision.Policy = "pinned"
