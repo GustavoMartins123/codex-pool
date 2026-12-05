@@ -179,6 +179,7 @@ func ModelSupportsEffort(model string) bool {
 		strings.Contains(m, "opus-4-7") ||
 		strings.Contains(m, "opus-4-8") ||
 		strings.Contains(m, "fable-5") ||
+		strings.Contains(m, "haiku-5-5") ||
 		strings.Contains(m, "sonnet-4-6") ||
 		strings.Contains(m, "sonnet-5")
 }
