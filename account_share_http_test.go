@@ -138,3 +138,46 @@ func TestSharedWithMeHidesRevokedShares(t *testing.T) {
 		t.Fatalf("revoked share still listed: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestMemberSeesSharedAccountsWithoutTheOwnersIdentity(t *testing.T) {
+	p, pool, a := quotaShareFixture(t)
+	addSharingPrincipal(t, p, "alice", PrincipalOperator, PrincipalActive, "Alice")
+	addSharingPrincipal(t, p, "mia", PrincipalMember, PrincipalActive, "Mia")
+	addSharingPrincipal(t, p, "noa", PrincipalMember, PrincipalActive, "Noa")
+	a.mu.Lock()
+	a.Email = "owner@example.com"
+	a.mu.Unlock()
+	createShareGrant(t, p, a, shareGrant("mia-half", "mia", a, 50))
+	h := &proxyHandler{passport: p, pool: pool, cfg: &config{}}
+
+	rows := func(actor string) []map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.serveAccounts(rec, contributionRequestActor(httptest.NewRequest("GET", "/admin/accounts", nil), actor))
+		if rec.Code != 200 {
+			t.Fatalf("%s accounts: %d %s", actor, rec.Code, rec.Body.String())
+		}
+		if actor != "alice" && strings.Contains(rec.Body.String(), "owner@example.com") {
+			t.Fatalf("%s saw the owner's email", actor)
+		}
+		var out []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	shared := rows("mia")
+	if len(shared) != 1 {
+		t.Fatalf("mia sees %d accounts, want the one shared with her", len(shared))
+	}
+	row := shared[0]
+	if row["id"] != hashAccountID(a.ID) || row["public_id"] != hashAccountID(a.ID) || row["can_manage"] != false || row["shared_by"] != "Alice" {
+		t.Fatalf("shared row = %v", row)
+	}
+	if got := rows("noa"); len(got) != 0 {
+		t.Fatalf("noa sees %d accounts without a share", len(got))
+	}
+	if owner := rows("alice"); len(owner) == 0 || owner[0]["shared_by"] != nil {
+		t.Fatalf("owner rows = %v", owner)
+	}
+}
