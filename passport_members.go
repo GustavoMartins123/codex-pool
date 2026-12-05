@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -285,20 +286,102 @@ func cleanupExpiredMemberLinksTx(tx *bbolt.Tx, now time.Time) error {
 
 // setMemberPasswordLocked is the only in-transaction way a member password is
 // set: hash rotation, PasswordChangedAt stamp, outstanding recovery-link
-// invalidation, session invalidation, and audit all commit atomically.
-func (p *PassportStore) setMemberPasswordLocked(tx *bbolt.Tx, principal *Principal, passwordHash, actorID, action, detail string, now time.Time) error {
+// invalidation, session invalidation, credential revocation and audit all
+// commit atomically. A new password ends everything the old one could have
+// handed out: pool credentials issued before it stop authenticating, client
+// download secrets rotate and paired runners are revoked. The caller stores
+// the returned client updates in memory after the commit.
+func (p *PassportStore) setMemberPasswordLocked(tx *bbolt.Tx, principal *Principal, passwordHash, actorID, action, detail string, now time.Time) (map[string]*ClientCredential, error) {
 	principal.PasswordHash = passwordHash
 	principal.PasswordChangedAt = now
+	// Credentials carry second precision. The cutoff is the start of this
+	// second, so a sign-in right after the change keeps working while
+	// everything from earlier seconds stops.
+	cutoff := time.Unix(now.UTC().Unix(), 0).UTC()
+	principal.CredentialsValidAfter = cutoff
 	if err := putJSON(tx.Bucket([]byte(bucketPrincipals)), principal.ID, principal); err != nil {
-		return err
+		return nil, err
 	}
 	if err := deletePrincipalSessions(tx, principal.ID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := deleteMemberLinksForPrincipal(tx.Bucket([]byte(bucketMemberRecoveryLinks)), principal.ID); err != nil {
-		return err
+		return nil, err
 	}
-	return p.audit(tx, actorID, action, principal.ID, detail)
+	clientUpdates, err := p.rotatePrincipalClientsLocked(tx, principal.ID, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	revoked, err := revokePrincipalRunnersLocked(tx, principal.ID)
+	if err != nil {
+		return nil, err
+	}
+	if revoked > 0 {
+		detail = strings.TrimSpace(detail + fmt.Sprintf(" runners_revoked=%d", revoked))
+	}
+	return clientUpdates, p.audit(tx, actorID, action, principal.ID, detail)
+}
+
+// rotatePrincipalClientsLocked moves every active client of a principal past
+// cutoff and rotates its download secret, as a suspension does.
+func (p *PassportStore) rotatePrincipalClientsLocked(tx *bbolt.Tx, principalID string, cutoff time.Time) (map[string]*ClientCredential, error) {
+	p.mu.RLock()
+	var clients []ClientCredential
+	for _, existing := range p.clients {
+		if existing.PrincipalID == principalID && existing.Status == "active" {
+			clients = append(clients, *existing)
+		}
+	}
+	p.mu.RUnlock()
+	updates := make(map[string]*ClientCredential, len(clients))
+	for i := range clients {
+		client := clients[i]
+		client.ValidAfter = cutoff
+		if err := p.rotateClientSecret(&client); err != nil {
+			return nil, err
+		}
+		if err := putJSON(tx.Bucket([]byte(bucketClientCredentials)), client.ID, &client); err != nil {
+			return nil, err
+		}
+		updates[client.ID] = &client
+	}
+	return updates, nil
+}
+
+// revokePrincipalRunnersLocked revokes every runner paired to a principal and
+// reports how many it revoked. Connected runners are dropped by the broker's
+// sweep once the principal's credential cutoff passes their connection.
+func revokePrincipalRunnersLocked(tx *bbolt.Tx, principalID string) (int, error) {
+	bucket := tx.Bucket([]byte(bucketRunners))
+	if bucket == nil {
+		return 0, nil
+	}
+	var updates []runnerRecord
+	if err := bucket.ForEach(func(_, value []byte) error {
+		var record runnerRecord
+		if json.Unmarshal(value, &record) == nil && record.PrincipalID == principalID && !record.Runner.Revoked {
+			record.Runner.Revoked = true
+			updates = append(updates, record)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	for _, record := range updates {
+		if err := putJSON(bucket, record.Runner.ID, record); err != nil {
+			return 0, err
+		}
+	}
+	return len(updates), nil
+}
+
+// storeClientUpdates applies committed client changes to the in-memory view.
+func (p *PassportStore) storeClientUpdates(updates map[string]*ClientCredential) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, client := range updates {
+		p.clients[id] = client
+	}
 }
 
 // ChangePrincipalPassword is the centralized password-change operation. Every
@@ -309,7 +392,7 @@ func (p *PassportStore) ChangePrincipalPassword(actorID, principalID, password s
 		return nil, errors.New("password must be at least 12 characters")
 	}
 	principal := p.principal(principalID)
-	if principal == nil || principal.Kind != PrincipalMember || principal.Status != PrincipalActive ||
+	if principal == nil || !passwordKind(principal.Kind) || principal.Status != PrincipalActive ||
 		(principal.ExpiresAt != nil && !time.Now().UTC().Before(*principal.ExpiresAt)) {
 		return nil, errors.New("member not found")
 	}
@@ -324,9 +407,10 @@ func (p *PassportStore) ChangePrincipalPassword(actorID, principalID, password s
 		return nil, err
 	}
 	var updated Principal
+	var clientUpdates map[string]*ClientCredential
 	err = p.db.Update(func(tx *bbolt.Tx) error {
 		value := tx.Bucket([]byte(bucketPrincipals)).Get([]byte(principalID))
-		if value == nil || json.Unmarshal(value, &updated) != nil || updated.Kind != PrincipalMember || updated.Status != PrincipalActive {
+		if value == nil || json.Unmarshal(value, &updated) != nil || !passwordKind(updated.Kind) || updated.Status != PrincipalActive {
 			return errors.New("member not found")
 		}
 		// Revalidate expiry inside the transaction, after the Argon2 work:
@@ -335,7 +419,9 @@ func (p *PassportStore) ChangePrincipalPassword(actorID, principalID, password s
 		if updated.ExpiresAt != nil && !time.Now().UTC().Before(*updated.ExpiresAt) {
 			return errors.New("member not found")
 		}
-		return p.setMemberPasswordLocked(tx, &updated, passwordHash, actorID, "member.password_changed", "", time.Now().UTC())
+		var err error
+		clientUpdates, err = p.setMemberPasswordLocked(tx, &updated, passwordHash, actorID, "member.password_changed", "", time.Now().UTC())
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -343,6 +429,7 @@ func (p *PassportStore) ChangePrincipalPassword(actorID, principalID, password s
 	p.mu.Lock()
 	p.principals[updated.ID] = &updated
 	p.mu.Unlock()
+	p.storeClientUpdates(clientUpdates)
 	return copyPrincipal(&updated), nil
 }
 
@@ -368,6 +455,7 @@ func (p *PassportStore) redeemMemberLink(token, password string) (*Principal, st
 		return nil, "", "", err
 	}
 	var updated Principal
+	var clientUpdates map[string]*ClientCredential
 	err = p.db.Update(func(tx *bbolt.Tx) error {
 		// Re-check the link inside the transaction through the digest index:
 		// it may have been consumed between the pre-check and this write.
@@ -385,7 +473,8 @@ func (p *PassportStore) redeemMemberLink(token, password string) (*Principal, st
 		// Single redemption: consuming the link, rotating the hash, killing
 		// sessions, retiring every pending link, and the audit all commit (or
 		// roll back) as one transaction.
-		if err := p.setMemberPasswordLocked(tx, &updated, passwordHash, txPrincipal.ID, "member.password_set", live.Purpose, applyNow); err != nil {
+		var err error
+		if clientUpdates, err = p.setMemberPasswordLocked(tx, &updated, passwordHash, txPrincipal.ID, "member.password_set", live.Purpose, applyNow); err != nil {
 			return err
 		}
 		// Token-gated maintenance point for expired links.
@@ -397,6 +486,7 @@ func (p *PassportStore) redeemMemberLink(token, password string) (*Principal, st
 	p.mu.Lock()
 	p.principals[updated.ID] = &updated
 	p.mu.Unlock()
+	p.storeClientUpdates(clientUpdates)
 	sessionToken, csrf, err := p.createSession(updated.ID)
 	if err != nil {
 		return nil, "", "", err
@@ -578,6 +668,80 @@ func (h *proxyHandler) handleMemberRecoveryStatus(w http.ResponseWriter, r *http
 		"expires_at":         link.ExpiresAt,
 		"expires_in_seconds": int64(remaining.Seconds()),
 	})
+}
+
+// passwordKind reports whether principals of kind sign in with a password.
+func passwordKind(kind PrincipalKind) bool {
+	return kind == PrincipalMember || kind == PrincipalOperator
+}
+
+// POST /api/me/password - a signed-in member or operator replaces their own
+// password after proving the current one. Every session, pool credential and
+// runner issued before the change stops working; the browser that made the
+// change gets a fresh session.
+func (h *proxyHandler) handleMyPassword(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		httpwire.RespondJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	principal, session := h.passport.authenticate(r)
+	if principal == nil {
+		httpwire.RespondJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !passportCSRF(r, session) {
+		httpwire.RespondJSONError(w, http.StatusForbidden, "csrf validation failed")
+		return
+	}
+	if !passwordKind(principal.Kind) {
+		httpwire.RespondJSONError(w, http.StatusForbidden, "this account has no password")
+		return
+	}
+	ip := clientip.Get(r)
+	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		return
+	}
+	var input struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSONBody(w, r, formJSONBodyLimit, &input); err != nil {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json")
+		return
+	}
+	if len(input.NewPassword) < 12 {
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "password must be at least 12 characters")
+		return
+	}
+	if principal.PasswordHash == "" || !h.passport.verifyPasswordGuarded(principal.PasswordHash, input.CurrentPassword) {
+		if h.bruteForce != nil {
+			h.bruteForce.RecordFailure(ip)
+		}
+		httpwire.RespondJSONError(w, http.StatusForbidden, "current password is incorrect")
+		return
+	}
+	if h.bruteForce != nil {
+		h.bruteForce.RecordSuccess(ip)
+	}
+	updated, err := h.passport.ChangePrincipalPassword(principal.ID, principal.ID, input.NewPassword)
+	if err != nil {
+		status := http.StatusBadRequest
+		if err.Error() == "password verification busy" {
+			status = http.StatusServiceUnavailable
+		}
+		httpwire.RespondJSONError(w, status, err.Error())
+		return
+	}
+	sessionToken, csrf, err := h.passport.createSession(updated.ID)
+	if err != nil {
+		httpwire.RespondJSONError(w, http.StatusInternalServerError, "password changed; sign in again")
+		return
+	}
+	setSessionCookies(w, sessionToken, csrf)
+	httpwire.RespondJSON(w, map[string]any{"principal": publicPrincipal(updated)})
 }
 
 func (h *proxyHandler) handleMemberRecovery(w http.ResponseWriter, r *http.Request) {

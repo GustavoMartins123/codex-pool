@@ -93,6 +93,7 @@ func (h *proxyRoutes) registerPassportRoutes(register httpRouteRegister) {
 	register("/api/me/passkeys/register/begin", h.signIn.handleWebAuthnRegisterBegin)
 	register("/api/me/passkeys/register/finish", h.signIn.handleWebAuthnRegisterFinish)
 	register("/api/me/profile", h.handlePassportProfile)
+	register("/api/me/password", h.handleMyPassword)
 	register("/api/me/avatar", h.handlePassportAvatarUpload)
 	register.subtree("/api/avatars", h.serveGatewayTraffic, h.handlePassportAvatar)
 	register.subtree("/api/passes", h.handlePasses, h.handlePassItem)
