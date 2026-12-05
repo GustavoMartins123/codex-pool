@@ -9,9 +9,9 @@ import (
 )
 
 func TestNormalizeWorkspaceLabel(t *testing.T) {
-	name, color, err := normalizeWorkspaceLabel("  Team   IDR  ", " Amber ")
-	if err != nil || name != "Team IDR" || color != "amber" {
-		t.Fatalf("normalize = %q %q %v, want \"Team IDR\" amber", name, color, err)
+	name, color, err := normalizeWorkspaceLabel("  Team   Alpha  ", " Amber ")
+	if err != nil || name != "Team Alpha" || color != "amber" {
+		t.Fatalf("normalize = %q %q %v, want \"Team Alpha\" amber", name, color, err)
 	}
 	for _, tc := range []struct{ name, color string }{
 		{strings.Repeat("x", maxWorkspaceLabelName+1), ""},
@@ -79,12 +79,12 @@ func (f workspaceLabelFixture) accounts(t *testing.T) map[string]map[string]any 
 
 func TestWorkspaceLabelLabelsEveryMemberAccount(t *testing.T) {
 	f := newWorkspaceLabelFixture(t)
-	if rec := f.put(t, "ws-team", `{"name":" Team IDR ","color":"teal"}`, true); rec.Code != http.StatusOK {
+	if rec := f.put(t, "ws-team", `{"name":" Team Alpha ","color":"teal"}`, true); rec.Code != http.StatusOK {
 		t.Fatalf("put status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	rows := f.accounts(t)
 	for _, id := range []string{"team-a", "team-b"} {
-		if rows[id]["workspace_id"] != "ws-team" || rows[id]["workspace_name"] != "Team IDR" || rows[id]["workspace_color"] != "teal" {
+		if rows[id]["workspace_id"] != "ws-team" || rows[id]["workspace_name"] != "Team Alpha" || rows[id]["workspace_color"] != "teal" {
 			t.Fatalf("%s workspace = %v/%v/%v", id, rows[id]["workspace_id"], rows[id]["workspace_name"], rows[id]["workspace_color"])
 		}
 	}

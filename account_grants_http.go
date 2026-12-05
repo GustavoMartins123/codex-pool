@@ -28,6 +28,8 @@ type accountSharingView struct {
 	// RecipientClients names the client credentials of each recipient with
 	// a live grant, for per-client quota limits.
 	RecipientClients map[string][]quotaShareClientView `json:"recipient_clients"`
+	// RecipientNames names each grant's recipient for the account owner.
+	RecipientNames map[string]string `json:"recipient_names"`
 }
 
 func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Request, provider AccountType, id, action string) {
@@ -116,6 +118,12 @@ func (h *proxyHandler) handleAccountSharing(w http.ResponseWriter, r *http.Reque
 	}
 	view := accountSharingView{Provider: provider, ID: id, OwnerID: resource.OwnerID, Revision: resource.Revision, OperatorMayDelegate: resource.OperatorMayDelegate, Owner: actor.ID == resource.OwnerID, Grants: visible, QuotaShareSupported: quotaShareProviderSupported(provider)}
 	view.QuotaUsage, view.RecipientClients = h.quotaShareSharingDetails(provider, id, visible, time.Now())
+	view.RecipientNames = map[string]string{}
+	for _, g := range visible {
+		if recipient := p.principal(g.RecipientID); recipient != nil {
+			view.RecipientNames[g.RecipientID] = sharingPersonName(recipient)
+		}
+	}
 	httpwire.RespondJSON(w, view)
 }
 
@@ -252,35 +260,43 @@ func (h *proxyHandler) quotaShareSharingDetails(provider AccountType, accountID 
 		return usage, clients
 	}
 	for _, g := range grants {
-		if !quotaShareGrantLive(g, now) {
-			continue
+		if quotaShareGrantLive(g, now) {
+			usage[g.ID] = h.quotaShareUsage(account, g, clients[g.RecipientID], now)
 		}
-		views := []quotaShareUsageView{}
-		for _, family := range quotaShareFamilies(provider) {
-			if !grantCoversQuotaFamily(g, family) {
-				continue
-			}
-			readings := h.pool.quotaShareReadings(account, family)
-			h.passport.quotaShares.observe(readings, now)
-			for _, r := range readings {
-				st := h.passport.quotaShares.snapshot(r.Key)
-				view := quotaShareUsageView{Family: family, Window: r.Window, UsedPercent: st.principalUsed(g.RecipientID), LimitPercent: g.QuotaShare.limit().percent(r.Window), AccountUsed: st.totalUsed()}
-				if !r.ResetAt.IsZero() {
-					reset := r.ResetAt
-					view.ResetAt = &reset
-				}
-				for _, c := range clients[g.RecipientID] {
-					if used := st.partyUsed(quotaShareParty(g.RecipientID, c.ID)); used > 0 {
-						if view.Clients == nil {
-							view.Clients = map[string]float64{}
-						}
-						view.Clients[c.ID] = used
-					}
-				}
-				views = append(views, view)
-			}
-		}
-		usage[g.ID] = views
 	}
 	return usage, clients
+}
+
+// quotaShareUsage reports how much of each window a grant's recipient has
+// used on an account, split by the given client credentials.
+func (h *proxyHandler) quotaShareUsage(account *Account, g accountGrant, clients []quotaShareClientView, now time.Time) []quotaShareUsageView {
+	views := []quotaShareUsageView{}
+	if h.pool == nil || h.passport == nil || h.passport.quotaShares == nil || g.QuotaShare == nil {
+		return views
+	}
+	for _, family := range quotaShareFamilies(account.Type) {
+		if !grantCoversQuotaFamily(g, family) {
+			continue
+		}
+		readings := h.pool.quotaShareReadings(account, family)
+		h.passport.quotaShares.observe(readings, now)
+		for _, r := range readings {
+			st := h.passport.quotaShares.snapshot(r.Key)
+			view := quotaShareUsageView{Family: family, Window: r.Window, UsedPercent: st.principalUsed(g.RecipientID), LimitPercent: g.QuotaShare.limit().percent(r.Window), AccountUsed: st.totalUsed()}
+			if !r.ResetAt.IsZero() {
+				reset := r.ResetAt
+				view.ResetAt = &reset
+			}
+			for _, c := range clients {
+				if used := st.partyUsed(quotaShareParty(g.RecipientID, c.ID)); used > 0 {
+					if view.Clients == nil {
+						view.Clients = map[string]float64{}
+					}
+					view.Clients[c.ID] = used
+				}
+			}
+			views = append(views, view)
+		}
+	}
+	return views
 }
