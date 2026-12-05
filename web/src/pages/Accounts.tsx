@@ -543,8 +543,8 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                         <small>Checked {new Date(selectedVerifyResult.checked_at).toLocaleString()}</small>
                       </div>
                     )}
-                    {!selectedAdmin.can_manage && <p>You have use access. Account management remains with the owner.</p>}
-                    {!selectedAdmin.can_manage && <SharedWithMe key={`shared:${selectedAccount.type}:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} />}
+                    {!selectedAdmin.can_manage && <p>{selectedAdmin.shared_by ? `Shared with you by ${selectedAdmin.shared_by}.` : "You have use access."} Account management remains with the owner.</p>}
+                    {!selectedAdmin.can_manage && <SharedWithMe key={`shared:${selectedAccount.type}:${selectedAdmin.public_id}`} provider={selectedAccount.type} id={selectedAdmin.public_id} />}
                     {selectedAdmin.can_manage && QUOTA_SHARE_PROVIDERS.has(selectedAccount.type) && <AccountShare key={`share:${selectedAccount.type}:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
                     {selectedAdmin.can_manage && <AccountGovernance key={`${selectedAccount.type}:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
                     {selectedAdmin.owned && !operator && <OwnedAccountOperatorAccess key={`operator-access:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} />}
