@@ -137,7 +137,7 @@ func TestConsoleCookieLifecycleAndAuditParity(t *testing.T) {
 		t.Fatal("revoke:", w.Code, w.Body.String())
 	}
 	denied := startTestPairing(t, b, nil)
-	if w := consoleRequest(h, "POST", "/api/me/runner-pairings/"+denied.ID, session, csrf, []byte(`{"decision":"deny"}`)); w.Code != 204 {
+	if w := consoleRequest(h, "POST", "/api/me/runner-pairings/"+denied.ID, session, csrf, []byte(`{"decision":"deny","user_code":"`+denied.UserCode+`"}`)); w.Code != 204 {
 		t.Fatal("pairing deny:", w.Code, w.Body.String())
 	}
 	approved := startTestPairing(t, b, nil)
@@ -266,13 +266,19 @@ func TestConsoleCrossPrincipalIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	rotation := startTestPairing(t, b, &record)
-	if w := consoleRequest(h, "GET", "/api/me/runner-pairings/"+rotation.ID, otherSession, "", nil); w.Code != 409 {
+	// The other principal is a guest, which cannot own runners at all.
+	if w := consoleRequest(h, "GET", "/api/me/runner-pairings/"+rotation.ID, otherSession, "", nil); w.Code != 403 {
+		t.Fatal("guest rotation review:", w.Code)
+	}
+	otherMember := addAuthorityPrincipal(t, h.passport, "pairing-other-member", PrincipalMember)
+	if w := consoleRequest(h, "GET", "/api/me/runner-pairings/"+rotation.ID, otherMember.token, "", nil); w.Code != 409 {
 		t.Fatal("cross principal rotation review:", w.Code)
 	}
-	if w := consoleRequest(h, "POST", "/api/me/runner-pairings/"+rotation.ID, otherSession, otherCSRF, []byte(`{"decision":"deny"}`)); w.Code != 409 {
+	decision := []byte(`{"decision":"deny","user_code":"` + rotation.UserCode + `"}`)
+	if w := consoleRequest(h, "POST", "/api/me/runner-pairings/"+rotation.ID, otherMember.token, otherMember.csrf, decision); w.Code != 409 {
 		t.Fatal("cross principal rotation decision:", w.Code)
 	}
-	list := consoleRequest(h, "GET", "/api/me/runner-pairings", otherSession, "", nil)
+	list := consoleRequest(h, "GET", "/api/me/runner-pairings", otherMember.token, "", nil)
 	if list.Code != 200 || strings.Contains(list.Body.String(), rotation.ID) {
 		t.Fatal("claimed pairing leaked to another principal:", list.Body.String())
 	}
@@ -368,8 +374,16 @@ func TestConsolePendingPairingsVisibility(t *testing.T) {
 	if memberList.Code != 200 || !strings.Contains(memberList.Body.String(), unclaimed.ID) {
 		t.Fatal("unclaimed pairing not discoverable:", memberList.Code, memberList.Body.String())
 	}
-	if w := consoleRequest(h, "GET", "/api/me/runner-pairings", otherSession, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), unclaimed.ID) {
-		t.Fatal("unclaimed pairing hidden from second principal:", w.Code)
+	// Guests cannot own runners, so they neither list nor review pairings.
+	if w := consoleRequest(h, "GET", "/api/me/runner-pairings", otherSession, "", nil); w.Code != 403 || strings.Contains(w.Body.String(), unclaimed.ID) {
+		t.Fatal("guest listed pending pairings:", w.Code, w.Body.String())
+	}
+	if w := consoleRequest(h, "GET", "/api/me/runner-pairings/"+unclaimed.ID, otherSession, "", nil); w.Code != 403 {
+		t.Fatal("guest reviewed a pending pairing:", w.Code)
+	}
+	secondMember := addAuthorityPrincipal(t, h.passport, "pairing-second-member", PrincipalMember)
+	if w := consoleRequest(h, "GET", "/api/me/runner-pairings", secondMember.token, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), unclaimed.ID) {
+		t.Fatal("unclaimed pairing hidden from another member:", w.Code)
 	}
 	decision, _ := json.Marshal(runnerproto.PairingDecision{Decision: "approve", UserCode: unclaimed.UserCode})
 	if w := consoleRequest(h, "POST", "/api/me/runner-pairings/"+unclaimed.ID, session, csrf, decision); w.Code != 204 {
@@ -406,7 +420,7 @@ func TestConsolePendingPairingsVisibility(t *testing.T) {
 			t.Fatalf("pairing list leaked %q", secret)
 		}
 	}
-	otherList := consoleRequest(h, "GET", "/api/me/runner-pairings", otherSession, "", nil)
+	otherList := consoleRequest(h, "GET", "/api/me/runner-pairings", secondMember.token, "", nil)
 	if otherList.Code != 200 || strings.Contains(otherList.Body.String(), rotation.ID) || !strings.Contains(otherList.Body.String(), fresh.ID) {
 		t.Fatal("claimed rotation leaked:", otherList.Body.String())
 	}

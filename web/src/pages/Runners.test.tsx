@@ -69,12 +69,14 @@ it("keeps the code input and shows an alert when the code is wrong", async () =>
   expect(button("Approve").disabled).toBe(false);
 });
 
-it("denies a pairing only after a second confirming click", async () => {
+it("denies a pairing only with its code and after a second confirming click", async () => {
   render(<Runners />);
-  fireEvent.click(await screen.findByRole("button", { name: "Deny" }));
+  expect((await screen.findByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(codeInput(), { target: { value: "ABC-123" } });
+  fireEvent.click(button("Deny"));
   expect(decidePairing).not.toHaveBeenCalled();
   fireEvent.click(button("Confirm deny"));
-  await waitFor(() => expect(decidePairing).toHaveBeenCalledWith("p1", "deny", ""));
+  await waitFor(() => expect(decidePairing).toHaveBeenCalledWith("p1", "deny", "ABC-123"));
   expect((await screen.findByText(/Denied the pairing request from laptop/)).textContent).toContain("Denied");
 });
 

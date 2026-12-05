@@ -33,7 +33,10 @@ type runnerPairing struct {
 	CredentialDigest string    `json:"credential_digest,omitempty"`
 	LastPoll         time.Time `json:"last_poll"`
 	Attempts         int       `json:"attempts"`
-	Source           string    `json:"source"`
+	// FailedAttempts counts wrong machine codes per principal, so one
+	// principal's guesses cannot decide the pairing for its owner.
+	FailedAttempts map[string]int `json:"failed_attempts,omitempty"`
+	Source         string         `json:"source"`
 	// Recoverable deliveries keep the issued credential sealed until the
 	// runner confirms it saved it; legacy pairings are consumed on issue.
 	Delivery     string `json:"delivery,omitempty"`
@@ -143,8 +146,13 @@ func (b *sessionBroker) reviewPairing(principal, id string) (*runnerproto.Pairin
 	return &review, err
 }
 
+// maxPairingCodeAttempts is how many wrong machine codes one principal may
+// enter for a pairing before it is locked out of that pairing.
+const maxPairingCodeAttempts = 5
+
 // pendingPairings mirrors reviewPairing visibility: unclaimed pairings are
-// discoverable by any authenticated principal because the user_code is the gate.
+// discoverable by principals who may own runners, and the user_code gates
+// every decision.
 func (b *sessionBroker) pendingPairings(principal string) ([]runnerproto.PairingReview, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -197,11 +205,17 @@ func (b *sessionBroker) decidePairing(principal, id string, q runnerproto.Pairin
 		if json.Unmarshal(tx.Bucket([]byte(bucketPrincipals)).Get([]byte(principal)), &owner) != nil || !runnerPrincipalUsable(&owner, b.now()) {
 			return sessionError(403, "account unavailable")
 		}
-		if q.Decision == "approve" && subtle.ConstantTimeCompare([]byte(tokenDigest(q.UserCode)), []byte(p.CodeDigest)) != 1 {
-			p.Attempts++
-			if p.Attempts >= 5 {
-				p.Decision = "deny"
+		// Approving and denying both need the machine code: only whoever sees
+		// the runner's screen decides its pairing.
+		if p.FailedAttempts[principal] >= maxPairingCodeAttempts {
+			return sessionError(403, "too many wrong machine codes for this pairing")
+		}
+		if subtle.ConstantTimeCompare([]byte(tokenDigest(q.UserCode)), []byte(p.CodeDigest)) != 1 {
+			if p.FailedAttempts == nil {
+				p.FailedAttempts = map[string]int{}
 			}
+			p.FailedAttempts[principal]++
+			p.Attempts++
 			fault = sessionError(403, "machine code does not match")
 		} else {
 			p.PrincipalID = principal
@@ -483,6 +497,10 @@ func (h *proxyHandler) handleMyRunnerPairings(w http.ResponseWriter, r *http.Req
 		httpwire.RespondJSONError(w, 401, "authentication required")
 		return
 	}
+	if !runnerPrincipalUsable(principal, time.Now()) {
+		httpwire.RespondJSONError(w, 403, "runners are available to members and operators")
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
 		httpwire.RespondJSONError(w, 405, "method not allowed")
@@ -508,6 +526,10 @@ func (h *proxyHandler) handleAppRunnerPairing(w http.ResponseWriter, r *http.Req
 	principal, session, _ := h.authenticateMemberRequest(r)
 	if principal == nil {
 		httpwire.RespondJSONError(w, 401, "authentication required")
+		return
+	}
+	if !runnerPrincipalUsable(principal, time.Now()) {
+		httpwire.RespondJSONError(w, 403, "runners are available to members and operators")
 		return
 	}
 	if r.Method != http.MethodGet && session != nil && !passportCSRF(r, session) {
