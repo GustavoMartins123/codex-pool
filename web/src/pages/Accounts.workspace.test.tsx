@@ -24,7 +24,7 @@ const poolStats = (): PoolStats => ({
   accounts: [make("team-a", "team", 10), make("plus", "plus"), make("team-b", "team", 30)],
   aggregate: { total_input_tokens: 0, total_cached_tokens: 0, total_output_tokens: 0, total_billable_tokens: 0, total_reasoning_tokens: 0, overall_cache_hit_rate_pct: 0, total_api_cost: 0, total_subscription_cost: 0, total_subscription_monthly: 0, overall_roi: 0 },
 });
-const admins = () => [admin("team-a", "ws-team", "Team IDR", "teal"), admin("plus", "ws-plus"), admin("team-b", "ws-team", "Team IDR", "teal")];
+const admins = () => [admin("team-a", "ws-team", "Team Alpha", "teal"), admin("plus", "ws-plus"), admin("team-b", "ws-team", "Team Alpha", "teal")];
 const rowIDs = (container: HTMLElement) => [...container.querySelectorAll("button.account-row")].map((row) => row.querySelector(".account-identity small span")?.textContent);
 const noop = vi.fn().mockResolvedValue(undefined);
 
@@ -38,7 +38,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it("groups a Team workspace under one coloured header and remembers collapsing it", () => {
   const { container, unmount } = render(<Accounts stats={poolStats()} adminAccounts={admins()} onAccountsChanged={noop} />);
-  const group = screen.getByRole("region", { name: "Workspace Team IDR" });
+  const group = screen.getByRole("region", { name: "Workspace Team Alpha" });
   expect(within(group).getByText("2 accounts")).toBeTruthy();
   expect(within(group).getByText("weekly avg 20%")).toBeTruthy();
   expect(rowIDs(container)).toEqual(["team-a", "team-b", "plus"]);
@@ -55,11 +55,11 @@ it("groups a Team workspace under one coloured header and remembers collapsing i
 it("can switch grouping off and still finds accounts by workspace name", () => {
   const { container } = render(<Accounts stats={poolStats()} adminAccounts={admins()} onAccountsChanged={noop} />);
   fireEvent.click(screen.getByRole("button", { name: "Group by workspace" }));
-  expect(screen.queryByRole("region", { name: "Workspace Team IDR" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Workspace Team Alpha" })).toBeNull();
   expect(rowIDs(container)).toEqual(["team-a", "plus", "team-b"]);
   expect(window.localStorage.getItem("codex-pool.accounts.group-by-workspace")).toBe("off");
 
-  fireEvent.change(screen.getByPlaceholderText("Provider, plan, or account ID"), { target: { value: "team idr" } });
+  fireEvent.change(screen.getByPlaceholderText("Provider, plan, or account ID"), { target: { value: "team alpha" } });
   expect(rowIDs(container)).toEqual(["team-a", "team-b"]);
 });
 
@@ -67,7 +67,7 @@ it("lets an operator name and colour a workspace", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ workspace_id: "ws-team", name: "Bolsistas", color: "rose" }), { status: 200, headers: { "Content-Type": "application/json" } }));
   const changed = vi.fn().mockResolvedValue(undefined);
   render(<Accounts stats={poolStats()} adminAccounts={admins()} onAccountsChanged={changed} operator />);
-  fireEvent.click(screen.getByRole("button", { name: "Edit workspace Team IDR" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit workspace Team Alpha" }));
   const form = screen.getByRole("form", { name: "Workspace label" });
   fireEvent.change(within(form).getByRole("textbox"), { target: { value: "Bolsistas" } });
   fireEvent.click(within(form).getByRole("radio", { name: "rose" }));
@@ -83,5 +83,5 @@ it("lets an operator name and colour a workspace", async () => {
 
 it("hides the workspace editor from non-operators", () => {
   render(<Accounts stats={poolStats()} adminAccounts={admins()} onAccountsChanged={noop} />);
-  expect(screen.queryByRole("button", { name: "Edit workspace Team IDR" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit workspace Team Alpha" })).toBeNull();
 });

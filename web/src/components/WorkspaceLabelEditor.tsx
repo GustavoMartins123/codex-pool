@@ -38,7 +38,7 @@ export function WorkspaceLabelEditor({ workspaceID, name, color, onSaved, onCanc
     <form className="workspace-editor" onSubmit={submit} aria-label="Workspace label">
       <label>
         <span>Workspace name</span>
-        <input value={draftName} maxLength={40} onChange={(event) => setDraftName(event.target.value)} placeholder="e.g. Team IDR" disabled={saving} />
+        <input value={draftName} maxLength={40} onChange={(event) => setDraftName(event.target.value)} placeholder="e.g. Team Alpha" disabled={saving} />
       </label>
       <div className="workspace-swatches" role="radiogroup" aria-label="Workspace color">
         <button type="button" role="radio" aria-checked={draftColor === ""} aria-label="No color" className={classNames("workspace-swatch none", draftColor === "" && "active")} onClick={() => setDraftColor("")} disabled={saving} />

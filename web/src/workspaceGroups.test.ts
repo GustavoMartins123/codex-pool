@@ -13,10 +13,10 @@ it("groups shared workspaces at their first member's position and leaves persona
   const accounts = [stats("plus-1", "plus"), stats("team-a", "team"), stats("other", "pro"), stats("solo-team", "team"), stats("team-b", "team")];
   const admins = new Map([
     ["plus-1", admin("plus-1", "ws-plus")],
-    ["team-a", admin("team-a", "ws-team", "Team IDR")],
+    ["team-a", admin("team-a", "ws-team", "Team Alpha")],
     ["other", admin("other")],
     ["solo-team", admin("solo-team", "ws-solo")],
-    ["team-b", admin("team-b", "ws-team", "Team IDR")],
+    ["team-b", admin("team-b", "ws-team", "Team Alpha")],
   ]);
   const entries = groupAccountsByWorkspace(accounts, (account) => admins.get(account.id));
   expect(entries.map((entry) => entry.kind === "account" ? entry.account.id : `[${entry.group.id}: ${entry.group.accounts.map((a) => a.id).join(",")}]`)).toEqual([
