@@ -141,6 +141,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 
 	outURL := new(url.URL)
 	*outURL = *r.URL
+	removePoolQueryCredential(outURL)
 	outURL.Scheme = targetBase.Scheme
 	outURL.Host = targetBase.Host
 	outURL.Path = singleJoin(targetBase.Path, provider.NormalizePath(r.URL.Path))
@@ -590,6 +591,7 @@ func (h *proxyHandler) proxyPassthroughStreamed(w http.ResponseWriter, r *http.R
 	// Build the outgoing request - preserving the original Authorization header
 	outURL := new(url.URL)
 	*outURL = *r.URL
+	removePoolQueryCredential(outURL)
 	outURL.Scheme = targetBase.Scheme
 	outURL.Host = targetBase.Host
 	outURL.Path = singleJoin(targetBase.Path, provider.NormalizePath(r.URL.Path))

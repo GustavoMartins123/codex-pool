@@ -52,6 +52,7 @@ type accountAttempt struct {
 func upstreamAttemptURL(in *http.Request, targetBase *url.URL, provider ProviderDriver, acc *Account) *url.URL {
 	outURL := new(url.URL)
 	*outURL = *in.URL
+	removePoolQueryCredential(outURL)
 	outURL.Scheme = targetBase.Scheme
 	outURL.Host = targetBase.Host
 	// Use provider's NormalizePath method for path handling
