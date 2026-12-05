@@ -15,6 +15,13 @@ type proxyCaller struct {
 	userID      string
 	principalID string
 	clientID    string
+	// passthrough is set when the caller sent its own provider credential;
+	// the request then goes to that provider without a pool account.
+	passthrough    AccountType
+	passthroughSet bool
+	// breakGlass marks a passthrough authorized by the admin token alone,
+	// which has no principal to queue or count against.
+	breakGlass bool
 }
 
 // authenticateProxyCaller serves the paths that need no pool credential,
@@ -58,22 +65,23 @@ func (h *proxyHandler) authenticateProxyCaller(w http.ResponseWriter, r *http.Re
 	// by a valid pool credential (e.g. via X-Pool-Token, session cookie, or admin token)
 	// so the server is not exploited as an anonymous open egress proxy.
 	if isProviderCred, providerType := looksLikeProviderCredential(authHeader); isProviderCred {
-		isAuthorized := userID != "" || h.isOperatorOrAdmin(r)
-		if !isAuthorized && h.passport != nil {
-			if principal, _ := h.passport.authenticate(r); principal != nil && principal.Kind != PrincipalGuest {
-				isAuthorized = true
-				userID = principal.ID
+		caller := proxyCaller{userID: userID, principalID: principalID, clientID: clientID, passthrough: providerType, passthroughSet: true}
+		if caller.principalID == "" && h.passport != nil {
+			if principal, _ := h.passport.authenticate(r); principal != nil {
+				caller.userID, caller.principalID = principal.ID, principal.ID
 			}
 		}
-		if !isAuthorized {
+		if caller.principalID == "" && h.verifyBreakGlass(r) == breakGlassValid {
+			caller.breakGlass = true
+		}
+		if caller.principalID == "" && !caller.breakGlass {
 			http.Error(w, "unauthorized: passthrough requests require a valid pool credential", http.StatusUnauthorized)
 			return proxyCaller{}, false
 		}
 		if h.cfg.debug.Load() {
 			rt.LogRequest(r.Context(), reqID, "provider passthrough request", slog.String("provider", string(providerType)))
 		}
-		h.proxyPassthrough(w, r, reqID, providerType, start, rt)
-		return proxyCaller{}, false
+		return caller, true
 	}
 
 	// Reject unauthenticated requests - require a valid pool token
