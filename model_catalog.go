@@ -50,9 +50,11 @@ var poolModels = []poolModel{
 	{AccountType: AccountTypeCodex, ID: "gpt-5.4-mini", DisplayName: "GPT-5.4-Mini", Description: "Small, fast, and cost-efficient model for simpler coding tasks.", ContextWindow: 272000, MaxTokens: 128000, Reasoning: true, Input: []string{"text", "image"}},
 	{AccountType: AccountTypeCodex, ID: "gpt-5.3-codex-spark", DisplayName: "GPT-5.3-Codex-Spark", Description: "Ultra-fast coding model.", ContextWindow: 128000, MaxTokens: 128000, Reasoning: true, Input: []string{"text", "image"}},
 
+	{AccountType: AccountTypeGemini, ID: "gemini-3.8-flash", DisplayName: "Gemini 3.8 Flash", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true, Input: []string{"text", "image", "video", "audio"}},
 	{AccountType: AccountTypeGemini, ID: "gemini-3.7-flash", DisplayName: "Gemini 3.7 Flash", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true, Input: []string{"text", "image", "video", "audio"}},
 	{AccountType: AccountTypeGemini, ID: "gemini-3.5-flash", DisplayName: "Gemini 3.5 Flash", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true, Input: []string{"text", "image", "video", "audio"}},
 	{AccountType: AccountTypeGemini, ID: "gemini-3.1-pro-preview", DisplayName: "Gemini 3.1 Pro", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true, Input: []string{"text", "image", "video", "audio"}},
+	{AccountType: AccountTypeGemini, ID: "gemini-3.5-flash-lite", DisplayName: "Gemini 3.5 Flash Lite", ContextWindow: 1048576, MaxTokens: 65536, Reasoning: true, Input: []string{"text", "image", "video", "audio"}},
 	{AccountType: AccountTypeGemini, ID: "gemini-3.1-flash-lite", DisplayName: "Gemini 3.1 Flash Lite", ContextWindow: 1048576, MaxTokens: 65535, Reasoning: true, Input: []string{"text", "image", "video", "audio"}},
 
 	{AccountType: AccountTypeClaude, ID: "claude-sonnet-5-5", DisplayName: "Claude Sonnet 5.5", ContextWindow: 1000000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}, Aliases: []string{"sonnet"}},
