@@ -87,7 +87,7 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("rotate Passport key: %w", err)
 		}
-		log.Printf("rotated %d sealed client token(s)", count)
+		log.Printf("rotated %d sealed Passport record(s)", count)
 		return true, nil
 	}
 	if err := validateSecretStrength(cfg); err != nil {
