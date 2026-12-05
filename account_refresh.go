@@ -118,6 +118,8 @@ func (r *accountRefresher) refresh(ctx context.Context, a *Account) error {
 	return r.coordinator.run(ctx, key, func(ctx context.Context) error {
 		err := r.refreshOnce(ctx, a)
 		switch {
+		case errors.Is(err, errZAIReloginRequired):
+			markZAIReloginRequired(r.files, zaiProviderIn(r.registry), a)
 		case err == nil:
 			a.mu.Lock()
 			a.RefreshBlocked = false
@@ -165,6 +167,10 @@ func accountNeedsRefresh(a *Account) bool {
 		return false
 	}
 	now := time.Now()
+
+	if a.Type == AccountTypeZAI && a.zai.projectToken {
+		return zaiProjectTokenAccountDueLocked(a, now)
+	}
 
 	// Per-account rate limiting: don't refresh too frequently
 	// This prevents hammering the OAuth endpoint when refresh tokens are invalid
@@ -222,6 +228,9 @@ func (r *accountRefresher) refreshAfterAuthFailure(ctx context.Context, a *Accou
 		}
 		return r.refresh(ctx, a)
 	}
+	if zai := zaiProviderIn(r.registry); zai != nil && a.Type == AccountTypeZAI {
+		zai.dropProjectToken(a)
+	}
 	a.mu.Lock()
 	a.LastRefresh = time.Time{}
 	a.RefreshBlocked = false
@@ -233,15 +242,18 @@ func (r *accountRefresher) refreshOnce(ctx context.Context, a *Account) error {
 	// Per-account rate limiting (persisted to disk via LastRefresh)
 	a.mu.Lock()
 	sinceLastRefresh := time.Since(a.LastRefresh)
-	if !a.LastRefresh.IsZero() && sinceLastRefresh < refreshPerAccountInterval {
+	ownSchedule := a.Type == AccountTypeZAI && a.zai.projectToken
+	if !a.LastRefresh.IsZero() && sinceLastRefresh < refreshPerAccountInterval && !ownSchedule {
 		a.mu.Unlock()
 		return fmt.Errorf("account refresh rate limited (%s), wait %v", a.ID, refreshPerAccountInterval-sinceLastRefresh)
 	}
 	accType := a.Type
 	a.mu.Unlock()
 
-	if err := r.coordinator.waitForSlot(ctx); err != nil {
-		return err
+	if !ownSchedule {
+		if err := r.coordinator.waitForSlot(ctx); err != nil {
+			return err
+		}
 	}
 
 	// Use the provider's RefreshToken method

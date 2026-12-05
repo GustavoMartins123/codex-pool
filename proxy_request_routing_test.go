@@ -234,7 +234,8 @@ func TestProxyRequestThinkingSuffix(t *testing.T) {
 		field     string
 		want      any
 	}{
-		{"Z.ai Messages", "/v1/messages", messagesBody("glm-5.2(4096)"), "zai", "glm-5.3", "thinking", map[string]any{"type": "enabled", "budget_tokens": float64(4096)}},
+		{"Z.ai Messages", "/v1/messages", messagesBody("glm-5.2(4096)"), "zai", "glm-5.3", "thinking", map[string]any{"type": "enabled"}},
+		{"Z.ai Messages effort", "/v1/messages", messagesBody("glm-5.2(4096)"), "zai", "glm-5.3", "output_config", map[string]any{"effort": "high"}},
 		{"Z.ai Chat Completions", "/v1/chat/completions", chatBody("glm-5.2(4096)"), "zai", "glm-5.3", "thinking", nil},
 		{"Codex Responses", "/v1/responses", responsesBody("gpt-5.4(high)"), "codex", "gpt-5.4", "reasoning", map[string]any{"effort": "high"}},
 		{"Codex Chat Completions", "/v1/chat/completions", chatBody("gpt-5.4(2048)"), "codex", "gpt-5.4", "reasoning", nil},

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AccountContribution } from "./AccountContribution";
-import { contributeAPIKey, exchangeAccountOAuth, exchangeClaudeRelogin, exchangeCodexRelogin, startAccountOAuth, startClaudeRelogin, startCodexRelogin } from "../api";
+import { contributeAPIKey, exchangeAccountOAuth, exchangeClaudeRelogin, exchangeCodexRelogin, startAccountOAuth, startClaudeRelogin, startCodexRelogin, startZAILogin, zaiLoginStatus } from "../api";
 
 vi.mock("../api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../api")>(),
@@ -10,6 +10,7 @@ vi.mock("../api", async (importOriginal) => ({
   startClaudeRelogin: vi.fn(), exchangeClaudeRelogin: vi.fn(),
   startCodexRelogin: vi.fn(), exchangeCodexRelogin: vi.fn(),
   contributeAPIKey: vi.fn(),
+  startZAILogin: vi.fn(), zaiLoginStatus: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -138,4 +139,32 @@ it("adds a Google AI Studio API key", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Add to pool" }));
   await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
   expect(contributeAPIKey).toHaveBeenCalledWith("aistudio", "AIza-synthetic-test-key");
+});
+
+it("signs a Z.ai account in again through the Z.ai login", async () => {
+  vi.mocked(startZAILogin).mockResolvedValue({ oauth_url: "https://chat.z.ai/api/oauth/authorize", session_id: "zai-session" });
+  vi.mocked(zaiLoginStatus).mockResolvedValue({ status: "complete", account_id: "zai-account" });
+  const onAdded = vi.fn().mockResolvedValue(undefined);
+  render(<AccountContribution onClose={vi.fn()} onAdded={onAdded} reloginAccountID="zai-account" reloginProvider="zai" />);
+  expect(screen.getByRole("heading", { name: "Relogin account" })).toBeTruthy();
+  expect(screen.getByText(/switches to project access tokens/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Z.ai" }));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce(), { timeout: 4000 });
+  expect(startZAILogin).toHaveBeenCalledOnce();
+  expect(zaiLoginStatus).toHaveBeenCalledWith("zai-session");
+});
+
+it.each([
+  "Z.ai login expired; start a new login",
+  "Z.ai account has no active Individual Coding Plan",
+])("shows the Z.ai error %s as sent", async (message) => {
+  vi.mocked(startZAILogin).mockResolvedValue({ oauth_url: "https://chat.z.ai/api/oauth/authorize", session_id: "zai-session" });
+  vi.mocked(zaiLoginStatus).mockResolvedValue({ status: "error", error: message });
+  const onAdded = vi.fn().mockResolvedValue(undefined);
+  render(<AccountContribution onClose={vi.fn()} onAdded={onAdded} />);
+  fireEvent.click(screen.getByRole("button", { name: "Z.ai" }));
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Z.ai" }));
+  const alert = await screen.findByRole("alert", {}, { timeout: 4000 });
+  expect(alert.textContent).toBe(message);
+  expect(onAdded).not.toHaveBeenCalled();
 });

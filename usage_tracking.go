@@ -1410,8 +1410,24 @@ func (u *usagePoller) seedMinimaxUsage(now time.Time, a *Account) error {
 
 func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	a.mu.Lock()
+	projectToken, needsLogin := a.zai.projectToken, a.NeedsLogin
+	a.mu.Unlock()
+	if projectToken {
+		if needsLogin {
+			return nil
+		}
+		if !u.cfg.disableRefresh && accountNeedsRefresh(a) {
+			if err := u.refresher.refresh(context.Background(), a); err != nil {
+				return fmt.Errorf("zai project token: %w", err)
+			}
+		}
+	}
+	a.mu.Lock()
 	access := a.AccessToken
 	a.mu.Unlock()
+	if access == "" {
+		return errors.New("zai account has no project token yet")
+	}
 
 	// Sync model discovery and validate the key. The /v1/models response may
 	// expose immediate request/token rate-limit headers, but those headers are
@@ -1431,7 +1447,7 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		u.retireZAIKey(a, resp.Status)
+		u.rejectZAICredential(a, projectToken, resp.Status)
 		return fmt.Errorf("zai models unauthorized: %s", resp.Status)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1446,7 +1462,7 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	var rejected *zaiModelError
 	if errors.As(err, &rejected) {
 		if rejected.credentialRejected() {
-			u.retireZAIKey(a, fmt.Sprintf("HTTP %d, Z.ai code %d", resp.StatusCode, rejected.Code))
+			u.rejectZAICredential(a, projectToken, fmt.Sprintf("HTTP %d, Z.ai code %d", resp.StatusCode, rejected.Code))
 			return fmt.Errorf("zai models unauthorized: %w", err)
 		}
 		return fmt.Errorf("zai models rejected: %w", err)
@@ -1456,6 +1472,7 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	}
 
 	snap, hasHeaderQuota := parseZAIResponseRateLimits(resp.Header)
+	quota, hasQuota := u.fetchZAIQuota(ctx, now, access)
 
 	a.mu.Lock()
 	a.Models = models
@@ -1473,11 +1490,51 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 		// model-sync timestamp so we do not hammer the discovery endpoint.
 		a.Usage.RetrievedAt = now
 	}
+	if hasQuota {
+		a.Usage = mergeUsage(a.Usage, quota)
+	}
 	a.mu.Unlock()
 
 	restoreValidatedAccount(u.pool.antigravity, a, "Z.ai model API")
 	_ = saveAccount(u.pool.antigravity, a)
 	return nil
+}
+
+func (u *usagePoller) fetchZAIQuota(ctx context.Context, now time.Time, credential string) (UsageSnapshot, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, zaiQuotaURL(u.cfg.zaiBase), nil)
+	if err != nil {
+		return UsageSnapshot{}, false
+	}
+	req.Header.Set("Authorization", credential)
+	resp, err := u.transport.RoundTrip(req)
+	if err != nil {
+		return UsageSnapshot{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return UsageSnapshot{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return UsageSnapshot{}, false
+	}
+	quota, err := parseZAIQuota(body)
+	if err != nil {
+		return UsageSnapshot{}, false
+	}
+	return quota.usage(now)
+}
+
+func (u *usagePoller) rejectZAICredential(a *Account, projectToken bool, status string) {
+	if !projectToken {
+		u.retireZAIKey(a, status)
+		return
+	}
+	if u.refresher != nil {
+		if zai := zaiProviderIn(u.refresher.registry); zai != nil {
+			zai.dropProjectToken(a)
+		}
+	}
 }
 
 func (u *usagePoller) retireZAIKey(a *Account, status string) {

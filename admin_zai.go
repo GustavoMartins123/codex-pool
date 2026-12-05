@@ -54,6 +54,22 @@ func (h *proxyHandler) handleZAIAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	quota := h.zaiKeyQuota(ctx, apiKey)
+	switch quota.verdict {
+	case zaiQuotaPlan:
+		h.saveZAIKeyAccount(w, r, apiKey, quota.quota.Level)
+		return
+	case zaiQuotaNoPlan:
+		httpwire.RespondJSONError(w, http.StatusBadRequest, quota.message)
+		return
+	case zaiQuotaRejected:
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid API key (authentication failed)"+quota.reason)
+		return
+	}
+
 	validationURL := h.cfg.zaiBase.String() + "/v1/messages"
 	body := map[string]any{
 		"model":      "glm-5.3",
@@ -64,8 +80,6 @@ func (h *proxyHandler) handleZAIAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	bodyBytes, _ := json.Marshal(body)
 
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
 	validReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, validationURL, strings.NewReader(string(bodyBytes)))
 	validReq.Header.Set("X-Api-Key", apiKey)
 	validReq.Header.Set("Content-Type", "application/json")
@@ -92,7 +106,70 @@ func (h *proxyHandler) handleZAIAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.saveAPIKeyAccountFile(w, r, AccountTypeZAI, "zai", apiKey)
+	h.saveZAIKeyAccount(w, r, apiKey, "")
+}
+
+func (h *proxyHandler) saveZAIKeyAccount(w http.ResponseWriter, r *http.Request, apiKey, planLevel string) {
+	accountID, err := h.contributions().save(r, AccountTypeZAI, apiKey, ZAIAuthJSON{
+		APIKey:    apiKey,
+		PlanType:  "coding_plan",
+		PlanLevel: strings.ToLower(strings.TrimSpace(planLevel)),
+		AddedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		respondPolicyError(w, err)
+		return
+	}
+	httpwire.RespondJSON(w, map[string]any{"success": true, "account_id": accountID})
+}
+
+type zaiQuotaVerdict int
+
+const (
+	zaiQuotaUnknown zaiQuotaVerdict = iota
+	zaiQuotaPlan
+	zaiQuotaNoPlan
+	zaiQuotaRejected
+)
+
+const zaiNoPlanMessage = "the Z.ai key is valid, but it is not a Coding Plan key; pay-as-you-go keys are not accepted"
+
+type zaiKeyQuotaResult struct {
+	verdict zaiQuotaVerdict
+	quota   zaiQuota
+	message string
+	reason  string
+}
+
+func (h *proxyHandler) zaiKeyQuota(ctx context.Context, apiKey string) zaiKeyQuotaResult {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, zaiQuotaURL(h.cfg.zaiBase), nil)
+	if err != nil {
+		return zaiKeyQuotaResult{}
+	}
+	req.Header.Set("Authorization", apiKey)
+	resp, err := h.transport.RoundTrip(req)
+	if err != nil {
+		return zaiKeyQuotaResult{}
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	reason := zaiReasonSuffix(body)
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return zaiKeyQuotaResult{verdict: zaiQuotaRejected, reason: reason}
+	case zaiErrorCode(body) == zaiNoQuotaCode:
+		return zaiKeyQuotaResult{verdict: zaiQuotaNoPlan, message: zaiNoQuotaMessage + reason}
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		return zaiKeyQuotaResult{}
+	}
+	quota, err := parseZAIQuota(body)
+	if err != nil {
+		return zaiKeyQuotaResult{}
+	}
+	if !quota.hasPlan() {
+		return zaiKeyQuotaResult{verdict: zaiQuotaNoPlan, message: zaiNoPlanMessage}
+	}
+	return zaiKeyQuotaResult{verdict: zaiQuotaPlan, quota: quota}
 }
 
 // zaiNoQuotaCode is the Z.ai refusal for a valid key whose account has

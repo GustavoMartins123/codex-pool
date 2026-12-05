@@ -154,13 +154,13 @@ func TestZAIOAuthRenewsRefusedBusinessTokenAndCreatesCodingPlanKey(t *testing.T)
 				}
 				created = true
 				return zaiTestResponse(200, `{"code":0,"data":{"apiKey":"key-id"}}`), nil
-			case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/copy/key-id":
-				return zaiTestResponse(200, `{"code":0,"data":{"secretKey":"secret"}}`), nil
-			case "/api/biz/subscription/list":
-				return zaiTestResponse(200, `{"code":200,"data":[{"productId":"coding-plan","status":"VALID","inCurrentPeriod":true}]}`), nil
+			case zaiLoginTokenPath:
+				return zaiLoginTokenResponse(t, req), nil
+			case "/api/monitor/usage/quota/limit":
+				return zaiTestResponse(200, zaiLoginQuotaBody), nil
 			case "/api/anthropic/v1/messages":
-				if req.Header.Get("X-Api-Key") != "key-id.secret" {
-					t.Fatal("model request did not use the linked account key")
+				if req.Header.Get("X-Api-Key") != zaiLoginPAT {
+					t.Fatal("model request did not use the new PAT")
 				}
 				return zaiTestResponse(200, `{"content":[]}`), nil
 			}
@@ -186,8 +186,8 @@ func TestZAIOAuthRenewsRefusedBusinessTokenAndCreatesCodingPlanKey(t *testing.T)
 	if err := json.Unmarshal(data, &account); err != nil {
 		t.Fatal(err)
 	}
-	if account.APIKey != "key-id.secret" || account.BusinessToken != "business-token" {
-		t.Fatal("linked account did not keep the renewed business token and the Coding Plan key")
+	if account.AuthType != zaiAuthProjectToken || account.APIKeyID != "key-id" || account.APIKey != "" || account.BusinessToken != "" {
+		t.Fatalf("linked account = %+v", account)
 	}
 }
 
@@ -195,6 +195,8 @@ func TestZAICustomerInfoFallsBackToBearerToken(t *testing.T) {
 	var sent []string
 	h := &proxyHandler{transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
+		case "/api/auth/z/login":
+			return zaiTestResponse(200, `{"code":0,"data":{"access_token":"business-token"}}`), nil
 		case "/api/biz/customer/getCustomerInfo":
 			sent = append(sent, req.Header.Get("Authorization"))
 			if req.Header.Get("Authorization") != "Bearer business-token" {
@@ -203,15 +205,15 @@ func TestZAICustomerInfoFallsBackToBearerToken(t *testing.T) {
 			return zaiTestResponse(200, `{"code":0,"data":{"organizations":[{"organizationId":"org-1","projects":[{"projectId":"project-1","projectType":1}]}]}}`), nil
 		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys":
 			return zaiTestResponse(200, `{"code":0,"data":[{"name":"codex-pool","apiKey":"key-id"}]}`), nil
-		case "/api/biz/v1/organization/org-1/projects/project-1/api_keys/copy/key-id":
-			return zaiTestResponse(200, `{"code":0,"data":{"secretKey":"secret"}}`), nil
+		case zaiLoginTokenPath:
+			return zaiLoginTokenResponse(t, req), nil
 		}
 		t.Fatalf("unexpected request: %s", req.URL)
 		return nil, nil
 	})}
-	key, err := h.zaiAccountAPIKey(context.Background(), "business-token")
-	if err != nil || key != "key-id.secret" {
-		t.Fatalf("key %q, err %v", key, err)
+	token, err := h.zaiLoginProjectToken(context.Background(), "user-1", "oauth-token")
+	if err != nil || token.Token != zaiLoginPAT || token.Location.APIKeyID != "key-id" {
+		t.Fatalf("token %+v, err %v", token, err)
 	}
 	if strings.Join(sent, "|") != "business-token|Bearer business-token" {
 		t.Fatalf("customer info Authorization attempts: %v", sent)
@@ -234,7 +236,140 @@ func TestZAIOAuthStopsAfterSecondRefusedBusinessToken(t *testing.T) {
 		return nil, nil
 	})}
 	_, err := h.pollZAILogin(httptest.NewRequest(http.MethodPost, "/", nil), "flow-123", "poll-token")
-	if !zaiUnauthorized(err) || logins != 2 {
-		t.Fatalf("err %v after %d business logins, want a 401 after 2", err, logins)
+	if !zaiTokenRejected(err) || logins != 2 {
+		t.Fatalf("err %v after %d business logins, want a refusal after 2", err, logins)
+	}
+}
+
+func zaiAddFixture(t *testing.T, quotaStatus int, quotaBody string) (*proxyHandler, *[]string) {
+	t.Helper()
+	base, _ := url.Parse("https://api.z.ai/api/anthropic")
+	var seen []string
+	h := &proxyHandler{cfg: &config{poolDir: t.TempDir(), zaiBase: base}, registry: NewProviderRegistry(nil, nil, nil, NewZAIProvider(base)), pool: newPoolState(nil, false), transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.String() {
+		case "https://api.z.ai/api/monitor/usage/quota/limit":
+			seen = append(seen, "quota "+req.Header.Get("Authorization"))
+			return zaiTestResponse(quotaStatus, quotaBody), nil
+		case "https://api.z.ai/api/anthropic/v1/messages":
+			seen = append(seen, "model")
+			return zaiTestResponse(http.StatusOK, `{"type":"message","content":[]}`), nil
+		}
+		t.Fatalf("unexpected request: %s", req.URL)
+		return nil, nil
+	})}
+	attachContributionFixture(t, h, "operator")
+	return h, &seen
+}
+
+func zaiAdd(t *testing.T, h *proxyHandler) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	request := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/api/pool/accounts/zai/add", strings.NewReader(`{"api_key":"key-id.secret"}`)), "operator")
+	request.Header.Set("Content-Type", "application/json")
+	h.handleZAIAdd(rec, request)
+	return rec
+}
+
+func zaiSavedAccount(t *testing.T, h *proxyHandler, rec *httptest.ResponseRecorder) ZAIAuthJSON {
+	t.Helper()
+	var saved struct {
+		AccountID string `json:"account_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil || saved.AccountID == "" {
+		t.Fatalf("no account saved: %d %s", rec.Code, rec.Body.String())
+	}
+	data, err := h.cfg.vault.ReadAccountFile(filepath.Join(h.cfg.poolDir, "zai", saved.AccountID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var account ZAIAuthJSON
+	if err := json.Unmarshal(data, &account); err != nil {
+		t.Fatal(err)
+	}
+	return account
+}
+
+func TestZAIAddClassifiesCodingPlanKeyByQuota(t *testing.T) {
+	h, seen := zaiAddFixture(t, http.StatusOK, `{"code":200,"msg":"ok","success":true,"data":{"level":"Pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":12,"nextResetTime":1778753640304}]}}`)
+	rec := zaiAdd(t, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", rec.Code, rec.Body.String())
+	}
+	account := zaiSavedAccount(t, h, rec)
+	if account.APIKey != "key-id.secret" || account.PlanType != "coding_plan" || account.PlanLevel != "pro" {
+		t.Fatalf("saved %+v", account)
+	}
+	if strings.Join(*seen, "|") != "quota key-id.secret" {
+		t.Fatalf("requests: %v", *seen)
+	}
+	loaded, err := NewZAIProvider(h.cfg.zaiBase).LoadAccount("a.json", "a.json", []byte(`{"api_key":"k","plan_level":"pro"}`))
+	if err != nil || loaded.Label != "Z.ai Coding Plan (Pro)" || loaded.PlanType != "coding_plan" {
+		t.Fatalf("loaded %+v %v", loaded, err)
+	}
+}
+
+func TestZAIAddRefusesKeyWithoutCodingPlan(t *testing.T) {
+	for name, answer := range map[string]struct {
+		status  int
+		body    string
+		message string
+	}{
+		"empty limits":     {http.StatusOK, `{"code":200,"success":true,"data":{"limits":[]}}`, zaiNoPlanMessage},
+		"no data":          {http.StatusOK, `{"code":200,"success":true}`, zaiNoPlanMessage},
+		"no plan, balance": {http.StatusTooManyRequests, zaiNoQuotaBody, zaiNoQuotaMessage},
+	} {
+		h, seen := zaiAddFixture(t, answer.status, answer.body)
+		rec := zaiAdd(t, h)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), answer.message) {
+			t.Fatalf("%s: add = %d %s", name, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(strings.Join(*seen, "|"), "model") {
+			t.Fatalf("%s: spent a model call on a key without plan", name)
+		}
+	}
+}
+
+func TestZAIAddRefusesKeyRejectedByQuota(t *testing.T) {
+	h, _ := zaiAddFixture(t, http.StatusUnauthorized, `{"code":1001,"msg":"invalid api key"}`)
+	rec := zaiAdd(t, h)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "authentication failed): invalid api key") {
+		t.Fatalf("add = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestZAIAddFallsBackToModelCheckWhenQuotaIsUnavailable(t *testing.T) {
+	h, seen := zaiAddFixture(t, http.StatusServiceUnavailable, `upstream down`)
+	rec := zaiAdd(t, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", rec.Code, rec.Body.String())
+	}
+	if account := zaiSavedAccount(t, h, rec); account.PlanType != "coding_plan" || account.PlanLevel != "" {
+		t.Fatalf("saved %+v", account)
+	}
+	if strings.Join(*seen, "|") != "quota key-id.secret|model" {
+		t.Fatalf("requests: %v", *seen)
+	}
+}
+
+func TestZAIAddQuotaParsing(t *testing.T) {
+	quota, err := parseZAIQuota([]byte(`{"code":"200","data":{"level":"lite","limits":[{"type":"TOKENS_LIMIT","percentage":1,"nextResetTime":1778753640304},{"type":"TIME_LIMIT","unit":5,"number":1,"percentage":0},{"percentage":3}]}}`))
+	if err != nil || quota.Level != "lite" || len(quota.Limits) != 2 || !quota.hasPlan() {
+		t.Fatalf("quota %+v %v", quota, err)
+	}
+	if l := quota.Limits[0]; !l.HasPercentage || l.Percentage != 1 || l.NextReset.UnixMilli() != 1778753640304 {
+		t.Fatalf("tokens limit %+v", l)
+	}
+	if l := quota.Limits[1]; l.Unit != 5 || l.Number != 1 || !l.HasPercentage || !l.NextReset.IsZero() {
+		t.Fatalf("time limit %+v", l)
+	}
+	if _, err := parseZAIQuota([]byte(`{"code":1001,"success":false,"msg":"no"}`)); err == nil {
+		t.Fatal("refused quota answer was accepted")
+	}
+	if got := zaiQuotaURL(nil); got != "https://api.z.ai/api/monitor/usage/quota/limit" {
+		t.Fatalf("default quota URL %s", got)
+	}
+	custom, _ := url.Parse("http://127.0.0.1:9000/api/anthropic")
+	if got := zaiQuotaURL(custom); got != "http://127.0.0.1:9000/api/monitor/usage/quota/limit" {
+		t.Fatalf("quota URL %s", got)
 	}
 }

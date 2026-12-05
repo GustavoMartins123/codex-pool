@@ -118,11 +118,33 @@ type zaiEnvelope struct {
 type zaiHTTPError struct {
 	path   string
 	status int
+	code   string
 	reason string
 }
 
 func (e *zaiHTTPError) Error() string {
 	return fmt.Sprintf("Z.ai %s returned HTTP %d%s", e.path, e.status, e.reason)
+}
+
+type zaiBusinessError struct {
+	path string
+	code string
+	msg  string
+}
+
+func (e *zaiBusinessError) Error() string {
+	return fmt.Sprintf("Z.ai %s rejected request: %s", e.path, e.msg)
+}
+
+const zaiFlowExpiredCode = "3004"
+
+func zaiFlowExpired(err error) bool {
+	var status *zaiHTTPError
+	if errors.As(err, &status) {
+		return status.code == zaiFlowExpiredCode
+	}
+	var business *zaiBusinessError
+	return errors.As(err, &business) && business.code == zaiFlowExpiredCode
 }
 
 // zaiUnauthorized reports whether Z.ai refused the credential of a request
@@ -183,7 +205,7 @@ func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authoriza
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return &zaiHTTPError{path: req.URL.Path, status: resp.StatusCode, reason: zaiReasonSuffix(body)}
+		return &zaiHTTPError{path: req.URL.Path, status: resp.StatusCode, code: zaiErrorCode(body), reason: zaiReasonSuffix(body)}
 	}
 	var envelope zaiEnvelope
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil {
@@ -191,7 +213,7 @@ func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authoriza
 	}
 	// Z.ai reports success as 0 or 200, as a number or a string.
 	if code := zaiCodeString(envelope.Code); (code != "0" && code != "200") || (envelope.Success != nil && !*envelope.Success) {
-		return fmt.Errorf("Z.ai %s rejected request: %s", req.URL.Path, strings.TrimSpace(envelope.Msg))
+		return &zaiBusinessError{path: req.URL.Path, code: code, msg: strings.TrimSpace(envelope.Msg)}
 	}
 	if len(envelope.Data) == 0 || string(envelope.Data) == "null" {
 		return fmt.Errorf("Z.ai %s returned no data", req.URL.Path)
@@ -214,33 +236,62 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 		httpwire.RespondJSONError(w, http.StatusInternalServerError, "could not create OAuth session")
 		return
 	}
-	var data struct {
-		FlowID          string `json:"flow_id"`
-		PollToken       string `json:"poll_token"`
-		AuthorizeURL    string `json:"authorize_url"`
-		ExpiresAt       int64  `json:"expires_at"`
-		PollIntervalSec int    `json:"poll_interval_sec"`
-	}
+	var data zaiLoginFlow
 	err = h.zaiRequest(r.Context(), http.MethodPost, zaiOAuthOrigin+"/api/v1/oauth/cli/init", "Bearer "+pollToken, map[string]string{"provider": "zai"}, &data)
 	if err != nil {
 		httpwire.RespondJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	authorize, parseErr := url.Parse(data.AuthorizeURL)
-	redirect := "https://zcode.z.ai/api/v1/oauth/cli/callback/zai"
-	if parseErr != nil || authorize.Scheme != "https" || authorize.Host != "chat.z.ai" || authorize.Path != "/api/oauth/authorize" || authorize.Query().Get("redirect_uri") != redirect || authorize.Query().Get("state") == "" || data.FlowID == "" || data.PollToken != pollToken || data.PollIntervalSec < 1 || data.PollIntervalSec > 10 || data.ExpiresAt <= time.Now().Unix() || data.ExpiresAt > time.Now().Add(10*time.Minute).Unix() {
+	now := time.Now()
+	lifetime, pollPeriod, ok := data.check(pollToken, now)
+	if !ok {
 		httpwire.RespondJSONError(w, http.StatusBadGateway, "Z.ai returned an invalid OAuth flow")
 		return
 	}
 	actor := providerContributionActor(r)
 	if !h.logins.zai.start(sessionID, actor, &zaiLoginSession{
 		actor: actor, pollToken: pollToken, flowID: data.FlowID,
-		expiresAt: time.Unix(data.ExpiresAt, 0), status: "pending",
+		expiresAt: now.Add(lifetime), status: "pending",
 	}) {
 		httpwire.RespondJSONError(w, http.StatusConflict, "Z.ai login is still being finalized")
 		return
 	}
-	httpwire.RespondJSON(w, map[string]any{"session_id": sessionID, "oauth_url": data.AuthorizeURL, "poll_period": data.PollIntervalSec})
+	httpwire.RespondJSON(w, map[string]any{"session_id": sessionID, "oauth_url": data.AuthorizeURL, "poll_period": pollPeriod})
+}
+
+type zaiLoginFlow struct {
+	FlowID          string   `json:"flow_id"`
+	PollToken       string   `json:"poll_token"`
+	AuthorizeURL    string   `json:"authorize_url"`
+	ExpiresAt       int64    `json:"expires_at"`
+	ServerTime      *float64 `json:"server_time"`
+	PollIntervalSec int      `json:"poll_interval_sec"`
+}
+
+const (
+	zaiLoginRedirect      = "https://zcode.z.ai/api/v1/oauth/cli/callback/zai"
+	zaiLoginMaxLifetime   = 10 * time.Minute
+	zaiLoginMaxPollPeriod = 10
+)
+
+func (f zaiLoginFlow) check(pollToken string, now time.Time) (lifetime time.Duration, pollPeriod int, ok bool) {
+	authorize, err := url.Parse(f.AuthorizeURL)
+	if err != nil || authorize.Scheme != "https" || authorize.Host != "chat.z.ai" || authorize.Path != "/api/oauth/authorize" ||
+		authorize.Query().Get("redirect_uri") != zaiLoginRedirect || authorize.Query().Get("state") == "" {
+		return 0, 0, false
+	}
+	if strings.TrimSpace(f.FlowID) == "" || (f.PollToken != "" && f.PollToken != pollToken) || f.PollIntervalSec < 1 {
+		return 0, 0, false
+	}
+	serverNow := float64(now.Unix())
+	if f.ServerTime != nil && *f.ServerTime > 0 {
+		serverNow = *f.ServerTime
+	}
+	lifetime = time.Duration((float64(f.ExpiresAt) - serverNow) * float64(time.Second))
+	if lifetime <= 0 || lifetime > zaiLoginMaxLifetime {
+		return 0, 0, false
+	}
+	return lifetime, min(f.PollIntervalSec, zaiLoginMaxPollPeriod), true
 }
 
 func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request) {
@@ -274,87 +325,201 @@ func zaiLoginStatus(session *zaiLoginSession) map[string]any {
 
 type zaiLoginResult struct{ accountID, email string }
 
-func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (*zaiLoginResult, error) {
-	ctx := r.Context()
-	var data struct {
-		Status string `json:"status"`
-		Token  string `json:"token"`
-		Zai    struct {
-			AccessToken string `json:"access_token"`
-		} `json:"zai"`
-		User struct {
-			ID    string `json:"user_id"`
-			Email string `json:"email"`
-			Name  string `json:"name"`
-		} `json:"user"`
-	}
-	target := zaiOAuthOrigin + "/api/v1/oauth/cli/poll/" + url.PathEscape(flowID)
-	if err := h.zaiRequest(ctx, http.MethodGet, target, "Bearer "+pollToken, nil, &data); err != nil {
-		return nil, err
-	}
-	switch data.Status {
+var errZAILoginExpired = errors.New("Z.ai login expired; start a new login")
+
+type zaiLoginPoll struct {
+	Status string `json:"status"`
+	Token  string `json:"token"`
+	Zai    struct {
+		AccessToken       string `json:"access_token"`
+		AccessTokenCamel  string `json:"accessToken"`
+		RefreshToken      string `json:"refresh_token"`
+		RefreshTokenCamel string `json:"refreshToken"`
+	} `json:"zai"`
+	User struct {
+		ID    string `json:"user_id"`
+		Email string `json:"email"`
+		Name  string `json:"name"`
+	} `json:"user"`
+}
+
+type zaiOAuthGrant struct {
+	userID, email, zcodeJWT string
+	accessToken             string
+	refreshToken            string
+}
+
+func (p zaiLoginPoll) ready() (*zaiOAuthGrant, error) {
+	switch p.Status {
 	case "pending":
 		return nil, nil
 	case "failed":
 		return nil, errors.New("Z.ai authorization was declined")
 	case "ready":
 	default:
-		return nil, fmt.Errorf("invalid Z.ai OAuth status %q", data.Status)
+		return nil, fmt.Errorf("invalid Z.ai OAuth status %q", p.Status)
 	}
-	if data.User.ID == "" || data.Token == "" || data.Zai.AccessToken == "" {
+	grant := &zaiOAuthGrant{
+		userID:       strings.TrimSpace(p.User.ID),
+		email:        strings.TrimSpace(p.User.Email),
+		zcodeJWT:     strings.TrimSpace(p.Token),
+		accessToken:  firstNonEmpty(p.Zai.AccessToken, p.Zai.AccessTokenCamel),
+		refreshToken: firstNonEmpty(p.Zai.RefreshToken, p.Zai.RefreshTokenCamel),
+	}
+	if grant.userID == "" || grant.zcodeJWT == "" || grant.accessToken == "" {
 		return nil, errors.New("Z.ai OAuth response is missing account credentials")
 	}
-	businessToken, err := h.zaiBusinessLogin(ctx, data.Zai.AccessToken)
-	if err != nil {
-		return nil, err
-	}
-	apiKey, err := h.zaiAccountAPIKey(ctx, businessToken)
-	if zaiUnauthorized(err) {
-		// A business token refused with 401 is renewed once from the
-		// OAuth token; other refusals are final.
-		if businessToken, err = h.zaiBusinessLogin(ctx, data.Zai.AccessToken); err == nil {
-			apiKey, err = h.zaiAccountAPIKey(ctx, businessToken)
+	return grant, nil
+}
+
+func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (*zaiLoginResult, error) {
+	ctx := r.Context()
+	var poll zaiLoginPoll
+	target := zaiOAuthOrigin + "/api/v1/oauth/cli/poll/" + url.PathEscape(flowID)
+	if err := h.zaiRequest(ctx, http.MethodGet, target, "Bearer "+pollToken, nil, &poll); err != nil {
+		if zaiFlowExpired(err) {
+			return nil, errZAILoginExpired
 		}
+		return nil, err
 	}
+	data, err := poll.ready()
+	if data == nil || err != nil {
+		return nil, err
+	}
+	pat, err := h.zaiLoginProjectToken(ctx, data.userID, data.accessToken)
 	if err != nil {
 		return nil, err
 	}
-	if err := h.validateZAICodingPlan(ctx, apiKey); err != nil {
+	level, err := h.validateZAILoginPlan(ctx, pat.Token)
+	if err != nil {
 		return nil, err
 	}
-	if err := h.validateZAICodingPlanKey(ctx, apiKey); err != nil {
+	if err := h.validateZAICodingPlanKey(ctx, pat.Token); err != nil {
 		return nil, err
 	}
-	email := strings.TrimSpace(data.User.Email)
+	email := data.email
 	label := "Z.ai Coding Plan"
 	if email != "" {
 		label = "Z.ai (" + email + ")"
 	}
 	linkedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	accountID, err := h.contributions().save(r, AccountTypeZAI, data.User.ID, ZAIAuthJSON{
-		APIKey: apiKey, AuthType: "oauth", UserID: data.User.ID, Email: email,
-		Label: label, PlanType: "coding_plan", BusinessToken: businessToken,
-		ZCodeJWT: data.Token, LinkedAt: linkedAt, AddedAt: linkedAt,
-	})
+	account := ZAIAuthJSON{
+		AuthType: zaiAuthProjectToken, UserID: data.userID, Email: email, Label: label,
+		PlanType: "coding_plan", PlanLevel: level, ZAIAccessToken: data.accessToken,
+		OrganizationID: pat.Location.OrganizationID, ProjectID: pat.Location.ProjectID, APIKeyID: pat.Location.APIKeyID,
+		LinkedAt: linkedAt, AddedAt: linkedAt,
+	}
+	existing, err := h.zaiReloginTarget(r, data.userID)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		if err := zaiRelogin(existing, account, pat); err != nil {
+			return nil, err
+		}
+		return &zaiLoginResult{accountID: existing.ID, email: email}, nil
+	}
+	accountID, err := h.contributions().save(r, AccountTypeZAI, data.userID, account)
 	if err != nil {
 		return nil, err
 	}
 	return &zaiLoginResult{accountID: accountID, email: email}, nil
 }
 
-// zaiBusinessLogin exchanges the Z.ai OAuth access token for the token the
-// Z.ai account APIs accept.
-func (h *proxyHandler) zaiBusinessLogin(ctx context.Context, oauthToken string) (string, error) {
-	var business struct {
-		AccessToken string `json:"access_token"`
+func (h *proxyHandler) zaiReloginTarget(r *http.Request, userID string) (*Account, error) {
+	if h.pool == nil || h.passport == nil {
+		return nil, nil
 	}
-	if err := h.zaiRequest(ctx, http.MethodPost, zaiAPIOrigin+"/api/auth/z/login", "", map[string]string{"token": oauthToken}, &business); err != nil {
-		return "", err
+	dir, err := contributionDirectory(AccountTypeZAI)
+	if err != nil {
+		return nil, err
 	}
-	if business.AccessToken == "" {
-		return "", errors.New("Z.ai business login returned no access token")
+	id := dir + "_" + contributionFingerprint(AccountTypeZAI, userID)[:24]
+	for _, account := range h.pool.allAccounts() {
+		if account.Type != AccountTypeZAI || account.ID != id {
+			continue
+		}
+		if err := h.passport.authorizeAccount(providerContributionActor(r), account, "manage"); err != nil {
+			return nil, errors.New("this Z.ai account is already registered by someone else")
+		}
+		return account, nil
 	}
-	return business.AccessToken, nil
+	return nil, nil
+}
+
+func zaiRelogin(target *Account, update ZAIAuthJSON, pat zaiProjectToken) error {
+	target.mu.Lock()
+	defer target.mu.Unlock()
+	raw, err := target.vault.ReadAccountFile(target.File)
+	if err != nil {
+		return err
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return fmt.Errorf("parse %s: %w", target.File, err)
+	}
+	for field, value := range map[string]string{
+		"auth_type": update.AuthType, "user_id": update.UserID, "plan_type": update.PlanType,
+		"zai_access_token": update.ZAIAccessToken, "organization_id": update.OrganizationID,
+		"project_id": update.ProjectID, "api_key_id": update.APIKeyID, "linked_at": update.LinkedAt,
+	} {
+		root[field] = value
+	}
+	if update.Email != "" {
+		root["email"] = update.Email
+	}
+	if update.PlanLevel != "" {
+		root["plan_level"] = update.PlanLevel
+	}
+	for _, field := range []string{"api_key", "business_token", "zcode_jwt", "dead", "needs_login", "auth_error"} {
+		delete(root, field)
+	}
+	if err := target.vault.AtomicWriteJSON(target.File, root); err != nil {
+		return err
+	}
+	target.RefreshToken = update.ZAIAccessToken
+	target.AccessToken = pat.Token
+	target.ExpiresAt = pat.ExpiresAt
+	level := target.zai.planLevel
+	if update.PlanLevel != "" {
+		level = update.PlanLevel
+	}
+	target.zai = zaiAccountState{projectToken: true, auth: zaiAuthProjectToken, planLevel: level, location: pat.Location, renewAt: pat.RenewAt}
+	if update.Email != "" {
+		target.Email = update.Email
+	}
+	target.Dead = false
+	target.NeedsLogin = false
+	target.AuthError = ""
+	target.RefreshBlocked = false
+	return nil
+}
+
+func (h *proxyHandler) zaiLoginProjectToken(ctx context.Context, userID, oauthToken string) (zaiProjectToken, error) {
+	if h.transport == nil {
+		return zaiProjectToken{}, errors.New("Z.ai transport is not configured")
+	}
+	var base *url.URL
+	if h.cfg != nil {
+		base = h.cfg.zaiBase
+	}
+	token, err := newZAIProjectTokens(zaiOrigin(base), h.transport).Resolve(ctx, "login:"+userID, oauthToken, zaiTokenLocation{})
+	var failure *zaiTokenError
+	if errors.As(err, &failure) {
+		switch failure.code {
+		case "no_personal_project":
+			return zaiProjectToken{}, errors.New("Z.ai account has no personal project to hold an API key")
+		case "ambiguous_key":
+			return zaiProjectToken{}, errors.New("Z.ai returned ambiguous codex-pool API keys; keep a single key named codex-pool")
+		}
+		if zaiTokenRejected(err) {
+			return zaiProjectToken{}, fmt.Errorf("Z.ai refused this sign-in while issuing a project access token (%s); sign in again: %w", failure.code, err)
+		}
+		if failure.transient {
+			return zaiProjectToken{}, fmt.Errorf("Z.ai is unavailable right now (%s); try signing in again shortly: %w", failure.code, err)
+		}
+	}
+	return token, err
 }
 
 // zaiTeamProjectType marks a Team Plan project, whose keys bill the team
@@ -428,63 +593,19 @@ func zaiPersonalProject(organizations []zaiCustomerOrganization) (organizationID
 	return strings.TrimSpace(chosen.organization.ID), strings.TrimSpace(project.ID), true
 }
 
-func (h *proxyHandler) zaiAccountAPIKey(ctx context.Context, businessToken string) (string, error) {
-	var customer struct {
-		Organizations []zaiCustomerOrganization `json:"organizations"`
+const zaiNoIndividualPlanMessage = "Z.ai account has no active Individual Coding Plan"
+
+func (h *proxyHandler) validateZAILoginPlan(ctx context.Context, pat string) (string, error) {
+	quota := h.zaiKeyQuota(ctx, pat)
+	switch quota.verdict {
+	case zaiQuotaPlan:
+		return quota.quota.Level, nil
+	case zaiQuotaNoPlan:
+		return "", errors.New(zaiNoIndividualPlanMessage + quota.reason)
+	case zaiQuotaRejected:
+		return "", errors.New("Z.ai refused the new project access token" + quota.reason)
 	}
-	// The customer endpoint takes the bare token; the Bearer form is still
-	// tried once so accounts that accepted it keep linking.
-	customerURL := zaiAPIOrigin + "/api/biz/customer/getCustomerInfo"
-	err := h.zaiRequest(ctx, http.MethodGet, customerURL, businessToken, nil, &customer)
-	if zaiUnauthorized(err) {
-		err = h.zaiRequest(ctx, http.MethodGet, customerURL, "Bearer "+businessToken, nil, &customer)
-	}
-	if err != nil {
-		return "", err
-	}
-	organizationID, projectID, ok := zaiPersonalProject(customer.Organizations)
-	if !ok {
-		return "", errors.New("Z.ai account has no personal project to hold an API key")
-	}
-	keysURL := zaiAPIOrigin + "/api/biz/v1/organization/" + url.PathEscape(organizationID) + "/projects/" + url.PathEscape(projectID) + "/api_keys"
-	var keys []struct {
-		Name   string `json:"name"`
-		APIKey string `json:"apiKey"`
-	}
-	if err := h.zaiRequest(ctx, http.MethodGet, keysURL, "Bearer "+businessToken, nil, &keys); err != nil {
-		return "", err
-	}
-	var keyID string
-	for _, key := range keys {
-		if key.Name == zaiKeyName {
-			if keyID != "" || key.APIKey == "" {
-				return "", errors.New("Z.ai returned ambiguous codex-pool API keys")
-			}
-			keyID = key.APIKey
-		}
-	}
-	if keyID == "" {
-		var created struct {
-			APIKey string `json:"apiKey"`
-		}
-		if err := h.zaiRequest(ctx, http.MethodPost, keysURL, "Bearer "+businessToken, map[string]any{"name": zaiKeyName, "usageScene": zaiCodingPlanUsageScene}, &created); err != nil {
-			return "", err
-		}
-		keyID = created.APIKey
-	}
-	if keyID == "" {
-		return "", errors.New("Z.ai did not return an API key ID")
-	}
-	var secret struct {
-		SecretKey string `json:"secretKey"`
-	}
-	if err := h.zaiRequest(ctx, http.MethodGet, keysURL+"/copy/"+url.PathEscape(keyID), "Bearer "+businessToken, nil, &secret); err != nil {
-		return "", err
-	}
-	if secret.SecretKey == "" {
-		return "", errors.New("Z.ai did not return an API key secret")
-	}
-	return keyID + "." + secret.SecretKey, nil
+	return "", h.validateZAICodingPlan(ctx, pat)
 }
 
 func (h *proxyHandler) validateZAICodingPlan(ctx context.Context, apiKey string) error {
@@ -505,7 +626,7 @@ func (h *proxyHandler) validateZAICodingPlan(ctx context.Context, apiKey string)
 		}
 	}
 	if !active {
-		return errors.New("Z.ai account has no active Individual Coding Plan")
+		return errors.New(zaiNoIndividualPlanMessage)
 	}
 	return nil
 }
@@ -517,6 +638,7 @@ func (h *proxyHandler) validateZAICodingPlanKey(ctx context.Context, apiKey stri
 		return err
 	}
 	req.Header.Set("X-Api-Key", apiKey)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", claudecode.AnthropicVersion)
 	client, err := h.zaiHTTPClient()

@@ -123,3 +123,34 @@ func TestAntigravityVerifySurfacesNeverLeakUpstreamCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestNoTokenLeakZAIProjectTokenAccountFile(t *testing.T) {
+	const patMarker = "LEAKTEST-pat-5e1c"
+	z := newZAIPATHarness(t, nil, func(_ int, r *http.Request) (*http.Response, error) {
+		if r.Header.Get("X-Api-Key") != patMarker || !strings.HasSuffix(r.URL.Path, "/v1/models") {
+			return attemptResponse(http.StatusUnauthorized, nil, `{}`), nil
+		}
+		return attemptResponse(http.StatusOK, nil, `{"data":[{"id":"glm-5.3","display_name":"GLM-5.3"}]}`), nil
+	})
+	z.fake.issue = func(int) (int, any) {
+		return 200, map[string]any{"code": 200, "data": map[string]any{
+			"accessToken": patMarker, "tokenType": "Bearer", "expiresIn": 3600, "expiresAt": time.Now().Add(time.Hour).Unix(),
+		}}
+	}
+	acc := z.load(t, zaiPATFile)
+	if err := z.h.refresher().refresh(t.Context(), acc); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.h.usagePoller().syncZAIUsage(time.Now(), acc); err != nil {
+		t.Fatal(err)
+	}
+	if acc.AccessToken != patMarker || len(acc.Models) == 0 {
+		t.Fatalf("sync did not use the PAT: access=%q models=%d", acc.AccessToken, len(acc.Models))
+	}
+	file := readZAIFile(t, acc)
+	for _, secret := range []string{patMarker, "business-", `"api_key"`, "business_token"} {
+		if strings.Contains(file, secret) {
+			t.Fatalf("account file holds %q: %s", secret, file)
+		}
+	}
+}

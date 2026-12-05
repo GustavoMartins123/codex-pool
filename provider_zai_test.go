@@ -2,13 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/wire"
 )
 
 func TestIsZAIModelHandlesCodingPlanModels(t *testing.T) {
@@ -223,10 +229,10 @@ func TestZAIParseUsageOpenAIAndAnthropicFormats(t *testing.T) {
 		"type":  "message",
 		"model": "glm-5.3",
 		"usage": map[string]any{
-			"input_tokens":              float64(100),
-			"output_tokens":             float64(50),
-			"cache_read_input_tokens":   float64(20),
-			"service_tier":              "standard",
+			"input_tokens":            float64(100),
+			"output_tokens":           float64(50),
+			"cache_read_input_tokens": float64(20),
+			"service_tier":            "standard",
 		},
 	}
 	u1 := provider.ParseUsage(anthropicNonStream)
@@ -472,5 +478,426 @@ func TestDiscoveredZAICatalogModelsKeepReasoningForPoolAuto(t *testing.T) {
 		if ok, reason := isModelCompatible(model, RequestCapabilities{Modalities: []string{"text"}, Reasoning: true, WebSearch: true}, pool); !ok {
 			t.Fatalf("%s rejected for a reasoning request: %s", model, reason)
 		}
+	}
+}
+
+type zaiPATHarness struct {
+	h        *proxyHandler
+	zai      *ZAIProvider
+	fake     *fakeZAITokens
+	upstream *attemptUpstream
+	base     *url.URL
+}
+
+func newZAIPATHarness(t *testing.T, z http.Handler, respond func(n int, r *http.Request) (*http.Response, error)) *zaiPATHarness {
+	t.Helper()
+	fake := newFakeZAITokens(t)
+	if z == nil {
+		z = fake
+	}
+	server := httptest.NewServer(z)
+	t.Cleanup(server.Close)
+	base, _ := url.Parse(server.URL + "/api/anthropic")
+	zai := NewZAIProvider(base)
+	tokens := zai.projectTokens(server.Client().Transport)
+	tokens.sleep = func(context.Context, time.Duration) error { return nil }
+	tokens.jitter = func(time.Duration) time.Duration { return 0 }
+	upstream := &attemptUpstream{respond: respond}
+	other := &url.URL{Scheme: "https", Host: "upstream.test"}
+	return &zaiPATHarness{
+		h: &proxyHandler{
+			cfg:              &config{zaiBase: base},
+			transport:        upstream,
+			refreshTransport: server.Client().Transport,
+			pool:             newPoolState(nil, false),
+			registry:         NewProviderRegistry(NewCodexProvider(other, other, other), NewClaudeProvider(other), nil, zai),
+		},
+		zai: zai, fake: fake, upstream: upstream, base: base,
+	}
+}
+
+const zaiPATFile = `{"auth_type":"oauth_pat","user_id":"user-1","zai_access_token":"oauth-1","plan_type":"coding_plan","email":"person@example.com"}`
+
+func (z *zaiPATHarness) load(t *testing.T, content string) *Account {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "zai-pat.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acc, err := z.zai.LoadAccount("zai-pat.json", path, []byte(content))
+	if err != nil || acc == nil {
+		t.Fatalf("load: %v %v", acc, err)
+	}
+	acc.vault = plainTestVault()
+	return acc
+}
+
+func (z *zaiPATHarness) send(t *testing.T, acc *Account) *http.Response {
+	t.Helper()
+	resp, err := z.attempt(acc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func (z *zaiPATHarness) attempt(acc *Account) (*http.Response, error) {
+	body := `{"model":"glm-5.3","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`
+	in := httptest.NewRequest(http.MethodPost, "http://proxy.test/v1/messages", strings.NewReader(body))
+	in.Header.Set("Content-Type", "application/json")
+	resp, _, _, err := z.h.tryOnce(context.Background(), in, []byte(body), z.base, z.zai, acc, "req-zai", wire.TranslateNone, "glm-5.3", "user-1", "", "")
+	return resp, err
+}
+
+func (z *zaiPATHarness) keys() []string {
+	z.upstream.mu.Lock()
+	defer z.upstream.mu.Unlock()
+	var keys []string
+	for _, r := range z.upstream.requests {
+		keys = append(keys, r.Header.Get("X-Api-Key"))
+	}
+	return keys
+}
+
+func readZAIFile(t *testing.T, acc *Account) string {
+	t.Helper()
+	raw, err := os.ReadFile(acc.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func zaiFileFields(t *testing.T, acc *Account) map[string]any {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(readZAIFile(t, acc)), &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
+func zaiPATOK(int, *http.Request) (*http.Response, error) {
+	return attemptResponse(http.StatusOK, nil, `{"id":"msg"}`), nil
+}
+
+func TestZAIPATLegacyOAuthFileLoadsAsBefore(t *testing.T) {
+	z := newZAIPATHarness(t, nil, zaiPATOK)
+	acc := z.load(t, `{"auth_type":"oauth","api_key":"legacy-key","user_id":"user-1","business_token":"biz","zcode_jwt":"jwt","plan_type":"coding_plan"}`)
+	if acc.AccessToken != "legacy-key" || acc.RefreshToken != "" || acc.zai.projectToken || accountNeedsRefresh(acc) {
+		t.Fatalf("legacy account = access %q refresh %q pat %v", acc.AccessToken, acc.RefreshToken, acc.zai.projectToken)
+	}
+	if resp := z.send(t, acc); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if keys := z.keys(); !reflect.DeepEqual(keys, []string{"legacy-key"}) || z.fake.logins.Load() != 0 {
+		t.Fatalf("keys = %v logins = %d", keys, z.fake.logins.Load())
+	}
+	if err := saveAccount(nil, acc); err != nil || zaiFileFields(t, acc)["api_key"] != "legacy-key" {
+		t.Fatalf("save: %v %s", err, readZAIFile(t, acc))
+	}
+}
+
+func TestZAIPATAccountIssuesTokenOnFirstRequest(t *testing.T) {
+	z := newZAIPATHarness(t, nil, zaiPATOK)
+	acc := z.load(t, zaiPATFile)
+	if acc.AccessToken != "" || acc.RefreshToken != "oauth-1" || !acc.zai.projectToken || !accountNeedsRefresh(acc) {
+		t.Fatalf("loaded = access %q refresh %q pat %v", acc.AccessToken, acc.RefreshToken, acc.zai.projectToken)
+	}
+	if resp := z.send(t, acc); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if keys := z.keys(); !reflect.DeepEqual(keys, []string{"pat-1"}) || z.fake.issues.Load() != 1 {
+		t.Fatalf("keys = %v issues = %d", keys, z.fake.issues.Load())
+	}
+	fields := zaiFileFields(t, acc)
+	for field, want := range map[string]string{"organization_id": "org-1", "project_id": "proj-1", "api_key_id": "key-1", "zai_access_token": "oauth-1"} {
+		if fields[field] != want {
+			t.Errorf("file %s = %v, want %s", field, fields[field], want)
+		}
+	}
+	if file := readZAIFile(t, acc); strings.Contains(file, "pat-1") || strings.Contains(file, "business-") || fields["api_key"] != nil {
+		t.Fatalf("file holds a runtime credential: %s", file)
+	}
+	z.send(t, acc)
+	if keys := z.keys(); keys[1] != "pat-1" || z.fake.issues.Load() != 1 {
+		t.Fatalf("keys = %v issues = %d", keys, z.fake.issues.Load())
+	}
+}
+
+func TestZAIPATRenewedWhenAboutToExpire(t *testing.T) {
+	z := newZAIPATHarness(t, nil, zaiPATOK)
+	acc := z.load(t, zaiPATFile)
+	z.send(t, acc)
+	shift := 3481 * time.Second
+	z.zai.tokens.now = func() time.Time { return time.Now().Add(shift) }
+	acc.mu.Lock()
+	acc.ExpiresAt = acc.ExpiresAt.Add(-shift)
+	acc.zai.renewAt = acc.zai.renewAt.Add(-shift)
+	acc.mu.Unlock()
+	if !accountNeedsRefresh(acc) {
+		t.Fatal("a PAT with 119 s left is not due for renewal")
+	}
+	z.send(t, acc)
+	if keys := z.keys(); !reflect.DeepEqual(keys, []string{"pat-1", "pat-2"}) {
+		t.Fatalf("keys = %v", keys)
+	}
+}
+
+func TestZAIPATUnauthorizedReissuesOnce(t *testing.T) {
+	t.Run("retry succeeds", func(t *testing.T) {
+		z := newZAIPATHarness(t, nil, func(n int, _ *http.Request) (*http.Response, error) {
+			if n == 1 {
+				return attemptResponse(http.StatusUnauthorized, nil, `{"error":"token expired"}`), nil
+			}
+			return attemptResponse(http.StatusOK, nil, `{"id":"msg"}`), nil
+		})
+		acc := z.load(t, zaiPATFile)
+		if resp := z.send(t, acc); resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d", resp.StatusCode)
+		}
+		if keys := z.keys(); !reflect.DeepEqual(keys, []string{"pat-1", "pat-2"}) {
+			t.Fatalf("keys = %v", keys)
+		}
+	})
+	t.Run("second refusal fails without a loop", func(t *testing.T) {
+		z := newZAIPATHarness(t, nil, func(int, *http.Request) (*http.Response, error) {
+			return attemptResponse(http.StatusUnauthorized, nil, `{"error":"no"}`), nil
+		})
+		acc := z.load(t, zaiPATFile)
+		if resp := z.send(t, acc); resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d", resp.StatusCode)
+		}
+		if keys := z.keys(); !reflect.DeepEqual(keys, []string{"pat-1", "pat-2"}) || z.fake.issues.Load() != 2 {
+			t.Fatalf("keys = %v issues = %d", keys, z.fake.issues.Load())
+		}
+		if acc.NeedsLogin || acc.RefreshToken != "oauth-1" {
+			t.Fatal("a refused PAT retired the OAuth login")
+		}
+	})
+}
+
+func TestZAIPATRefusedOAuthNeedsLogin(t *testing.T) {
+	fake := newFakeZAITokens(t)
+	refusing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/z/login" {
+			fake.logins.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":401,"msg":"token expired"}`))
+			return
+		}
+		fake.ServeHTTP(w, r)
+	})
+	z := newZAIPATHarness(t, refusing, zaiPATOK)
+	acc := z.load(t, zaiPATFile)
+	if _, err := z.attempt(acc); err == nil || z.upstream.count() != 0 {
+		t.Fatalf("err = %v upstream = %d", err, z.upstream.count())
+	}
+
+	acc.mu.Lock()
+	needsLogin, dead, refresh, reason := acc.NeedsLogin, acc.Dead, acc.RefreshToken, acc.AuthError
+	acc.mu.Unlock()
+	if !needsLogin || !dead || refresh != "" || !strings.Contains(reason, "sign in again") {
+		t.Fatalf("needs_login=%v dead=%v refresh=%q reason=%q", needsLogin, dead, refresh, reason)
+	}
+	logins := fake.logins.Load()
+	if accountNeedsRefresh(acc) {
+		t.Fatal("a retired account is still due for refresh")
+	}
+	if err := z.h.usagePoller().syncZAIUsage(time.Now(), acc); err != nil {
+		t.Fatal(err)
+	}
+	if fake.logins.Load() != logins {
+		t.Fatal("the refused login was tried again")
+	}
+	if fields := zaiFileFields(t, acc); fields["needs_login"] != true || fields["dead"] != true || fields["zai_access_token"] != "oauth-1" {
+		t.Fatalf("file = %v", fields)
+	}
+	reloaded, err := z.zai.LoadAccount("zai-pat.json", acc.File, []byte(readZAIFile(t, acc)))
+	if err != nil || !reloaded.NeedsLogin || !reloaded.Dead || reloaded.RefreshToken != "" {
+		t.Fatalf("reloaded = %+v %v", reloaded, err)
+	}
+}
+
+func TestZAIPATReloadKeepsTokenInMemory(t *testing.T) {
+	z := newZAIPATHarness(t, nil, zaiPATOK)
+	acc := z.load(t, zaiPATFile)
+	z.send(t, acc)
+	reloaded, err := z.zai.LoadAccount("zai-pat.json", acc.File, []byte(readZAIFile(t, acc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyAccountFileState(acc, reloaded)
+	if acc.AccessToken != "pat-1" || accountNeedsRefresh(acc) || acc.zai.location.APIKeyID != "key-1" {
+		t.Fatalf("after reload access=%q due=%v location=%+v", acc.AccessToken, accountNeedsRefresh(acc), acc.zai.location)
+	}
+	relogin, _ := z.zai.LoadAccount("zai-pat.json", acc.File, []byte(strings.Replace(zaiPATFile, "oauth-1", "oauth-2", 1)))
+	copyAccountFileState(acc, relogin)
+	if acc.AccessToken != "" || acc.RefreshToken != "oauth-2" {
+		t.Fatalf("after relogin access=%q refresh=%q", acc.AccessToken, acc.RefreshToken)
+	}
+}
+
+func TestZAIPATIncompleteFileRefused(t *testing.T) {
+	zai := NewZAIProvider(nil)
+	for _, content := range []string{
+		`{"auth_type":"oauth_pat","user_id":"user-1","plan_type":"coding_plan"}`,
+		`{"auth_type":"oauth_pat","zai_access_token":"oauth-1","plan_type":"coding_plan"}`,
+		`{"auth_type":"oauth_pat","user_id":"user-1","zai_access_token":"oauth-1"}`,
+	} {
+		if _, err := zai.LoadAccount("a.json", "a.json", []byte(content)); err == nil {
+			t.Errorf("accepted %s", content)
+		}
+	}
+}
+
+const zaiQuotaSample = `{"code":200,"msg":"Operation successful","data":{"limits":[
+	{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":1,"nextResetTime":1778753640304},
+	{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":30,"nextResetTime":1779000000000},
+	{"type":"TIME_LIMIT","unit":5,"number":1,"usage":100,"currentValue":80,"remaining":20,"percentage":80,"nextResetTime":1781345721976}
+],"level":"pro"},"success":true}`
+
+func TestZAIQuotaUsageMapsPromptPools(t *testing.T) {
+	quota, err := parseZAIQuota([]byte(zaiQuotaSample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	snap, ok := quota.usage(now)
+	if !ok || snap.Source != "zai-quota" || !snap.RetrievedAt.Equal(now) {
+		t.Fatalf("usage = %+v ok=%v", snap, ok)
+	}
+	if !snap.PrimaryUsageReported || snap.PrimaryUsedPercent != 0.01 || snap.PrimaryWindowMinutes != 300 || !snap.PrimaryResetAt.Equal(time.UnixMilli(1778753640304)) {
+		t.Fatalf("5-hour pool = %v%% %d min reset %v", snap.PrimaryUsedPercent, snap.PrimaryWindowMinutes, snap.PrimaryResetAt)
+	}
+	if !snap.SecondaryUsageReported || snap.SecondaryUsedPercent != 0.30 || snap.SecondaryWindowMinutes != 7*24*60 || !snap.SecondaryResetAt.Equal(time.UnixMilli(1779000000000)) {
+		t.Fatalf("weekly pool = %v%% %d min reset %v", snap.SecondaryUsedPercent, snap.SecondaryWindowMinutes, snap.SecondaryResetAt)
+	}
+
+	monthly, _ := parseZAIQuota([]byte(strings.Replace(zaiQuotaSample, `"unit":6`, `"unit":9`, 1)))
+	if snap, _ := monthly.usage(now); snap.SecondaryUsageReported || snap.SecondaryUsedPercent != 0 || !snap.SecondaryResetAt.IsZero() {
+		t.Fatalf("tool quota leaked into the secondary window: %+v", snap)
+	}
+	team, _ := parseZAIQuota([]byte(`{"code":200,"data":{"limits":[{"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":40}]}}`))
+	if snap, ok := team.usage(now); !ok || snap.PrimaryUsedPercent != 0.40 || !snap.PrimaryResetAt.IsZero() {
+		t.Fatalf("team pool = %+v ok=%v", snap, ok)
+	}
+}
+
+func TestZAIQuotaUsageWithoutLimitsInventsNothing(t *testing.T) {
+	for _, body := range []string{
+		`{"code":200,"data":{"level":"lite"}}`,
+		`{"code":200,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5}]}}`,
+	} {
+		quota, err := parseZAIQuota([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, _ := quota.usage(time.Now())
+		if snap.PrimaryUsageReported || snap.SecondaryUsageReported || snap.PrimaryUsedPercent != 0 || !snap.PrimaryResetAt.IsZero() || !snap.SecondaryResetAt.IsZero() {
+			t.Fatalf("%s invented usage: %+v", body, snap)
+		}
+	}
+}
+
+func zaiUsageHarness(t *testing.T, quota func() (int, string)) (*proxyHandler, *Account, *[]string) {
+	t.Helper()
+	var quotaAuth []string
+	base, _ := url.Parse("http://mock-zai.local/api/anthropic")
+	h := &proxyHandler{
+		cfg:  &config{zaiBase: base},
+		pool: newPoolState(nil, false),
+		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api/anthropic/v1/models":
+				return zaiTestResponse(200, `{"data":[{"id":"glm-5.3","display_name":"GLM-5.3"}]}`), nil
+			case "/api/monitor/usage/quota/limit":
+				quotaAuth = append(quotaAuth, req.Header.Get("Authorization"))
+				status, body := quota()
+				return zaiTestResponse(status, body), nil
+			}
+			t.Errorf("unexpected request %s", req.URL)
+			return zaiTestResponse(404, `{}`), nil
+		}),
+	}
+	acc := &Account{Type: AccountTypeZAI, ID: "zai-usage", AccessToken: "plan-key", PlanType: "coding_plan", Usage: UsageSnapshot{Source: "config"}}
+	return h, acc, &quotaAuth
+}
+
+func TestZAIUsageSyncReadsCodingPlanQuota(t *testing.T) {
+	h, acc, auth := zaiUsageHarness(t, func() (int, string) { return 200, zaiQuotaSample })
+	if err := h.usagePoller().syncZAIUsage(time.Now(), acc); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*auth, []string{"plan-key"}) {
+		t.Fatalf("quota Authorization = %v, want the bare key", *auth)
+	}
+	if !acc.Usage.PrimaryUsageReported || acc.Usage.PrimaryUsedPercent != 0.01 || acc.Usage.PrimaryWindowMinutes != 300 ||
+		!acc.Usage.SecondaryUsageReported || acc.Usage.SecondaryUsedPercent != 0.30 || acc.Usage.Source != "zai-quota" {
+		t.Fatalf("usage = %+v", acc.Usage)
+	}
+}
+
+func TestZAIUsageQuotaFailureKeepsAccount(t *testing.T) {
+	for name, answer := range map[string][2]any{
+		"server error": {500, `{}`},
+		"refused":      {401, `{"code":401,"msg":"token expired"}`},
+		"no limits":    {200, `{"code":200,"data":{"level":"lite"}}`},
+		"not json":     {200, `<html>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, acc, _ := zaiUsageHarness(t, func() (int, string) { return answer[0].(int), answer[1].(string) })
+			if err := h.usagePoller().syncZAIUsage(time.Now(), acc); err != nil {
+				t.Fatal(err)
+			}
+			if acc.Dead || acc.Usage.PrimaryUsageReported || acc.Usage.SecondaryUsageReported || !acc.Usage.PrimaryResetAt.IsZero() || len(acc.Models) == 0 {
+				t.Fatalf("dead=%v usage=%+v models=%d", acc.Dead, acc.Usage, len(acc.Models))
+			}
+		})
+	}
+}
+
+func TestZAIAccountListingShowsAuthKindWithoutTokens(t *testing.T) {
+	zai := NewZAIProvider(nil)
+	load := func(name, content string) *Account {
+		acc, err := zai.LoadAccount(name+".json", name+".json", []byte(content))
+		if err != nil || acc == nil {
+			t.Fatalf("%s: %v %v", name, acc, err)
+		}
+		return acc
+	}
+	pat := load("zai-pat", `{"auth_type":"oauth_pat","user_id":"u-1","zai_access_token":"LEAK-oauth","plan_type":"coding_plan","plan_level":"pro","needs_login":true,"dead":true}`)
+	legacy := load("zai-legacy", `{"auth_type":"oauth","api_key":"LEAK-legacy","user_id":"u-2","business_token":"LEAK-biz","zcode_jwt":"LEAK-jwt","plan_type":"coding_plan"}`)
+	manual := load("zai-key", `{"api_key":"LEAK-key","plan_type":"coding_plan","plan_level":"Lite"}`)
+	pat.AccessToken = "LEAK-pat"
+	p := newPoolState([]*Account{pat, legacy, manual}, false)
+	h := &proxyHandler{pool: p}
+	if err := ensureTestPassport(t, h); err != nil {
+		t.Fatal(err)
+	}
+	addTestPassportOperator(t, h.passport, "zai-reader")
+	if err := h.passport.initializeAccountAuthority(p.allAccounts()); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.serveAccounts(rec, contributionRequestActor(httptest.NewRequest(http.MethodGet, "/api/account-table", nil), "zai-reader"))
+	if strings.Contains(rec.Body.String(), "LEAK-") {
+		t.Fatalf("listing leaked a credential: %s", rec.Body.String())
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][3]any{}
+	for _, row := range rows {
+		got[row["id"].(string)] = [3]any{row["zai_auth"], row["plan_level"], row["needs_login"]}
+	}
+	want := map[string][3]any{
+		"zai-pat":    {"oauth_pat", "pro", true},
+		"zai-legacy": {"oauth", nil, nil},
+		"zai-key":    {"api_key", "lite", nil},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }

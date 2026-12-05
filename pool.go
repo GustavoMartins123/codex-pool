@@ -93,6 +93,7 @@ type Account struct {
 	grok   grokAccountState
 	google googleAccountState
 	qwen   qwenAccountState
+	zai    zaiAccountState
 
 	// Aggregated token counters (in-memory for now; persist later)
 	Totals AccountUsage
@@ -1141,7 +1142,7 @@ func saveAccount(rt *antigravityRuntime, a *Account) error {
 	case AccountTypeMinimax:
 		return saveAPIKeyAccount(a)
 	case AccountTypeZAI:
-		return saveAPIKeyAccount(a)
+		return saveZAIAccount(a)
 	case AccountTypeXiaomi:
 		return saveAPIKeyAccount(a)
 	case AccountTypeAdverserial:

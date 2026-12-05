@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"codex-pool-proxy/internal/claudecode"
@@ -16,7 +19,27 @@ import (
 // ZAIProvider handles Z.ai GLM Coding Plan accounts through the Anthropic-compatible API.
 type ZAIProvider struct {
 	apiKeyUpstream
+
+	tokensMu sync.Mutex
+	tokens   *zaiProjectTokens
 }
+
+const zaiAuthProjectToken = "oauth_pat"
+
+type zaiAccountState struct {
+	projectToken bool
+	location     zaiTokenLocation
+	renewAt      time.Time
+	auth         string
+	planLevel    string
+}
+
+const (
+	zaiAuthLegacyOAuth = "oauth"
+	zaiAuthAPIKey      = "api_key"
+)
+
+var errZAIReloginRequired = errors.New("Z.ai sign-in expired or was revoked; sign in again")
 
 // NewZAIProvider creates a new Z.ai provider.
 func NewZAIProvider(zaiBase *url.URL) *ZAIProvider {
@@ -34,7 +57,7 @@ func (p *ZAIProvider) Type() AccountType {
 }
 
 type ZAIAuthJSON struct {
-	APIKey           string   `json:"api_key"`
+	APIKey           string   `json:"api_key,omitempty"`
 	AuthType         string   `json:"auth_type,omitempty"`
 	UserID           string   `json:"user_id,omitempty"`
 	BusinessToken    string   `json:"business_token,omitempty"`
@@ -42,6 +65,7 @@ type ZAIAuthJSON struct {
 	LinkedAt         string   `json:"linked_at,omitempty"`
 	AddedAt          string   `json:"added_at,omitempty"`
 	PlanType         string   `json:"plan_type,omitempty"`
+	PlanLevel        string   `json:"plan_level,omitempty"`
 	Label            string   `json:"label,omitempty"`
 	Email            string   `json:"email,omitempty"`
 	MonthlyCost      *float64 `json:"monthly_cost,omitempty"`
@@ -54,6 +78,13 @@ type ZAIAuthJSON struct {
 	AllowedSourceIPs []string `json:"allowed_source_ips,omitempty"`
 	Dead             bool     `json:"dead,omitempty"`
 	Disabled         bool     `json:"disabled,omitempty"`
+
+	ZAIAccessToken string `json:"zai_access_token,omitempty"`
+	OrganizationID string `json:"organization_id,omitempty"`
+	ProjectID      string `json:"project_id,omitempty"`
+	APIKeyID       string `json:"api_key_id,omitempty"`
+	NeedsLogin     bool   `json:"needs_login,omitempty"`
+	AuthError      string `json:"auth_error,omitempty"`
 }
 
 func (p *ZAIProvider) LoadAccount(name, path string, data []byte) (*Account, error) {
@@ -64,10 +95,14 @@ func (p *ZAIProvider) LoadAccount(name, path string, data []byte) (*Account, err
 	if zj.AuthType == "oauth" && (zj.APIKey == "" || zj.UserID == "" || zj.BusinessToken == "" || zj.ZCodeJWT == "" || zj.PlanType != "coding_plan") {
 		return nil, fmt.Errorf("parse %s: incomplete Z.ai OAuth account", path)
 	}
-	if zj.AuthType != "" && zj.AuthType != "oauth" {
+	projectToken := zj.AuthType == zaiAuthProjectToken
+	if projectToken && (strings.TrimSpace(zj.ZAIAccessToken) == "" || zj.UserID == "" || zj.PlanType != "coding_plan") {
+		return nil, fmt.Errorf("parse %s: incomplete Z.ai OAuth account", path)
+	}
+	if zj.AuthType != "" && zj.AuthType != "oauth" && !projectToken {
 		return nil, fmt.Errorf("parse %s: unsupported Z.ai auth type %q", path, zj.AuthType)
 	}
-	if zj.APIKey == "" {
+	if zj.APIKey == "" && !projectToken {
 		return nil, nil
 	}
 
@@ -78,6 +113,9 @@ func (p *ZAIProvider) LoadAccount(name, path string, data []byte) (*Account, err
 	label := strings.TrimSpace(zj.Label)
 	if label == "" {
 		label = "Z.ai Coding Plan"
+		if level := strings.TrimSpace(zj.PlanLevel); level != "" {
+			label += " (" + strings.ToUpper(level[:1]) + level[1:] + ")"
+		}
 	}
 
 	monthlyCost := float64(15.0)
@@ -114,7 +152,190 @@ func (p *ZAIProvider) LoadAccount(name, path string, data []byte) (*Account, err
 		Disabled:         zj.Disabled,
 		Usage:            usage,
 	}
+	level := strings.ToLower(strings.TrimSpace(zj.PlanLevel))
+	switch zj.AuthType {
+	case "oauth":
+		acc.zai = zaiAccountState{auth: zaiAuthLegacyOAuth, planLevel: level}
+	case "":
+		acc.zai = zaiAccountState{auth: zaiAuthAPIKey, planLevel: level}
+	}
+	if projectToken {
+		acc.AccessToken = ""
+		acc.zai = zaiAccountState{projectToken: true, auth: zaiAuthProjectToken, planLevel: level, location: zaiTokenLocation{
+			OrganizationID: zj.OrganizationID, ProjectID: zj.ProjectID, APIKeyID: zj.APIKeyID,
+		}}
+		acc.NeedsLogin = zj.NeedsLogin
+		acc.AuthError = zj.AuthError
+		if !zj.NeedsLogin {
+			acc.RefreshToken = strings.TrimSpace(zj.ZAIAccessToken)
+		}
+	}
 	return acc, nil
+}
+
+func (p *ZAIProvider) projectTokens(transport http.RoundTripper) *zaiProjectTokens {
+	p.tokensMu.Lock()
+	defer p.tokensMu.Unlock()
+	if p.tokens == nil {
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		p.tokens = newZAIProjectTokens(zaiOrigin(p.base), transport)
+	}
+	return p.tokens
+}
+
+func zaiProviderIn(r *ProviderRegistry) *ZAIProvider {
+	if r == nil {
+		return nil
+	}
+	zai, _ := r.ForType(AccountTypeZAI).(*ZAIProvider)
+	return zai
+}
+
+func (p *ZAIProvider) issuedTokens() *zaiProjectTokens {
+	p.tokensMu.Lock()
+	defer p.tokensMu.Unlock()
+	return p.tokens
+}
+
+func zaiProjectTokenKey(acc *Account) string { return string(acc.Type) + ":" + acc.ID }
+
+func (p *ZAIProvider) RefreshToken(ctx context.Context, acc *Account, transport http.RoundTripper) error {
+	acc.mu.Lock()
+	projectToken, oauth, hint, key := acc.zai.projectToken, acc.RefreshToken, acc.zai.location, zaiProjectTokenKey(acc)
+	acc.mu.Unlock()
+	if !projectToken {
+		return nil
+	}
+	token, err := p.projectTokens(transport).Resolve(ctx, key, oauth, hint)
+	if err != nil {
+		var failure *zaiTokenError
+		refused := zaiTokenRejected(err) || (errors.As(err, &failure) && failure.code == "login_required")
+		acc.mu.Lock()
+		current := acc.RefreshToken == oauth
+		acc.mu.Unlock()
+		if refused && current {
+			return fmt.Errorf("%w (%v)", errZAIReloginRequired, err)
+		}
+		return err
+	}
+	acc.mu.Lock()
+	defer acc.mu.Unlock()
+	if acc.RefreshToken != oauth {
+		return nil
+	}
+	acc.AccessToken = token.Token
+	acc.ExpiresAt = token.ExpiresAt
+	acc.zai.renewAt = token.RenewAt
+	acc.zai.location = token.Location
+	return nil
+}
+
+func (p *ZAIProvider) dropProjectToken(acc *Account) {
+	acc.mu.Lock()
+	if !acc.zai.projectToken {
+		acc.mu.Unlock()
+		return
+	}
+	token, key := acc.AccessToken, zaiProjectTokenKey(acc)
+	acc.zai.renewAt = time.Time{}
+	acc.mu.Unlock()
+	if tokens := p.issuedTokens(); tokens != nil && token != "" {
+		tokens.Invalidate(key, token)
+	}
+}
+
+func zaiProjectTokenAccountDueLocked(a *Account, now time.Time) bool {
+	return a.AccessToken == "" || a.zai.renewAt.IsZero() || !now.Before(a.zai.renewAt)
+}
+
+func markZAIReloginRequired(rt *antigravityRuntime, zai *ZAIProvider, a *Account) {
+	a.mu.Lock()
+	already := a.Dead && a.NeedsLogin && a.RefreshToken == ""
+	if !a.Dead {
+		a.Penalty += 100.0
+	}
+	a.Dead = true
+	a.NeedsLogin = true
+	a.AuthError = errZAIReloginRequired.Error()
+	a.RefreshToken = ""
+	a.AccessToken = ""
+	a.ExpiresAt = time.Time{}
+	a.zai.renewAt = time.Time{}
+	accountID, key := a.ID, zaiProjectTokenKey(a)
+	a.mu.Unlock()
+	if zai != nil {
+		if tokens := zai.issuedTokens(); tokens != nil {
+			tokens.Forget(key)
+		}
+	}
+	if already {
+		return
+	}
+	logger.Info("account needs relogin", "account", accountID, "reason", errZAIReloginRequired.Error())
+	if err := saveAccount(rt, a); err != nil {
+		logger.Warn("failed to save needs-login state", "account", accountID, "error", err)
+	}
+}
+
+func saveZAIAccount(a *Account) error {
+	a.mu.Lock()
+	projectToken, location := a.zai.projectToken, a.zai.location
+	needsLogin, authError := a.NeedsLogin, strings.TrimSpace(a.AuthError)
+	dead, disabled := a.Dead, a.Disabled
+	planType, label, monthlyCost, dailyLimit := a.PlanType, a.Label, a.MonthlyCost, a.DailyTokenLimit
+	a.mu.Unlock()
+	if !projectToken {
+		return saveAPIKeyAccount(a)
+	}
+	raw, err := a.vault.ReadAccountFile(a.File)
+	if err != nil {
+		return err
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return fmt.Errorf("parse %s: %w", a.File, err)
+	}
+	persistAccountAddedAt(root, a)
+	delete(root, "api_key")
+	delete(root, "business_token")
+	for field, value := range map[string]string{
+		"organization_id": location.OrganizationID,
+		"project_id":      location.ProjectID,
+		"api_key_id":      location.APIKeyID,
+	} {
+		if value != "" {
+			root[field] = value
+		} else {
+			delete(root, field)
+		}
+	}
+	if planType != "" {
+		root["plan_type"] = planType
+	}
+	if label != "" {
+		root["label"] = label
+	}
+	if monthlyCost > 0 {
+		root["monthly_cost"] = monthlyCost
+	}
+	if dailyLimit > 0 {
+		root["daily_token_limit"] = dailyLimit
+	}
+	for field, set := range map[string]bool{"dead": dead, "disabled": disabled, "needs_login": needsLogin} {
+		if set {
+			root[field] = true
+		} else {
+			delete(root, field)
+		}
+	}
+	if needsLogin && authError != "" {
+		root["auth_error"] = authError
+	} else {
+		delete(root, "auth_error")
+	}
+	return a.vault.PersistJSON(a.File, root)
 }
 func (p *ZAIProvider) SetAuthHeaders(req *http.Request, acc *Account) {
 	req.Header.Set("X-Api-Key", acc.AccessToken)
@@ -376,4 +597,108 @@ func zaiCatalogEntry(id string) (poolModel, bool) {
 		}
 	}
 	return poolModel{}, false
+}
+
+type zaiQuota struct {
+	Level  string
+	Limits []zaiQuotaLimit
+}
+
+type zaiQuotaLimit struct {
+	Type          string
+	Unit          int
+	Number        int
+	Percentage    float64
+	HasPercentage bool
+	NextReset     time.Time
+}
+
+func (q zaiQuota) hasPlan() bool {
+	return strings.TrimSpace(q.Level) != "" || len(q.Limits) > 0
+}
+
+func (q zaiQuota) usage(now time.Time) (UsageSnapshot, bool) {
+	snap := UsageSnapshot{RetrievedAt: now, Source: "zai-quota"}
+	var primary, secondary bool
+	for _, limit := range q.Limits {
+		if limit.Type != "TOKENS_LIMIT" && limit.Type != "CREDIT_LIMIT" || limit.Number <= 0 {
+			continue
+		}
+		used := ratelimit.ClampPercent(limit.Percentage / 100)
+		switch {
+		case limit.Unit == 3 && !primary:
+			primary = true
+			snap.PrimaryWindowMinutes = limit.Number * 60
+			snap.PrimaryResetAt = limit.NextReset
+			if limit.HasPercentage {
+				snap.PrimaryUsedPercent, snap.PrimaryUsageReported, snap.primarySet = used, true, true
+			}
+		case limit.Unit == 6 && !secondary:
+			secondary = true
+			snap.SecondaryWindowMinutes = limit.Number * 7 * 24 * 60
+			snap.SecondaryResetAt = limit.NextReset
+			if limit.HasPercentage {
+				snap.SecondaryUsedPercent, snap.SecondaryUsageReported, snap.secondarySet = used, true, true
+			}
+		}
+	}
+	return snap, primary || secondary
+}
+
+func zaiOrigin(base *url.URL) string {
+	if base != nil && base.Scheme != "" && base.Host != "" {
+		return base.Scheme + "://" + base.Host
+	}
+	return zaiAPIOrigin
+}
+
+func zaiQuotaURL(base *url.URL) string {
+	return zaiOrigin(base) + "/api/monitor/usage/quota/limit"
+}
+
+func parseZAIQuota(body []byte) (zaiQuota, error) {
+	var envelope struct {
+		Code    json.RawMessage `json:"code"`
+		Success *bool           `json:"success"`
+		Msg     string          `json:"msg"`
+		Data    *struct {
+			Level  string `json:"level"`
+			Limits []struct {
+				Type          string   `json:"type"`
+				Unit          *float64 `json:"unit"`
+				Number        *float64 `json:"number"`
+				Percentage    *float64 `json:"percentage"`
+				NextResetTime *float64 `json:"nextResetTime"`
+			} `json:"limits"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return zaiQuota{}, err
+	}
+	if code := zaiCodeString(envelope.Code); (code != "" && code != "0" && code != "200") || (envelope.Success != nil && !*envelope.Success) {
+		return zaiQuota{}, fmt.Errorf("Z.ai quota code %s: %s", code, strings.TrimSpace(envelope.Msg))
+	}
+	if envelope.Data == nil {
+		return zaiQuota{}, nil
+	}
+	quota := zaiQuota{Level: strings.ToLower(strings.TrimSpace(envelope.Data.Level))}
+	for _, raw := range envelope.Data.Limits {
+		limit := zaiQuotaLimit{Type: strings.TrimSpace(raw.Type)}
+		if raw.Unit != nil {
+			limit.Unit = int(*raw.Unit)
+		}
+		if raw.Number != nil {
+			limit.Number = int(*raw.Number)
+		}
+		if raw.Percentage != nil {
+			limit.Percentage, limit.HasPercentage = *raw.Percentage, true
+		}
+		if raw.NextResetTime != nil && *raw.NextResetTime > 0 {
+			limit.NextReset = time.UnixMilli(int64(*raw.NextResetTime))
+		}
+		if limit.Type != "" {
+			quota.Limits = append(quota.Limits, limit)
+		}
+	}
+	return quota, nil
 }

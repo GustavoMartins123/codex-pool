@@ -38,7 +38,7 @@ function oauthCode(value: string, expectedState: string | undefined, provider: C
   return text;
 }
 
-export function AccountContribution({ onClose, onAdded, reloginAccountID, reloginProvider = "codex" }: { onClose: () => void; onAdded: () => Promise<void>; reloginAccountID?: string; reloginProvider?: "codex" | "claude" | "antigravity" }) {
+export function AccountContribution({ onClose, onAdded, reloginAccountID, reloginProvider = "codex" }: { onClose: () => void; onAdded: () => Promise<void>; reloginAccountID?: string; reloginProvider?: "codex" | "claude" | "antigravity" | "zai" }) {
   const [provider, setProvider] = useState<ContributableProvider>(reloginAccountID ? reloginProvider : "codex");
   const [credential, setCredential] = useState("");
 	  const [oauth, setOAuth] = useState<{ verifier?: string; sessionID?: string; state?: string; url: string } | null>(null);
@@ -190,7 +190,9 @@ export function AccountContribution({ onClose, onAdded, reloginAccountID, relogi
       <form className="operator-dialog contribution-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="contribution-title">
         <h2 id="contribution-title">{reloginAccountID ? reloginProvider === "antigravity" ? "Relogin / revalidate account" : "Relogin account" : "Add a pool account"}</h2>
         <p>{reloginAccountID
-          ? "Sign in with the same upstream account to replace its credentials. The pool account stays the same."
+          ? reloginProvider === "zai"
+            ? "Sign in with the same Z.ai account. The pool account stays the same and switches to project access tokens; no key is stored."
+            : "Sign in with the same upstream account to replace its credentials. The pool account stays the same."
           : "This account is private by default. Operators can explicitly activate their own access. Changes are recorded; you can inspect the latest activation for each operator."}</p>
         {!reloginAccountID && <div className="contribution-providers" aria-label="Provider">
           {CONTRIBUTION_PROVIDERS.map((candidate) => <button type="button" key={candidate.id} className={provider === candidate.id ? "active" : ""} disabled={busy} aria-pressed={provider === candidate.id} onClick={() => choose(candidate.id)}>{candidate.label}</button>)}

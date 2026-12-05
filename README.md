@@ -204,7 +204,7 @@ The sign-in flow uses Antigravity's shipped Google OAuth client and its fixed `h
 
 `ANTIGRAVITY_OAUTH_CLIENT_ID`, `ANTIGRAVITY_OAUTH_CLIENT_SECRET`, and `ANTIGRAVITY_OAUTH_REDIRECT_URI` remain available for tests or a separately registered Google OAuth client. `ANTIGRAVITY_CLIENT_VERSION` overrides the Antigravity client version used in upstream requests. `UPSTREAM_ANTIGRAVITY_BASE`, `UPSTREAM_ANTIGRAVITY_DAILY_BASE`, and `UPSTREAM_ANTIGRAVITY_ONBOARD_BASE` override the production, generation, and onboarding Cloud Code Assist hosts.
 
-**Z.ai Individual Coding Plan account**: choose "Z.ai" in "Contribute an account" to sign in via the browser ZCode OAuth flow (with automated session polling), import your existing configuration with a single click from ZCode Desktop (`~/.zcode/cli/config.json`), or enter an API key manually. The pool checks the active Individual Coding Plan and a model request before saving the linked account with full identity metadata in `pool/zai/`. On Linux, files are created with mode `0600`.
+**Z.ai Individual Coding Plan account**: choose "Z.ai" in "Contribute an account" to sign in via the browser ZCode OAuth flow (with automated session polling), import your existing configuration with a single click from ZCode Desktop (`~/.zcode/cli/config.json`), or enter an API key manually. The pool issues a short-lived Project Access Token for the account's `codex-pool` key, checks the active Coding Plan (quota, then subscription list) and a model request with it, and saves the account in `pool/zai/` without any key or token other than the Z.ai sign-in token. Signing in again with the same Z.ai account updates it; when Z.ai refuses the sign-in, the account shows "relogin" and stops serving. Manual keys are accepted only when the Coding Plan quota recognises them (pay-as-you-go keys are refused). On Linux, files are created with mode `0600`.
 
 ### Run without Docker
 
@@ -507,9 +507,9 @@ Native-tool endpoints are same-origin relative paths. The `native_tools` map key
 
 **Z.ai** - `pool/zai/*.json`
 ```json
-{"api_key": "...", "auth_type": "oauth", "user_id": "...", "business_token": "...", "zcode_jwt": "...", "plan_type": "coding_plan", "label": "my-account"}
+{"auth_type": "oauth_pat", "user_id": "...", "zai_access_token": "...", "organization_id": "...", "project_id": "...", "api_key_id": "...", "plan_type": "coding_plan", "plan_level": "pro", "label": "my-account"}
 ```
-*(Or simple `{"api_key": "..."}` for manual keys)*
+*(Accounts linked by browser sign-in. Traffic uses short-lived Project Access Tokens issued from `zai_access_token`; they are kept in memory only. Manual keys are `{"api_key": "...", "plan_type": "coding_plan"}`. Older sign-ins with `"auth_type": "oauth"` and a copied `api_key` keep working; a relogin converts them.)*
 
 **OpenCode Go** - `pool/opencode_go/*.json`
 ```json
