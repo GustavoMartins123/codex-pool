@@ -176,7 +176,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 		w.Header().Set("Content-Type", "application/json")
 
 		bufWriter := wire.NewResponsesBuffer(opts.model)
-		inspectWriter := h.wrapBufferedSSEWithCyberDetector(bufWriter, opts.accountType, acc, opts.conversationID, opts.requiredPlan, opts.originIP, opts.requestID, &opts.cyberPinned)
+		inspectWriter := h.wrapBufferedSSEWithCyberDetector(bufWriter, opts.accountType, acc, opts.userID, opts.conversationID, opts.requiredPlan, opts.originIP, opts.requestID, &opts.cyberPinned)
 		inspectWriter = &hostedmcp.ResponseFilterWriter{W: inspectWriter}
 		readErr := copyBufferedProxySSE(inspectWriter, resp.Body)
 
@@ -222,7 +222,7 @@ func (h *proxyHandler) writeProxyHTTPResponse(
 		w.Header().Set("Content-Type", "application/json")
 
 		bufWriter := wire.NewResponsesBuffer(opts.model)
-		inspectWriter := h.wrapBufferedSSEWithCyberDetector(bufWriter, opts.accountType, acc, opts.conversationID, opts.requiredPlan, opts.originIP, opts.requestID, &opts.cyberPinned)
+		inspectWriter := h.wrapBufferedSSEWithCyberDetector(bufWriter, opts.accountType, acc, opts.userID, opts.conversationID, opts.requiredPlan, opts.originIP, opts.requestID, &opts.cyberPinned)
 		var rawImageStream bytes.Buffer
 		if opts.provider.WireFormat() == WireResponses {
 			inspectWriter = &hostedmcp.ResponseFilterWriter{W: io.MultiWriter(inspectWriter, &rawImageStream)}
@@ -358,7 +358,7 @@ func (opts *proxyHTTPResponse) translatedSSEUsage(h *proxyHandler) func([]byte) 
 			sampleBuf.Write(data)
 		}
 		if opts.provider.WireFormat() == WireResponses && !acc.codex.CyberAccess && errclass.IsCyberPolicy(data) {
-			if h.pinConversationToCyberAccess(opts.conversationID, opts.accountType, opts.requiredPlan, opts.originIP, acc.ID, opts.requestID) {
+			if h.pinConversationToCyberAccess(opts.userID, opts.conversationID, opts.accountType, opts.requiredPlan, opts.originIP, acc.ID, opts.requestID) {
 				opts.cyberPinned = true
 			}
 			return
@@ -483,7 +483,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 
 	usageCallback := func(data []byte) {
 		if opts.provider.WireFormat() == WireResponses && !acc.codex.CyberAccess && errclass.IsCyberPolicy(data) {
-			if h.pinConversationToCyberAccess(opts.conversationID, opts.accountType, opts.requiredPlan, opts.originIP, acc.ID, opts.requestID) {
+			if h.pinConversationToCyberAccess(opts.userID, opts.conversationID, opts.accountType, opts.requiredPlan, opts.originIP, acc.ID, opts.requestID) {
 				opts.cyberPinned = true
 				cancel()
 			}
@@ -564,7 +564,7 @@ func (h *proxyHandler) writeProxyHTTPBody(
 			writer = wire.NewChatToAnthropicStream(writer)
 		} else if opts.provider.WireFormat() == WireResponses && !acc.codex.CyberAccess {
 			suppressor := &cyberPolicyHTTPSuppressor{
-				h: h, reqID: opts.requestID, conversationID: opts.conversationID,
+				h: h, owner: opts.userID, reqID: opts.requestID, conversationID: opts.conversationID,
 				requiredPlan: opts.requiredPlan, clientIP: opts.originIP, accountID: acc.ID, pinned: &opts.cyberPinned,
 			}
 			writer = &sse.InterceptWriter{W: writer, OnEvent: suppressor.onEvent}

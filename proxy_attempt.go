@@ -159,7 +159,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 
 	if provider.WireFormat() == WireResponses && codexrequest.IsCallCreatePath(in.URL.Path) && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if callID := codexrequest.CallIDFromLocation(resp.Header.Get("Location")); callID != "" {
-			h.pool.pin(codexrequest.CallPinKey(callID), acc.ID)
+			_ = h.pool.pinForUser(userID, codexrequest.CallPinKey(callID), acc.ID)
 			// OpenAI currently returns 201 with text/plain even though the body is
 			// an SDP answer. Normalize the public contract for Codex clients that
 			// require the documented signaling shape.

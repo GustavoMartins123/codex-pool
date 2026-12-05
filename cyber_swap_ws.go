@@ -1084,7 +1084,7 @@ func (s *codexRelayState) doSwap(cand *Account) error {
 	}
 
 	if s.activeConversationID != "" {
-		s.h.pool.pin(s.activeConversationID, cand.ID)
+		_ = s.h.pool.pinForUser(s.opts.UserID, s.activeConversationID, cand.ID)
 	}
 
 	s.upstreamConn.CloseNow()
@@ -1286,7 +1286,7 @@ func (s *codexRelayState) legacyPin(conversationID string) {
 	if conversationID == "" {
 		return
 	}
-	s.h.pinConversationToCyberAccess(conversationID, AccountTypeCodex, s.opts.RequiredPlan, s.opts.ClientIP, s.activeAccount.ID, s.opts.ReqID)
+	s.h.pinConversationToCyberAccess(s.opts.UserID, conversationID, AccountTypeCodex, s.opts.RequiredPlan, s.opts.ClientIP, s.activeAccount.ID, s.opts.ReqID)
 }
 
 // cyberPolicyHTTPSuppressor wires sse.InterceptWriter.OnEvent so the
@@ -1297,6 +1297,7 @@ func (s *codexRelayState) legacyPin(conversationID string) {
 // retries and it works.
 type cyberPolicyHTTPSuppressor struct {
 	h              *proxyHandler
+	owner          string
 	reqID          string
 	conversationID string
 	requiredPlan   string
@@ -1314,7 +1315,7 @@ func (c *cyberPolicyHTTPSuppressor) onEvent(eventData []byte) (drop bool, termin
 		c.h.metrics.incCyberPolicy(c.accountID, "suppressed_sse")
 	}
 	if c.h != nil && c.conversationID != "" {
-		if c.h.pinConversationToCyberAccess(c.conversationID, AccountTypeCodex, c.requiredPlan, c.clientIP, c.accountID, c.reqID) {
+		if c.h.pinConversationToCyberAccess(c.owner, c.conversationID, AccountTypeCodex, c.requiredPlan, c.clientIP, c.accountID, c.reqID) {
 			if c.pinned != nil {
 				*c.pinned = true
 			}
