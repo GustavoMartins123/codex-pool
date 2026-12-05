@@ -269,3 +269,26 @@ func TestUsageExportGuards(t *testing.T) {
 		t.Fatalf("no analytics status = %d", recorder.Code)
 	}
 }
+func TestMemberUsageExportHidesUpstreamAccounts(t *testing.T) {
+	fixture := newUsageExportFixture(t)
+	for _, format := range []string{"json", "csv"} {
+		recorder := httptest.NewRecorder()
+		fixture.handler.handleMyUsageExport(recorder, usageExportRequest("/api/me/usage-export?hours=24&format="+format, fixture.memberToken))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, body = %s", format, recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, "acc-1") || strings.Contains(body, "account_id") || strings.Contains(body, "plan_type") {
+			t.Fatalf("member %s export named an upstream account: %s", format, body)
+		}
+		if !strings.Contains(body, "gpt-test") || !strings.Contains(body, "account_type") {
+			t.Fatalf("member %s export lost its usage: %s", format, body)
+		}
+	}
+
+	recorder := httptest.NewRecorder()
+	fixture.handler.handleConsoleUsageExport(recorder, usageExportRequest("/api/console/usage-export?hours=24", fixture.operatorToken))
+	if body := recorder.Body.String(); !strings.Contains(body, "account_id") || !strings.Contains(body, "acc-1") {
+		t.Fatalf("operator export lost the account columns: %s", body)
+	}
+}
