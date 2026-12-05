@@ -55,6 +55,7 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		CanManage               bool        `json:"can_manage"`
 		Owned                   bool        `json:"owned"`
+		SharedBy                string      `json:"shared_by,omitempty"`
 		CanConsumeReset         bool        `json:"can_consume_reset"`
 		CanVerify               bool        `json:"can_verify"`
 		ID                      string      `json:"id"`
@@ -104,13 +105,20 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	accounts := h.pool.allAccounts()
 	out := make([]row, 0, len(accounts))
+	operator := h.accountTableOperator(providerContributionActor(r))
 	for _, a := range accounts {
 		if !h.accountTableVisible(providerContributionActor(r), a) {
 			continue
 		}
 		owned := false
+		sharedBy := ""
 		if resource := h.passport.accountResourceOf(a); resource != nil {
 			owned = resource.OwnerID == providerContributionActor(r)
+			if !owned && resource.OwnerID != "" {
+				if owner := h.passport.principal(resource.OwnerID); owner != nil {
+					sharedBy = sharingPersonName(owner)
+				}
+			}
 		}
 		canManage := h.passport.authorizeAccount(providerContributionActor(r), a, "manage") == nil
 		canConsumeReset := h.passport.authorizeAccount(providerContributionActor(r), a, "consume_reset") == nil
@@ -203,6 +211,20 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 			Usage:                   usage,
 			Totals:                  totals,
 		})
+		if !canManage {
+			out[len(out)-1].SharedBy = sharedBy
+		}
+		if !canManage && !operator {
+			// Someone using an account shared with them sees its quota and
+			// health, not who it belongs to upstream or how it is billed.
+			shared := &out[len(out)-1]
+			shared.ID = shared.PublicID
+			shared.Email, shared.AccountID, shared.IDTokenChatGPTAccountID = "", "", ""
+			shared.WorkspaceID, shared.WorkspaceName, shared.WorkspaceColor = "", "", ""
+			shared.AuthError, shared.HealthError, shared.ScoreTooltip = "", "", ""
+			shared.BillingActiveUntil, shared.BillingPeriod, shared.BillingWillRenew = "", "", nil
+			shared.StateTransitions = nil
+		}
 	}
 
 	// Mark highest-scoring usable account per type as primary

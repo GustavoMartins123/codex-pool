@@ -356,6 +356,7 @@ export interface AdminAccount {
   can_verify: boolean;
   id: string;
   public_id: string;
+  shared_by?: string;
   type: Provider | string;
   plan_type: string;
   email?: string;

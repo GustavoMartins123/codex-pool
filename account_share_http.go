@@ -75,8 +75,10 @@ func (h *proxyHandler) handleSharingPeople(w http.ResponseWriter, r *http.Reques
 // sharedWithMeView is one account someone shares with the caller, with the
 // caller's own use of each quota window.
 type sharedWithMeView struct {
-	GrantID    string                `json:"grant_id"`
-	Provider   AccountType           `json:"provider"`
+	GrantID  string      `json:"grant_id"`
+	Provider AccountType `json:"provider"`
+	// AccountID is the account's public ID, as the account table shows it
+	// to people who do not manage the account.
 	AccountID  string                `json:"account_id"`
 	OwnerName  string                `json:"owner_name"`
 	PlanType   string                `json:"plan_type,omitempty"`
@@ -138,7 +140,7 @@ func (h *proxyHandler) handleSharedWithMe(w http.ResponseWriter, r *http.Request
 	}
 	views := []sharedWithMeView{}
 	for _, s := range found {
-		view := sharedWithMeView{GrantID: s.grant.ID, Provider: s.grant.Provider, AccountID: s.grant.AccountID, OwnerName: "Pool", QuotaShare: s.grant.QuotaShare, ExpiresAt: s.grant.ExpiresAt, Usage: []quotaShareUsageView{}}
+		view := sharedWithMeView{GrantID: s.grant.ID, Provider: s.grant.Provider, AccountID: hashAccountID(s.grant.AccountID), OwnerName: "Pool", QuotaShare: s.grant.QuotaShare, ExpiresAt: s.grant.ExpiresAt, Usage: []quotaShareUsageView{}}
 		if owner := h.passport.principal(s.resource.OwnerID); owner != nil {
 			view.OwnerName = sharingPersonName(owner)
 		}
