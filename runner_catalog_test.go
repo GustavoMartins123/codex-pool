@@ -281,7 +281,7 @@ func TestCodexModelsEndpointListsDiscoveredCodexModels(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	wantFirst := []string{"gpt-6.10-luna", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-sol[1m]", "gpt-6.2-terra", "gpt-6.2-luna", "gpt-6.1-sol"}
+	wantFirst := []string{"gpt-6.10-luna", "gpt-6.2-astra", "gpt-6.2-astra[1m]", "gpt-6.2-sol", "gpt-6.2-sol[1m]", "gpt-6.2-terra", "gpt-6.2-luna", "gpt-6.1-sol"}
 	if len(catalog.Models) < len(wantFirst) {
 		t.Fatalf("catalog has %d models, want at least %d", len(catalog.Models), len(wantFirst))
 	}
