@@ -211,6 +211,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 
 	state := &codexRelayState{
 		credentialRequest:    clientReq,
+		policyAdmission:      policyAdmissionFromRequest(clientReq),
 		h:                    h,
 		opts:                 opts,
 		owner:                opts.UserID,
@@ -317,6 +318,10 @@ type codexRelayState struct {
 	handedOff       bool
 	clientClosing   bool
 	upstreamClosing bool
+	// policyAdmission is the admission of the upgrade request. It counted
+	// the socket's first turn; every later turn is counted against it.
+	policyAdmission *policyAdmission
+	turnsStarted    int
 }
 
 func (s *codexRelayState) run() (int, error) {
@@ -712,6 +717,7 @@ func (s *codexRelayState) inspectClient(data []byte) ([]byte, error) {
 	if conversationID == "" {
 		conversationID = s.activeConversationID
 	}
+	s.turnsStarted++
 	if model := extractCodexWebSocketRequestedModel(data); s.h != nil && webSocketModelUsesProviderBridge(model) {
 		// Another provider owns this model: serve the turn through the HTTP
 		// model routing instead of the ChatGPT websocket upstream.
@@ -739,6 +745,10 @@ func (s *codexRelayState) inspectClient(data []byte) ([]byte, error) {
 			logger.InfoContext(s.ctx, "websocket context handoff",
 				"switched", result.Switched, "compacted", result.Compacted, "warnings", fmt.Sprint(result.Warnings))
 		}
+	}
+	if refused := s.chargeTurn(); refused != nil {
+		go s.writeBridgeFrame(refused)
+		return []byte{}, nil
 	}
 	model := extractCodexWebSocketRequestedModel(data)
 	var grantAdmission *policyAdmission
@@ -826,6 +836,36 @@ func (s *codexRelayState) inspectClient(data []byte) ([]byte, error) {
 // responseTurn binds server-assigned IDs in acceptance order. Subsequent
 // events may complete out of order without changing request attribution.
 // The caller holds turnMu.
+// chargeTurn counts a turn bound for the Codex upstream against the request
+// limits of the socket's principal, credential and sponsor. The upgrade
+// request already counted the first turn, and turns served by another
+// provider are counted by the HTTP path they take. It returns the error frame
+// to send in place of a refused turn, or nil when the turn may proceed.
+func (s *codexRelayState) chargeTurn() []byte {
+	if s.turnsStarted <= 1 || s.policyAdmission == nil {
+		return nil
+	}
+	err := s.policyAdmission.chargeRequest(time.Now())
+	if err == nil {
+		return nil
+	}
+	if s.h != nil {
+		s.h.auditPolicyDecision(s.policyAdmission, "policy.request_blocked", err)
+	}
+	var blocked *policyError
+	if !errors.As(err, &blocked) {
+		blocked = &policyError{Status: http.StatusInternalServerError, Code: "policy_unavailable", Message: "client policy could not be evaluated"}
+	}
+	errorType := "invalid_request_error"
+	if blocked.Status == http.StatusTooManyRequests {
+		errorType = "rate_limit_error"
+	}
+	payload, _ := json.Marshal(map[string]any{"type": "error", "status": blocked.Status, "error": map[string]any{
+		"type": errorType, "code": blocked.Code, "message": blocked.Message,
+	}})
+	return payload
+}
+
 func (s *codexRelayState) responseTurn(data []byte) *codexRelayTurn {
 	var event struct {
 		Type       string `json:"type"`
