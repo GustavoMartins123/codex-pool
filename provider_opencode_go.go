@@ -198,10 +198,11 @@ const (
 // listed there default to chat completions.
 func opencodeGoEndpointForModel(bare string) opencodeGoEndpoint {
 	switch strings.ToLower(strings.TrimSpace(bare)) {
-	case "grok-4.6", "grok-4.5", "gpt-5.6-luna",
+	case "grok-4.7", "grok-4.6", "grok-4.5", "gpt-6-luna", "gpt-5.6-luna",
 		"muse-spark-1.3-contributor", "muse-spark-1.2-contributor":
 		return opencodeGoEndpointResponses
-	case "minimax-m3", "minimax-m2.7", "minimax-m2.5",
+	case "claude-haiku-5-5", "qwen4-max",
+		"minimax-m3", "minimax-m2.7", "minimax-m2.5",
 		"qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus", "qwen3.6-plus":
 		return opencodeGoEndpointMessages
 	default:

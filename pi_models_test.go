@@ -155,10 +155,12 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 	if kimi.API != "anthropic-messages" {
 		t.Fatalf("kimi api = %q", kimi.API)
 	}
-	if len(kimi.Models) != 4 {
+	if len(kimi.Models) != 6 {
 		t.Fatalf("kimi model count = %d", len(kimi.Models))
 	}
 	needKimiIDs := map[string]bool{
+		"k3.1-pro":                  false,
+		"k3.1-pro-highspeed":        false,
 		"k3":                        false,
 		"k3-256k":                   false,
 		"kimi-for-coding":           false,
@@ -185,10 +187,12 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 	if minimax.API != "anthropic-messages" {
 		t.Fatalf("minimax api = %q", minimax.API)
 	}
-	if len(minimax.Models) != 3 {
+	if len(minimax.Models) != 5 {
 		t.Fatalf("minimax model count = %d", len(minimax.Models))
 	}
 	needMinimaxIDs := map[string]bool{
+		"MiniMax-M4":             false,
+		"MiniMax-M3.1-Flash":     false,
 		"MiniMax-M3":             false,
 		"MiniMax-M2.7":           false,
 		"MiniMax-M2.7-highspeed": false,
@@ -197,9 +201,9 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		if _, ok := needMinimaxIDs[model.ID]; ok {
 			needMinimaxIDs[model.ID] = true
 		}
-		if model.ID == "MiniMax-M3" {
+		if model.ID == "MiniMax-M4" || model.ID == "MiniMax-M3.1-Flash" || model.ID == "MiniMax-M3" {
 			if len(model.Input) != 3 || model.Input[0] != "text" || model.Input[1] != "image" || model.Input[2] != "video" {
-				t.Fatalf("MiniMax-M3 inputs = %#v, want text+image+video", model.Input)
+				t.Fatalf("%s inputs = %#v, want text+image+video", model.ID, model.Input)
 			}
 		} else if len(model.Input) != 1 || model.Input[0] != "text" {
 			t.Fatalf("minimax model %q inputs = %#v, want text", model.ID, model.Input)
@@ -218,7 +222,7 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 	if zai.API != "anthropic-messages" {
 		t.Fatalf("zai api = %q", zai.API)
 	}
-	if len(zai.Models) != 4 {
+	if len(zai.Models) != 5 {
 		t.Fatalf("zai model count = %d", len(zai.Models))
 	}
 	wantZAIContexts := map[string]int{
@@ -226,6 +230,8 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		"glm-5.3":        1000000,
 		"glm-5.3-flash":  1000000,
 		"glm-5.3-flashx": 1000000,
+		// The Flash family also reads images and video.
+		"glm-5.3-flashx-legal": 1000000,
 	}
 	for _, model := range zai.Models {
 		wantContext, ok := wantZAIContexts[model.ID]
@@ -241,6 +247,10 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		if model.ID == "glm-5.4" {
 			if len(model.Input) != 2 || model.Input[0] != "text" || model.Input[1] != "image" {
 				t.Fatalf("glm-5.4 inputs = %#v, want text+image", model.Input)
+			}
+		} else if strings.HasPrefix(model.ID, "glm-5.3-flash") {
+			if len(model.Input) != 3 || model.Input[0] != "text" || model.Input[1] != "image" || model.Input[2] != "video" {
+				t.Fatalf("zai model %q inputs = %#v, want text+image+video", model.ID, model.Input)
 			}
 		} else if len(model.Input) != 1 || model.Input[0] != "text" {
 			t.Fatalf("zai model %q inputs = %#v, want text", model.ID, model.Input)
