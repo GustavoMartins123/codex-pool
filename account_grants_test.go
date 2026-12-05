@@ -563,3 +563,60 @@ func TestGrantsFollowGrantorStatus(t *testing.T) {
 		t.Fatalf("reactivating the grantor did not restore the grant: %v", err)
 	}
 }
+
+func TestGrantWriteRereadsTheAccount(t *testing.T) {
+	p, pool := ownershipFixture(t)
+	a := pool.allAccounts()[1]
+	addTestPassportOperator(t, p, "charlie")
+	revision := accountRevision(t, p, a)
+	if err := p.withdrawAccount("alice", a.Type, a.ID, revision); err != nil {
+		t.Fatal(err)
+	}
+	// A grant authorized against the copy read before the withdrawal must
+	// not write that copy back.
+	err := p.db.Update(func(tx *bbolt.Tx) error {
+		_, err := p.liveDelegatedResource(tx, "alice", a.Type, a.ID, "charlie", revision)
+		return err
+	})
+	requirePolicyCode(t, err, "account_revision_conflict")
+	err = p.db.Update(func(tx *bbolt.Tx) error {
+		_, err := p.liveDelegatedResource(tx, "alice", a.Type, a.ID, "charlie", accountRevision(t, p, a))
+		return err
+	})
+	requirePolicyCode(t, err, "account_delegation_denied")
+}
+
+func TestConcurrentGrantNeverRevivesAWithdrawnAccount(t *testing.T) {
+	for i := 0; i < 25; i++ {
+		p, pool := ownershipFixture(t)
+		a := pool.allAccounts()[1]
+		addTestPassportOperator(t, p, "charlie")
+		revision := accountRevision(t, p, a)
+		var wg sync.WaitGroup
+		var grantErr, withdrawErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, grantErr = p.createAccountGrant("alice", revision, testGrant(fmt.Sprintf("race-%d", i), "charlie", a))
+		}()
+		go func() {
+			defer wg.Done()
+			withdrawErr = p.withdrawAccount("alice", a.Type, a.ID, revision)
+		}()
+		wg.Wait()
+		var resource *accountResource
+		if err := p.db.View(func(tx *bbolt.Tx) error {
+			var err error
+			resource, err = readAccountResource(tx.Bucket([]byte(bucketAccountResources)), a.Type, a.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if withdrawErr == nil && resource.WithdrawnAt == nil {
+			t.Fatalf("iteration %d: the withdrawal succeeded but the grant wrote the account back (grant err %v)", i, grantErr)
+		}
+		if grantErr == nil && withdrawErr == nil {
+			t.Fatalf("iteration %d: both writes succeeded against revision %d", i, revision)
+		}
+	}
+}
