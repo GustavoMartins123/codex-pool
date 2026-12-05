@@ -67,6 +67,13 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		"gpt-6-astra":         {contextWindow: 272000, maxTokens: 128000},
 		"gpt-6-astra[1m]":     {contextWindow: 1000000, maxTokens: 128000},
 		"gpt-6.1-sol":         {contextWindow: 500000, maxTokens: 128000},
+		"gpt-6.2-astra":       {contextWindow: 272000, maxTokens: 128000},
+		"gpt-6.2-astra[1m]":   {contextWindow: 1000000, maxTokens: 128000},
+		"gpt-6.2-sol":         {contextWindow: 500000, maxTokens: 128000},
+		"gpt-6.2-sol[1m]":     {contextWindow: 1000000, maxTokens: 128000},
+		"gpt-6.1-terra":       {contextWindow: 500000, maxTokens: 128000},
+		"gpt-6-sol":           {contextWindow: 272000, maxTokens: 128000},
+		"gpt-6-luna":          {contextWindow: 272000, maxTokens: 128000},
 		"gpt-6.1-sol[1m]":     {contextWindow: 1000000, maxTokens: 128000},
 		"gpt-5.6-sol":         {contextWindow: 372000, maxTokens: 128000},
 		"gpt-5.6-sol[1m]":     {contextWindow: 1000000, maxTokens: 128000},
@@ -95,7 +102,7 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 				)
 			}
 		}
-		if model.ID == "gpt-6-astra" || strings.HasPrefix(model.ID, "gpt-6-astra") || strings.HasPrefix(model.ID, "gpt-6.1") || model.ID == "gpt-5.6" || strings.HasPrefix(model.ID, "gpt-5.6-") {
+		if strings.HasPrefix(model.ID, "gpt-6-") || strings.HasPrefix(model.ID, "gpt-6.1") || strings.HasPrefix(model.ID, "gpt-6.2") || model.ID == "gpt-5.6" || strings.HasPrefix(model.ID, "gpt-5.6-") {
 			if model.ThinkingLevelMap["xhigh"] != "xhigh" || model.ThinkingLevelMap["max"] != "max" {
 				t.Fatalf("codex model %q thinking levels = %#v, want xhigh+max", model.ID, model.ThinkingLevelMap)
 			}
@@ -140,7 +147,7 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 			t.Fatalf("claude model %q missing adaptive max metadata: %#v %#v", model.ID, model.Compat, model.ThinkingLevelMap)
 		}
 		canonical := claudecode.CanonicalClaudeModel(model.ID)
-		wantXHigh := strings.Contains(canonical, "sonnet-5") || strings.Contains(canonical, "opus-5") || strings.Contains(canonical, "opus-4-7") || strings.Contains(canonical, "fable-5")
+		wantXHigh := strings.Contains(canonical, "sonnet-5") || strings.Contains(canonical, "opus-5") || strings.Contains(canonical, "opus-4-7") || strings.Contains(canonical, "fable-5") || strings.Contains(canonical, "haiku-5-5")
 		if gotXHigh := model.ThinkingLevelMap["xhigh"] == "xhigh"; gotXHigh != wantXHigh {
 			t.Fatalf("claude model %q xhigh support = %v, want %v", model.ID, gotXHigh, wantXHigh)
 		}
