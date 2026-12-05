@@ -165,6 +165,24 @@ func (p *PassportStore) setAccountDelegation(actor string, provider AccountType,
 	})
 }
 
+// liveDelegatedResource re-reads an account inside the write transaction that
+// is about to bump its revision. The authorization before the transaction
+// read an earlier copy; writing that copy back would undo whatever committed
+// in between, such as a withdrawal by the owner, which takes another lock.
+func (p *PassportStore) liveDelegatedResource(tx *bbolt.Tx, actor string, provider AccountType, id, recipientID string, revision uint64) (*accountResource, error) {
+	resource, err := readAccountResource(tx.Bucket([]byte(bucketAccountResources)), provider, id)
+	if err != nil {
+		return nil, err
+	}
+	if revision == 0 || resource.Revision != revision {
+		return nil, accountControlError("account_revision_conflict", 409)
+	}
+	if !p.canDelegate(actor, resource) || resource.WithdrawnAt != nil || resource.Status != "active" || recipientID == resource.OwnerID {
+		return nil, accountControlError("account_delegation_denied", 403)
+	}
+	return resource, nil
+}
+
 func (p *PassportStore) createAccountGrant(actor string, revision uint64, grant accountGrant) (*accountGrant, error) {
 	grant.CreatedBy = actor
 	grant.CreatedAt = time.Now().UTC()
@@ -236,9 +254,11 @@ func (p *PassportStore) createAccountGrant(actor string, revision uint64, grant 
 				}
 			}
 		}
-		if resource.Revision != revision || revision == 0 {
-			return accountControlError("account_revision_conflict", 409)
+		live, err := p.liveDelegatedResource(tx, actor, grant.Provider, grant.AccountID, grant.RecipientID, revision)
+		if err != nil {
+			return err
 		}
+		resource = live
 		if err := checkGrantQuotaShares(tx, grant); err != nil {
 			return err
 		}
@@ -286,9 +306,11 @@ func (p *PassportStore) updateAccountGrant(actor string, revision, grantRevision
 		if existing.RevokedAt != nil || !existing.ExpiresAt.After(time.Now()) {
 			return accountControlError("grant_inactive", 409)
 		}
-		if revision == 0 || resource.Revision != revision {
-			return accountControlError("account_revision_conflict", 409)
+		live, err := p.liveDelegatedResource(tx, actor, draft.Provider, draft.AccountID, draft.RecipientID, revision)
+		if err != nil {
+			return err
 		}
+		resource = live
 		if grantRevision == 0 || existing.Revision != grantRevision {
 			return accountControlError("grant_revision_conflict", 409)
 		}
