@@ -247,8 +247,8 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 	var input struct {
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.SessionID == "" {
-		httpwire.RespondJSONError(w, http.StatusBadRequest, "session_id is required")
+	if err := decodeJSONBody(w, r, formJSONBodyLimit, &input); err != nil || input.SessionID == "" {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "session_id is required")
 		return
 	}
 	session, step, status, flowID, pollToken := h.logins.zai.beginPoll(input.SessionID, providerContributionActor(r))

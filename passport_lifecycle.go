@@ -600,8 +600,8 @@ func (h *proxyHandler) handlePassItem(w http.ResponseWriter, r *http.Request) {
 			DisplayName string     `json:"display_name"`
 			ExpiresAt   *time.Time `json:"expires_at"`
 		}
-		if json.NewDecoder(r.Body).Decode(&input) != nil {
-			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json")
+		if err := decodeJSONBody(w, r, formJSONBodyLimit, &input); err != nil {
+			httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json")
 			return
 		}
 		principal, err := h.passport.updateGuestPass(actor, principalID, input.Note, input.DisplayName, input.ExpiresAt)

@@ -312,8 +312,8 @@ func (h *proxyHandler) handleClaudeAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Header.Get("Content-Type") == "application/json" {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		if err := decodeJSONBody(w, r, credentialJSONBodyLimit, &req); err != nil {
+			httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json: "+err.Error())
 			return
 		}
 	} else {
@@ -416,8 +416,8 @@ func (h *proxyHandler) handleClaudeExchange(w http.ResponseWriter, r *http.Reque
 	}
 
 	if r.Header.Get("Content-Type") == "application/json" {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		if err := decodeJSONBody(w, r, credentialJSONBodyLimit, &req); err != nil {
+			httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json: "+err.Error())
 			return
 		}
 	} else {

@@ -129,8 +129,8 @@ func (h *proxyHandler) handlePassportProfile(w http.ResponseWriter, r *http.Requ
 	var q struct {
 		Nickname string `json:"nickname"`
 	}
-	if json.NewDecoder(r.Body).Decode(&q) != nil {
-		httpwire.RespondJSONError(w, 400, "invalid json")
+	if err := decodeJSONBody(w, r, formJSONBodyLimit, &q); err != nil {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json")
 		return
 	}
 	if err := h.passport.updateNickname(pr.ID, q.Nickname); err != nil {

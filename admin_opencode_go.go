@@ -3,7 +3,6 @@ package main
 import (
 	"time"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,8 +38,8 @@ func (h *proxyHandler) handleOpencodeGoAdd(w http.ResponseWriter, r *http.Reques
 	}
 
 	if r.Header.Get("Content-Type") == "application/json" {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		if err := decodeJSONBody(w, r, formJSONBodyLimit, &req); err != nil {
+			httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid json: "+err.Error())
 			return
 		}
 	} else {

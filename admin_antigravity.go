@@ -265,8 +265,8 @@ func (h *proxyHandler) handleAntigravityRelogin(w http.ResponseWriter, r *http.R
 	var input struct {
 		AccountID string `json:"account_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
+	if err := decodeJSONBody(w, r, formJSONBodyLimit, &input); err != nil {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid JSON")
 		return
 	}
 	accountID := strings.TrimSpace(input.AccountID)
@@ -302,8 +302,8 @@ func (h *proxyHandler) handleAntigravityStatus(w http.ResponseWriter, r *http.Re
 	var input struct {
 		SessionID string `json:"session_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
+	if err := decodeJSONBody(w, r, formJSONBodyLimit, &input); err != nil {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid JSON")
 		return
 	}
 	session, status, accountID, sessionError := h.logins.antigravity.progress(input.SessionID)
@@ -325,8 +325,8 @@ func (h *proxyHandler) handleAntigravityExchange(w http.ResponseWriter, r *http.
 		CallbackURL string `json:"callback_url"`
 		State       string `json:"state"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid JSON")
+	if err := decodeJSONBody(w, r, formJSONBodyLimit, &input); err != nil {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid JSON")
 		return
 	}
 	session := h.logins.antigravity.lookup(input.SessionID)
