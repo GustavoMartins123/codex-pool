@@ -6,6 +6,20 @@ var forcePublishedPricing = map[string]bool{
 	"gpt-6.2-astra":             true,
 	"gemini-4-neon":             true,
 	"gpt-6-astra":               true,
+	"gpt-6.2-sol":               true,
+	"gpt-6.1-terra":             true,
+	"gpt-6-sol":                 true,
+	"gpt-6-luna":                true,
+	"claude-fable-5-2":          true,
+	"claude-haiku-5-5":          true,
+	"k3.1-pro":                  true,
+	"k3.1-pro-highspeed":        true,
+	"MiniMax-M4":                true,
+	"MiniMax-M3.1-Flash":        true,
+	"glm-5.3-flashx-legal":      true,
+	"mimo-v2.6-pro":             true,
+	"mimo-v2.6-pro-ultraspeed":  true,
+	"mimo-v2.6-flash":           true,
 	"claude-fable-5-1":          true,
 	"claude-sonnet-5":           true,
 	"k3":                        true,
@@ -48,6 +62,12 @@ func PublishedModelPricing(now time.Time) map[string]ModelPricing {
 		"gpt-6.2-astra": TieredPricing(8, 40, 0.4, 10, 272000, 16, 60, 0.8, 20),
 		// https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon
 		"gemini-4-neon": FlatPricing(3, 15, 0.15, 0),
+		// OpenAI model pages, verified 2026-12-04: over 272K input tokens, input and
+		// cache rates double and output costs 1.5x for the full request.
+		"gpt-6.2-sol":   TieredPricing(2, 10, 0.1, 2.5, 272000, 4, 15, 0.2, 5),
+		"gpt-6.1-terra": TieredPricing(1, 5, 0.05, 1.25, 272000, 2, 7.5, 0.1, 2.5),
+		"gpt-6-sol":     TieredPricing(2, 10, 0.2, 2.5, 272000, 4, 15, 0.4, 5),
+		"gpt-6-luna":    TieredPricing(0.1, 0.5, 0.01, 0.125, 272000, 0.2, 0.75, 0.02, 0.25),
 		// OpenAI GPT-6 Astra model page, verified 2026-09-04; long rates cover the full request.
 		"gpt-6-astra": TieredPricing(10, 50, 1, 12.5, 272000, 20, 75, 2, 25),
 		// GPT-6.1-Sol has no published API rate yet (2026-09); mirror GPT-5.6-Sol
@@ -61,6 +81,10 @@ func PublishedModelPricing(now time.Time) map[string]ModelPricing {
 		"gpt-5.4-mini":        FlatPricing(0.75, 4.5, 0.075, 0),
 		"gpt-5.3-codex-spark": FlatPricing(1.75, 14, 0.175, 0),
 
+		// Anthropic pricing page, verified 2026-12-04. Haiku 5.5 prompts over
+		// 100,000 tokens pay the higher rates for the whole request.
+		"claude-fable-5-2": FlatPricing(8, 40, 0.2, 10),
+		"claude-haiku-5-5": TieredPricing(0.1, 0.5, 0.01, 0.125, 100000, 0.5, 2.5, 0.05, 0.625),
 		"claude-fable-5-1": FlatPricing(10, 50, 0.25, 12.5),
 		"claude-fable-5":   FlatPricing(10, 50, 1, 12.5),
 		// Anthropic pricing page, verified 2026-10-06; cache writes use the 5-minute rate.
@@ -76,6 +100,15 @@ func PublishedModelPricing(now time.Time) map[string]ModelPricing {
 		"claude-sonnet-4-5-20250929": FlatPricing(3, 15, 0.3, 3.75),
 		"claude-haiku-4-5-20251001":  FlatPricing(1, 5, 0.1, 1.25),
 
+		// Kimi, MiniMax, Z.ai and Xiaomi pricing pages, verified 2026-12-04.
+		"k3.1-pro":                  FlatPricing(2, 10, 0.2, 0),
+		"k3.1-pro-highspeed":        FlatPricing(4, 20, 0.2, 0),
+		"MiniMax-M4":                FlatPricing(0.8, 3.1, 0.05, 0),
+		"MiniMax-M3.1-Flash":        FlatPricing(0.15, 0.6, 0.015, 0),
+		"glm-5.3-flashx-legal":      FlatPricing(0.37, 1.25, 0.075, 0),
+		"mimo-v2.6-pro":             FlatPricing(0.435, 0.87, 0.0036, 0),
+		"mimo-v2.6-pro-ultraspeed":  FlatPricing(4.35, 8.7, 0.036, 0),
+		"mimo-v2.6-flash":           FlatPricing(0.14, 0.28, 0.0028, 0),
 		"k3":                        FlatPricing(3, 15, 0.3, 0),
 		"k3-256k":                   FlatPricing(3, 15, 0.3, 0),
 		"kimi-for-coding":           FlatPricing(0.95, 4, 0.19, 0),
