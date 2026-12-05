@@ -24,6 +24,14 @@ var overloadedResponse = []string{
 	`{"type":"response.failed","response":{"id":"resp_busy","status":"failed","error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}}`,
 }
 
+// setCapacitySwapDelay replaces the wait before a capacity retry for one test.
+func setCapacitySwapDelay(t *testing.T, delay time.Duration) {
+	t.Helper()
+	previous := codexCapacitySwapDelay
+	codexCapacitySwapDelay = delay
+	t.Cleanup(func() { codexCapacitySwapDelay = previous })
+}
+
 func overloadedScript(ctx context.Context, conn *websocket.Conn) {
 	if _, _, err := conn.Read(ctx); err != nil {
 		return
@@ -57,11 +65,16 @@ func TestIsCodexCapacityError(t *testing.T) {
 
 func TestCapacityErrorSwapsAccountAndReplaysTurn(t *testing.T) {
 	t.Setenv("POOL_JWT_SECRET", "test-secret")
+	// The wait before the replay must have passed when the replacement
+	// account receives the turn.
+	const wait = 300 * time.Millisecond
+	setCapacitySwapDelay(t, wait)
 
 	upstream := newFakeCodexUpstream(t)
 	upstream.on("acct_busy", overloadedScript)
 	var mu sync.Mutex
 	var replay []byte
+	var replayedAt time.Time
 	upstream.on("acct_free", func(ctx context.Context, conn *websocket.Conn) {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
@@ -69,6 +82,7 @@ func TestCapacityErrorSwapsAccountAndReplaysTurn(t *testing.T) {
 		}
 		mu.Lock()
 		replay = data
+		replayedAt = time.Now()
 		mu.Unlock()
 		writeFrames(ctx, conn, []string{
 			`{"type":"response.created","response":{"id":"resp_free","status":"in_progress"}}`,
@@ -87,6 +101,7 @@ func TestCapacityErrorSwapsAccountAndReplaysTurn(t *testing.T) {
 		"Authorization": []string{"Bearer " + generateClaudePoolToken("test-secret", "capacity-user")},
 		"session_id":    []string{"conv-capacity"},
 	})
+	sent := time.Now()
 	if err := conn.Write(context.Background(), websocket.MessageText, []byte(capacityRequest)); err != nil {
 		t.Fatalf("client write: %v", err)
 	}
@@ -104,6 +119,12 @@ func TestCapacityErrorSwapsAccountAndReplaysTurn(t *testing.T) {
 	if got != capacityRequest {
 		t.Fatalf("replacement got %q, want the original request", got)
 	}
+	mu.Lock()
+	waited := replayedAt.Sub(sent)
+	mu.Unlock()
+	if waited < wait {
+		t.Fatalf("turn replayed after %v, want at least %v", waited, wait)
+	}
 	if hits := upstream.hitCount("acct_busy"); hits != 1 {
 		t.Fatalf("overloaded account dialed %d times, want 1", hits)
 	}
@@ -113,6 +134,7 @@ func TestCapacityErrorSwapsAccountAndReplaysTurn(t *testing.T) {
 
 func TestCapacityErrorWithoutAlternativeForwardsError(t *testing.T) {
 	t.Setenv("POOL_JWT_SECRET", "test-secret")
+	setCapacitySwapDelay(t, 0)
 
 	upstream := newFakeCodexUpstream(t)
 	upstream.on("acct_busy_a", overloadedScript)

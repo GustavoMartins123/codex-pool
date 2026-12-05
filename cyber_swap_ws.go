@@ -73,6 +73,8 @@ type swapPendingErr struct {
 	frame          []byte
 	conversationID string
 	quota          bool
+	// delay is how long to wait before dialing next.
+	delay time.Duration
 }
 
 func (e *swapPendingErr) Error() string {
@@ -341,6 +343,21 @@ func (s *codexRelayState) run() (int, error) {
 		var swap *swapPendingErr
 		if errors.As(err, &swap) {
 			if swap.next != nil {
+				if swap.delay > 0 {
+					// Client heartbeats run for the whole relay, so the
+					// client socket stays open while the turn waits; a
+					// client that goes away ends the wait without a replay.
+					wait := time.NewTimer(swap.delay)
+					select {
+					case <-s.ctx.Done():
+						wait.Stop()
+						return 101, s.ctx.Err()
+					case err := <-s.clientHeartbeatErr:
+						wait.Stop()
+						return 101, err
+					case <-wait.C:
+					}
+				}
 				if doErr := s.doSwap(swap.next); doErr != nil {
 					var blocked *policyError
 					if errors.As(doErr, &blocked) {
@@ -638,16 +655,18 @@ func (s *codexRelayState) inspectUpstream(data []byte) ([]byte, error) {
 	}
 	if turn != nil && len(s.turns) == 1 && turn == s.turns[0] && isCodexCapacityError(data) {
 		// The model has no capacity on this account right now. Upstream
-		// asks the client to wait minutes before retrying, so move the turn
-		// to another account while nothing has reached the client yet.
+		// asks the client to wait minutes before retrying, so the turn moves
+		// to another account while nothing has reached the client yet, after
+		// a pause: rapid hops of one conversation across accounts look like
+		// account sharing upstream.
 		turn.overloadedAccounts = append(turn.overloadedAccounts, s.activeAccount.ID)
 		var cand *Account
 		if len(turn.overloadedAccounts) <= maxCodexCapacitySwaps && turn.replayable() && !turn.outputForwarded {
 			cand = s.pickCapacitySwapCandidate(turn.model, turn.overloadedAccounts)
 		}
 		if cand != nil {
-			logger.InfoContext(s.ctx, "model at capacity; swapping account and replaying turn", "account", s.activeAccount.ID, "next_account", cand.ID, "model", turn.model, "attempt", len(turn.overloadedAccounts))
-			return nil, &swapPendingErr{next: cand, frame: data, conversationID: turn.conversationID, quota: true}
+			logger.InfoContext(s.ctx, "model at capacity; waiting, then replaying the turn on another account", "account", s.activeAccount.ID, "next_account", cand.ID, "model", turn.model, "attempt", len(turn.overloadedAccounts), "wait", codexCapacitySwapDelay)
+			return nil, &swapPendingErr{next: cand, frame: data, conversationID: turn.conversationID, quota: true, delay: codexCapacitySwapDelay}
 		}
 		logger.WarnContext(s.ctx, "model at capacity and no retry available; forwarding upstream error", "account", s.activeAccount.ID, "model", turn.model, "attempts", len(turn.overloadedAccounts))
 	}
@@ -1220,6 +1239,10 @@ func isCodexQuotaExhaustedError(data []byte) bool {
 // maxCodexCapacitySwaps bounds how many accounts one turn may try after
 // upstream reports the model at capacity.
 const maxCodexCapacitySwaps = 3
+
+// codexCapacitySwapDelay is how long a turn refused for lack of model
+// capacity waits before it is replayed on another account.
+var codexCapacitySwapDelay = 2 * time.Minute
 
 // isCodexCapacityError matches the upstream error frame sent when the
 // requested model has no capacity ("Our servers are currently
