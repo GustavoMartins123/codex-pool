@@ -1355,6 +1355,30 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .quota-share-fields { display: grid; gap: .75rem; margin-top: .75rem; }
 .quota-share-usage { margin: .5rem 0; padding-left: 1.1rem; font-size: .85rem; }
 .quota-share-usage ul { padding-left: 1rem; }
+.account-share, .shared-with-me { display: grid; gap: .75rem; margin: 1rem 0; border-top: 1px solid var(--line, #45413b); padding-top: 1rem; }
+.account-share h3 { margin: 0; }
+.share-editor fieldset { display: grid; gap: .85rem; border: 1px solid var(--rule); padding: 1rem; margin: 0; }
+.share-person select, .share-duration select { width: 100%; min-height: 40px; margin-top: .35rem; border: 1px solid var(--rule); background: var(--void); color: var(--ink); padding: .5rem; }
+.share-person, .share-duration { display: grid; }
+.share-slider { display: grid; gap: .35rem; }
+.share-slider > span { display: flex; gap: 1rem; justify-content: space-between; align-items: baseline; }
+.share-slider output { font-size: 1.35rem; font-weight: 700; color: var(--gold); font-variant-numeric: tabular-nums; }
+.share-slider input[type="range"] { width: 100%; accent-color: var(--gold); }
+.share-check { display: flex; gap: .5rem; align-items: center; }
+.share-explainer { margin: 0; padding: .65rem .8rem; border-left: 3px solid var(--gold); background: color-mix(in srgb, var(--gold) 8%, transparent); font-size: .9rem; }
+.share-list { display: grid; gap: .75rem; }
+.share-card { display: grid; gap: .6rem; border: 1px solid var(--rule); padding: .85rem 1rem; }
+.share-card > header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; }
+.share-card > header span, .share-waiting, .share-empty { color: var(--muted, #a8a29a); font-size: .85rem; }
+.share-meter { display: grid; gap: .3rem; }
+.share-meter-label { display: flex; justify-content: space-between; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.share-meter-track { position: relative; height: .8rem; background: var(--void, #050504); border: 1px solid var(--rule); overflow: hidden; }
+.share-meter-track i { position: absolute; inset: 0 auto 0 0; display: block; }
+.share-meter-account { background: color-mix(in srgb, var(--ink, #ece6da) 18%, transparent); }
+.share-meter-own { background: var(--gold); }
+.share-meter.exhausted .share-meter-own { background: var(--danger, #d9534f); }
+.share-meter-limit { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--ink, #ece6da); }
+.share-meter small { color: var(--muted, #a8a29a); }
 .governance-form pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
 .governance-consent { display: flex; align-items: center; gap: .6rem; }
 .governance-form .row-actions { display: flex; flex-wrap: wrap; }

@@ -1,6 +1,7 @@
 import { consumeResetCredit, deleteAccount, exportAccounts, importAccounts, mutateAccount, reloadAccounts, verifyAccount, verifyAllAccounts, type AccountVerifyResult } from "../api";
 import { AccountContribution } from "../components/AccountContribution";
 import { AccountGovernance } from "../components/AccountGovernance";
+import { AccountShare, SharedWithMe } from "../components/AccountShare";
 import { OwnedAccountOperatorAccess } from "../components/OperatorAccountAccess";
 import { QwenCreditBalance, QwenCreditManager } from "../components/QwenTokenPlan";
 import { WorkspaceLabelEditor } from "../components/WorkspaceLabelEditor";
@@ -11,6 +12,8 @@ import { queryValue, updateURL } from "../navigation";
 import { type AccountListEntry, type WorkspaceGroup, groupAccountsByWorkspace, loadCollapsedWorkspaces, loadWorkspaceGrouping, storeCollapsedWorkspaces, storeWorkspaceGrouping, summarizeWorkspace, workspaceColor, workspaceDisplayName } from "../workspaceGroups";
 import { AccountQuotaWindows, AccountResetWindows, CodexBillingCycle, Instrument, QuotaFamilyBreakdown, ResetCreditExpirations, SignalSkeleton, WeeklyPace, accountThroughput, classNames, compact, focusedQuotaAccount, formatAPIValue, formatAdmission, formatReset, formatTokens, money, providerDisplay, accountEmailLabel } from "../ui";
 import { type ChangeEvent, type CSSProperties, type UIEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+
+const QUOTA_SHARE_PROVIDERS = new Set(["codex", "claude", "antigravity"]);
 
 type AccountAction = "enable" | "disable" | "resurrect" | "refresh" | "consume-reset" | "delete";
 
@@ -541,6 +544,8 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                       </div>
                     )}
                     {!selectedAdmin.can_manage && <p>You have use access. Account management remains with the owner.</p>}
+                    {!selectedAdmin.can_manage && <SharedWithMe key={`shared:${selectedAccount.type}:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} />}
+                    {selectedAdmin.can_manage && QUOTA_SHARE_PROVIDERS.has(selectedAccount.type) && <AccountShare key={`share:${selectedAccount.type}:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
                     {selectedAdmin.can_manage && <AccountGovernance key={`${selectedAccount.type}:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
                     {selectedAdmin.owned && !operator && <OwnedAccountOperatorAccess key={`operator-access:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} />}
                     {selectedAdmin.can_manage && selectedAccount.type === "qwen" && <QwenCreditManager key={`qwen-credits:${selectedAdmin.id}`} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
