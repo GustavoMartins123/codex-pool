@@ -27,7 +27,6 @@ import (
 	"codex-pool-proxy/internal/pricing"
 	"codex-pool-proxy/internal/recenterrors"
 	"codex-pool-proxy/internal/routing"
-	"codex-pool-proxy/internal/secrethash"
 	"codex-pool-proxy/internal/sse"
 	"codex-pool-proxy/internal/wire"
 	"codex-pool-proxy/internal/wslifecycle"
@@ -155,7 +154,7 @@ func (h *proxyHandler) isOperatorOrAdmin(r *http.Request) bool {
 	if h == nil || r == nil {
 		return false
 	}
-	if h.cfg != nil && h.cfg.adminToken != "" && secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
+	if h.verifyBreakGlass(r) == breakGlassValid {
 		return true
 	}
 	if h.passport != nil {

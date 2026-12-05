@@ -10,7 +10,6 @@ import (
 
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/httpwire"
-	"codex-pool-proxy/internal/secrethash"
 )
 
 // isCodexAppsMCPPath matches the streamable-HTTP endpoint Codex uses for the
@@ -186,22 +185,16 @@ func serveNoopCodexAppsMCP(w http.ResponseWriter, r *http.Request) {
 // Session requests that change state must also pass the Passport CSRF check.
 func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bool {
 	// The explicit break-glass credential takes precedence over any browser
-	// cookie, including a stale or lower-role Passport session. A banned peer
-	// is refused before the comparison, otherwise the ban would not stop it
-	// from guessing the token.
-	if h.cfg != nil && h.cfg.adminToken != "" && r.Header.Get("X-Admin-Token") != "" {
-		ip := clientip.Get(r)
-		if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
-			httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
-			return false
-		}
-		if secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
-			if h.bruteForce != nil {
-				h.bruteForce.RecordSuccess(ip)
-			}
-			*r = *r.WithContext(context.WithValue(r.Context(), providerContributionActorKey{}, "break-glass"))
-			return true
-		}
+	// cookie, including a stale or lower-role Passport session. A wrong token
+	// counts as a failed attempt even when a session is also present.
+	breakGlass := h.verifyBreakGlass(r)
+	switch breakGlass {
+	case breakGlassValid:
+		*r = *r.WithContext(context.WithValue(r.Context(), providerContributionActorKey{}, "break-glass"))
+		return true
+	case breakGlassBanned:
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		return false
 	}
 	if h.passport != nil {
 		if principal, session := h.passport.authenticate(r); principal != nil {
@@ -230,16 +223,11 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 
-	// Secrets belong in headers, never URLs or logs.
-	token := r.Header.Get("X-Admin-Token")
-
 	if h.cfg.debug.Load() {
-		log.Printf("admin auth: credential_present=%v", token != "")
+		log.Printf("admin auth: credential_present=%v", breakGlass != breakGlassAbsent)
 	}
-
-	if h.bruteForce != nil {
-		h.bruteForce.RecordFailure(ip)
-	}
+	// Only a presented token counted as a failed attempt; a request without
+	// credentials is refused without feeding the ban.
 	httpwire.RespondJSONError(w, http.StatusUnauthorized, "invalid admin token")
 	return false
 }
@@ -247,6 +235,9 @@ func (h *proxyHandler) checkAdminAuth(w http.ResponseWriter, r *http.Request) bo
 // checkMemberOrAdminAuth permits a live member/operator session or the
 // break-glass admin token. The retired friend code is never an authority input.
 func (h *proxyHandler) checkMemberOrAdminAuth(w http.ResponseWriter, r *http.Request) bool {
+	// A presented token is checked, and a wrong one counted, even when a
+	// session also authenticates the request.
+	breakGlass := h.verifyBreakGlass(r)
 	if h.passport != nil {
 		if principal, _ := h.passport.authenticate(r); principal != nil {
 			if principal.Kind == PrincipalMember || principal.Kind == PrincipalOperator {
@@ -256,19 +247,16 @@ func (h *proxyHandler) checkMemberOrAdminAuth(w http.ResponseWriter, r *http.Req
 			return false
 		}
 	}
-	ip := clientip.Get(r)
-	if h.bruteForce != nil && h.bruteForce.IsBanned(ip) {
+	switch breakGlass {
+	case breakGlassValid:
+		return true
+	case breakGlassBanned:
 		http.Error(w, "too many failed attempts, try again later", http.StatusTooManyRequests)
 		return false
 	}
-	if h.cfg.adminToken != "" && secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
-		if h.bruteForce != nil {
-			h.bruteForce.RecordSuccess(ip)
-		}
-		return true
-	}
-	if h.bruteForce != nil {
-		h.bruteForce.RecordFailure(ip)
+	if h.bruteForce != nil && h.bruteForce.IsBanned(clientip.Get(r)) {
+		http.Error(w, "too many failed attempts, try again later", http.StatusTooManyRequests)
+		return false
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 	return false
@@ -277,12 +265,13 @@ func (h *proxyHandler) checkMemberOrAdminAuth(w http.ResponseWriter, r *http.Req
 type providerContributionActorKey struct{}
 
 func (h *proxyHandler) checkProviderContributionAuth(w http.ResponseWriter, r *http.Request) bool {
-	if h.cfg != nil && h.cfg.adminToken != "" && secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
-		if !h.checkAdminAuth(w, r) {
-			return false
-		}
+	switch h.verifyBreakGlass(r) {
+	case breakGlassValid:
 		*r = *r.WithContext(context.WithValue(r.Context(), providerContributionActorKey{}, "break-glass"))
 		return true
+	case breakGlassBanned:
+		httpwire.RespondJSONError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		return false
 	}
 	if h.passport != nil {
 		if principal, session := h.passport.authenticate(r); principal != nil {
@@ -347,8 +336,5 @@ func (h *proxyHandler) isOperatorRequest(r *http.Request) bool {
 			return true
 		}
 	}
-	if h.cfg.adminToken != "" && secrethash.Equal(r.Header.Get("X-Admin-Token"), h.cfg.adminToken) {
-		return true
-	}
-	return false
+	return h.verifyBreakGlass(r) == breakGlassValid
 }
