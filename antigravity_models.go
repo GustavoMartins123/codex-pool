@@ -926,7 +926,7 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) (*Account, err
 	pinKey := "antigravity:" + model + ":" + conversationID
 	if conversationID != "" {
 		// If conversation was previously pinned to an account of another provider, unpin it
-		if pinnedID := p.convPin[conversationID]; pinnedID != "" {
+		if pinnedID := p.pinnedForLocked(req.UserID, conversationID); pinnedID != "" {
 			for _, account := range p.accounts {
 				if account.ID == pinnedID && account.Type != AccountTypeAntigravity {
 					p.unpinLocked(conversationID)
@@ -934,7 +934,7 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) (*Account, err
 				}
 			}
 		}
-		if pinnedID := p.convPin[pinKey]; pinnedID != "" && (exclude == nil || !exclude[pinnedID]) {
+		if pinnedID := p.pinnedForLocked(req.UserID, pinKey); pinnedID != "" && (exclude == nil || !exclude[pinnedID]) {
 			for _, account := range p.accounts {
 				if account.ID != pinnedID || account.Type != AccountTypeAntigravity || !p.antigravity.models.Supports(account.ID, model) {
 					continue
@@ -951,7 +951,7 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) (*Account, err
 				}
 			}
 			p.unpinLocked(pinKey)
-		} else if pinnedID := p.convPin[conversationID]; pinnedID != "" && (exclude == nil || !exclude[pinnedID]) {
+		} else if pinnedID := p.pinnedForLocked(req.UserID, conversationID); pinnedID != "" && (exclude == nil || !exclude[pinnedID]) {
 			for _, account := range p.accounts {
 				if account.ID != pinnedID || account.Type != AccountTypeAntigravity || !p.antigravity.models.Supports(account.ID, model) {
 					continue

@@ -984,6 +984,17 @@ func scoreTooltipLocked(a *Account, now time.Time) string {
 	return scoreTooltipFromBreakdownLocked(a, now, scoreAccountBreakdownLocked(a, now))
 }
 
+// pinnedForLocked returns the account key is pinned to for userID, or "" when
+// the pin belongs to another principal. Every reader of a conversation pin
+// goes through it, so one principal never lands on, or clears, another's pin.
+// The caller holds p.mu.
+func (p *poolState) pinnedForLocked(userID, key string) string {
+	if owner := p.convOwner[key]; owner != "" && userID != "" && owner != userID {
+		return ""
+	}
+	return p.convPin[key]
+}
+
 func (p *poolState) pin(conversationID, accountID string) error {
 	return p.pinForUser("", conversationID, accountID)
 }
