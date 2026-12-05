@@ -223,3 +223,40 @@ func TestPendingPairingsSortByExpiryThenID(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerPairingDenialNeedsTheMachineCode(t *testing.T) {
+	_, b, _, principal := brokerFixture(t)
+	p := startTestPairing(t, b, nil)
+	if err := b.decidePairing(principal, p.ID, runnerproto.PairingDecision{Decision: "deny"}); err == nil {
+		t.Fatal("a pairing was denied without its machine code")
+	}
+	if err := b.decidePairing(principal, p.ID, runnerproto.PairingDecision{Decision: "deny", UserCode: "incorrect"}); err == nil {
+		t.Fatal("a pairing was denied with a wrong machine code")
+	}
+	if err := b.decidePairing(principal, p.ID, runnerproto.PairingDecision{Decision: "approve", UserCode: p.UserCode}); err != nil {
+		t.Fatalf("the owner could not approve after refused denials: %v", err)
+	}
+	if _, err := b.completePairing(p.ID, p.DeviceSecret); err != nil {
+		t.Fatalf("approved pairing did not complete: %v", err)
+	}
+}
+
+func TestRunnerPairingWrongCodesLockOnlyTheGuesser(t *testing.T) {
+	h, b, _, owner := brokerFixture(t)
+	addAuthorityPrincipal(t, h.passport, "pairing-guesser", PrincipalMember)
+	p := startTestPairing(t, b, nil)
+	for range maxPairingCodeAttempts {
+		if err := b.decidePairing("pairing-guesser", p.ID, runnerproto.PairingDecision{Decision: "deny", UserCode: "incorrect"}); err == nil {
+			t.Fatal("a wrong code was accepted")
+		}
+	}
+	if err := b.decidePairing("pairing-guesser", p.ID, runnerproto.PairingDecision{Decision: "deny", UserCode: p.UserCode}); err == nil {
+		t.Fatal("a principal past its attempts could still decide")
+	}
+	if err := b.decidePairing(owner, p.ID, runnerproto.PairingDecision{Decision: "approve", UserCode: p.UserCode}); err != nil {
+		t.Fatalf("another principal's wrong codes decided the pairing: %v", err)
+	}
+	if _, err := b.completePairing(p.ID, p.DeviceSecret); err != nil {
+		t.Fatalf("approved pairing did not complete: %v", err)
+	}
+}
