@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -24,6 +25,11 @@ var usageExportColumns = []string{
 	"reasoning_tokens", "billable_tokens", "api_equivalent_cost_usd",
 }
 
+// privateUsageExportColumns names the upstream account behind a row and its
+// plan. Only operators export them; account identifiers stay private to
+// everyone else.
+var privateUsageExportColumns = map[string]bool{"account_id": true, "plan_type": true}
+
 // GET /api/console/usage-export - operator exports the whole ledger or one principal.
 func (h *proxyHandler) handleConsoleUsageExport(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
@@ -36,7 +42,7 @@ func (h *proxyHandler) handleConsoleUsageExport(w http.ResponseWriter, r *http.R
 		http.NotFound(w, r)
 		return
 	}
-	h.serveUsageExport(w, r, principalID, operator.ID)
+	h.serveUsageExport(w, r, principalID, operator.ID, false)
 }
 
 // GET /api/me/usage-export - members export only their own rows.
@@ -47,7 +53,7 @@ func (h *proxyHandler) handleMyUsageExport(w http.ResponseWriter, r *http.Reques
 		httpwire.RespondJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	h.serveUsageExport(w, r, principal.ID, principal.ID)
+	h.serveUsageExport(w, r, principal.ID, principal.ID, principal.Kind != PrincipalOperator)
 }
 
 func usageExportLimit(r *http.Request) int {
@@ -58,7 +64,10 @@ func usageExportLimit(r *http.Request) int {
 	return limit
 }
 
-func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, principalID, actorID string) {
+// serveUsageExport writes the usage rows of principalID, or of everyone when
+// it is empty. hideAccounts leaves out the columns that identify upstream
+// accounts.
+func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, principalID, actorID string, hideAccounts bool) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -104,9 +113,17 @@ func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("X-Usage-Export-Rows", strconv.Itoa(count))
 	w.Header().Set("X-Usage-Export-Truncated", strconv.FormatBool(truncated))
 
+	columns := usageExportColumns
+	if hideAccounts {
+		columns = publicUsageExportColumns()
+	}
 	if format == "json" {
+		var payloadRows any = rows
+		if hideAccounts {
+			payloadRows = publicUsageExportRows(rows)
+		}
 		httpwire.RespondJSON(w, map[string]any{
-			"rows":                 rows,
+			"rows":                 payloadRows,
 			"rows_count":           count,
 			"truncated":            truncated,
 			"hours":                hours,
@@ -116,9 +133,9 @@ func (h *proxyHandler) serveUsageExport(w http.ResponseWriter, r *http.Request, 
 	} else {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		writer := csv.NewWriter(w)
-		_ = writer.Write(usageExportColumns)
+		_ = writer.Write(columns)
 		for _, row := range rows {
-			_ = writer.Write(usageExportCSVRecord(row))
+			_ = writer.Write(selectUsageExportFields(usageExportCSVRecord(row), hideAccounts))
 		}
 		writer.Flush()
 	}
@@ -149,6 +166,47 @@ func usageExportCSVRecord(row UsageExportRow) []string {
 		strconv.FormatInt(row.BillableTokens, 10),
 		strconv.FormatFloat(row.APIEquivalentCostUSD, 'f', 9, 64),
 	}
+}
+
+// publicUsageExportColumns is usageExportColumns without the private ones.
+func publicUsageExportColumns() []string {
+	return selectUsageExportFields(usageExportColumns, true)
+}
+
+// selectUsageExportFields drops the private columns from a header or record
+// laid out like usageExportColumns when hideAccounts is set.
+func selectUsageExportFields(fields []string, hideAccounts bool) []string {
+	if !hideAccounts {
+		return fields
+	}
+	out := make([]string, 0, len(fields))
+	for i, field := range fields {
+		if !privateUsageExportColumns[usageExportColumns[i]] {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
+// publicUsageExportRows renders rows as JSON objects without the private
+// columns.
+func publicUsageExportRows(rows []UsageExportRow) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		encoded, err := json.Marshal(row)
+		if err != nil {
+			continue
+		}
+		var fields map[string]any
+		if json.Unmarshal(encoded, &fields) != nil {
+			continue
+		}
+		for column := range privateUsageExportColumns {
+			delete(fields, column)
+		}
+		out = append(out, fields)
+	}
+	return out
 }
 
 // csvSafeField defuses spreadsheet formula injection: a cell opening with one
