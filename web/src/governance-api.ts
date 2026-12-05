@@ -8,7 +8,9 @@ export type QuotaShare = QuotaShareLimit & { clients?: Record<string, QuotaShare
 export type QuotaShareUsage = { family?: string; window: "five_hour" | "weekly"; used_percent: number; limit_percent?: number; account_used_percent: number; reset_at?: string; clients?: Record<string, number> };
 export type QuotaShareClient = { id: string; label: string };
 export type Grant = { id: string; recipient_id: string; models: string[]; budget: Limits; quota_share?: QuotaShare; expires_at: string; revision: number; revoked_at?: string; reason: string };
-export type SharingView = { provider: string; id: string; revision: number; owner: boolean; operator_may_delegate: boolean; grants: Grant[]; quota_share_supported?: boolean; quota_usage?: Record<string, QuotaShareUsage[]>; recipient_clients?: Record<string, QuotaShareClient[]> };
+export type SharingView = { provider: string; id: string; revision: number; owner: boolean; operator_may_delegate: boolean; grants: Grant[]; quota_share_supported?: boolean; quota_usage?: Record<string, QuotaShareUsage[]>; recipient_clients?: Record<string, QuotaShareClient[]>; recipient_names?: Record<string, string> };
+export type SharingPerson = { id: string; name: string; kind: string };
+export type SharedWithMe = { grant_id: string; provider: string; account_id: string; owner_name: string; plan_type?: string; quota_share?: QuotaShare; expires_at: string; usage: QuotaShareUsage[] };
 export type GrantDraft = { revision: number; id: string; recipient_id: string; models: string[]; budget: Limits; quota_share?: QuotaShare; expires_at: string; reason: string };
 type Counter = { requests: number; tokens: number; reserved_tokens?: number };
 export type PolicyView = { principal_id: string; revision: number; principal_policy: Policy; clients: { id: string; label: string; policy: Policy; status: string }[]; sources: { source: string; policy: Policy }[]; effective: Policy; allowed: boolean; reasons: string[]; usage: { scope: string; limits: Limits; minute: Counter; day: Counter; month: Counter; inflight: number }[] };
@@ -86,4 +88,14 @@ export async function loadShareableAccounts(): Promise<{ id: string; provider: s
   const value = await request("/api/console/shareable-accounts");
   if (!Array.isArray(value) || !value.every((item) => object(item) && typeof item.id === "string" && typeof item.provider === "string" && typeof item.owner_id === "string")) throw new Error("Invalid shareable accounts response");
   return value;
+}
+export async function loadSharingPeople(): Promise<SharingPerson[]> {
+  const value = await request("/api/sharing/people");
+  if (!Array.isArray(value) || !value.every((item) => object(item) && typeof item.id === "string" && typeof item.name === "string")) throw new Error("Invalid sharing people response");
+  return value as SharingPerson[];
+}
+export async function loadSharedWithMe(): Promise<SharedWithMe[]> {
+  const value = await request("/api/me/shared-with-me");
+  if (!Array.isArray(value) || !value.every((item) => object(item) && typeof item.grant_id === "string" && typeof item.provider === "string" && typeof item.account_id === "string" && typeof item.owner_name === "string" && typeof item.expires_at === "string" && Array.isArray(item.usage))) throw new Error("Invalid shared accounts response");
+  return value as SharedWithMe[];
 }
