@@ -32,10 +32,14 @@ services:
           memory: 2g
         reservations:
           memory: 512m
+    # The edge proxy routes only to a healthy container, so a restart is
+    # unreachable until the first passing check. Probe every second while
+    # starting so traffic returns as soon as the proxy listens.
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8989/healthz"]
       interval: 30s
       timeout: 3s
-      start_period: 5s
+      start_period: 60s
+      start_interval: 1s
       retries: 3
     restart: unless-stopped
