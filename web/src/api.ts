@@ -412,6 +412,24 @@ export async function zaiLoginStatus(sessionID: string) {
   }));
 }
 
+export async function startZAIRelogin(accountID: string) {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/zai", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
+    body: JSON.stringify({ account_id: accountID }),
+  }));
+}
+
+export async function zaiReloginStatus(sessionID: string) {
+  return decode<AccountContributionResult>(await fetch("/api/account-relogin/zai/poll", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
+    body: JSON.stringify({ session_id: sessionID }),
+  }));
+}
+
 export async function startQwenLogin(accountID?: string) {
   return decode<AccountContributionResult>(await fetch("/api/pool/accounts/qwen/login/init", {
     method: "POST", credentials: "same-origin",

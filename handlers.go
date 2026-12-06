@@ -73,6 +73,8 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		NeedsLogin              bool        `json:"needs_login,omitempty"`
 		AuthError               string      `json:"auth_error,omitempty"`
 		AwaitingLogin           bool        `json:"awaiting_login,omitempty"`
+		ZAIAuth                 string      `json:"zai_auth,omitempty"`
+		PlanLevel               string      `json:"plan_level,omitempty"`
 		NeedsVerification       bool        `json:"needs_verification,omitempty"`
 		HealthBlocked           bool        `json:"health_blocked,omitempty"`
 		VerificationURL         string      `json:"verification_url,omitempty"`
@@ -132,6 +134,7 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		needsLogin := a.NeedsLogin
 		authError := a.AuthError
 		awaitingLogin := isPlaceholderAccountLocked(a)
+		zaiAuth, planLevel := a.zai.auth, a.zai.planLevel
 		needsVerification := a.NeedsVerification
 		healthBlocked := accountHealthBlockedLocked(a)
 		verificationURL := a.VerificationURL
@@ -188,6 +191,8 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 			NeedsLogin:              needsLogin,
 			AuthError:               authError,
 			AwaitingLogin:           awaitingLogin,
+			ZAIAuth:                 zaiAuth,
+			PlanLevel:               planLevel,
 			NeedsVerification:       needsVerification,
 			HealthBlocked:           healthBlocked,
 			VerificationURL:         verificationURL,
@@ -316,6 +321,14 @@ func mergeReloadedAccounts(current, loaded []*Account) []*Account {
 func copyAccountFileState(existing, loaded *Account) {
 	existing.mu.Lock()
 	defer existing.mu.Unlock()
+	keepPAT := existing.zai.projectToken && loaded.zai.projectToken && existing.RefreshToken == loaded.RefreshToken
+	pat, patExpiry, patRenewAt := existing.AccessToken, existing.ExpiresAt, existing.zai.renewAt
+	defer func() {
+		existing.zai = loaded.zai
+		if keepPAT {
+			existing.AccessToken, existing.ExpiresAt, existing.zai.renewAt = pat, patExpiry, patRenewAt
+		}
+	}()
 	existing.File = loaded.File
 	existing.Label = loaded.Label
 	existing.AccessToken = loaded.AccessToken
@@ -392,6 +405,11 @@ func (h *proxyHandler) resurrectAccount(w http.ResponseWriter, accountID string)
 		return
 	}
 	a.mu.Lock()
+	if a.Type == AccountTypeZAI && a.zai.projectToken && a.NeedsLogin && a.RefreshToken == "" {
+		a.mu.Unlock()
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "Z.ai sign-in expired; relogin the account instead of restoring")
+		return
+	}
 	wasDead := a.Dead
 	wasRateLimited := !a.RateLimitUntil.IsZero() && a.RateLimitUntil.After(time.Now())
 	a.Dead = false

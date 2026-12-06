@@ -2,6 +2,53 @@
 
 Formato por fase do roadmap (`codex-pool-roadmap.md`, local). Datas em UTC.
 
+## 2026-12-05 — Z.ai: login OAuth com Project Access Token
+
+O Z.ai removeu o "Copy Secret" das chaves de API (ZCode v4). O login OAuth do
+codex-pool dependia dele para gravar a chave da conta e parou de funcionar.
+
+### Mudança de credencial
+- **Contas por login (`auth_type: "oauth_pat"`)**: o arquivo guarda só o token
+  OAuth do Z.ai (`zai_access_token`) e onde fica a chave `codex-pool`
+  (`organization_id`, `project_id`, `api_key_id`). O tráfego usa um
+  **Project Access Token (PAT)** curto, emitido a partir do token OAuth
+  (JWT de negócio → projeto pessoal → chave `codex-pool` → PAT). PAT e JWT de
+  negócio ficam **só em memória** e nunca vão para o arquivo nem para a UI.
+- O PAT é renovado 120 s antes de expirar; um 401 do modelo descarta o PAT,
+  emite outro e repete a requisição uma vez. Token OAuth recusado marca a conta
+  como "re-login necessário" e ela sai do roteamento sem ficar tentando.
+- O fluxo de init aceita `server_time` (relógio do servidor) e não exige mais
+  o eco de `poll_token`; fluxo expirado (código 3004) vira "Z.ai login expired;
+  start a new login".
+
+### Impacto em contas existentes
+- **Contas OAuth antigas (`auth_type: "oauth"` com `api_key`)** continuam
+  funcionando como antes, com a chave copiada. Fazer **Relogin** uma vez (botão
+  na página de contas, mesma conta Z.ai) converte o arquivo para `oauth_pat`,
+  apaga `api_key`, `business_token` e `zcode_jwt` e mantém rótulo e ajustes.
+- Fazer login de novo com a mesma conta Z.ai atualiza o registro existente em
+  vez de duplicar.
+- **Chaves manuais** são classificadas pela cota do Coding Plan
+  (`/api/monitor/usage/quota/limit`): chave de plano grava o nível
+  (`plan_level`); chave pay-as-you-go é **recusada**. Se a cota não responder,
+  vale a checagem antiga com uma chamada de modelo.
+
+### Uso e modelos
+- O uso das contas Z.ai passa a vir da cota real: janela de 5 h
+  (`TOKENS_LIMIT`/`CREDIT_LIMIT`, unit=3) na primária e semanal (unit=6) na
+  secundária, quando o Z.ai informa. A cota mensal de ferramentas
+  (`TIME_LIMIT`) não afeta o roteamento. Falha da cota não aposenta a conta.
+- `glm-5.3(<esforço>)` envia `thinking: {type: enabled}` +
+  `output_config.effort` (`low`/`high`/`max`) em vez de `budget_tokens`.
+
+### Validação com conta real
+- Login OAuth global e chave manual do Coding Plan testados com uma conta real:
+  o Z.ai emite o PAT com `clientType: "codex-pool"` e aceita o PAT em
+  `/v1/messages`.
+- Ainda não medidos: quanto duram o PAT e o token OAuth (contas por login
+  podem pedir relogin quando o token OAuth expirar) e a recusa de uma chave
+  pay-as-you-go real.
+
 ## 2026-09-27 (revisão)
 
 Correções sobre a entrega de CP-00/CP-01/CP-02/CP-03.

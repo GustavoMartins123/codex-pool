@@ -30,6 +30,8 @@ func parseThinkingSuffix(model string) (baseName string, budget int, hasSuffix b
 
 	// Try named effort levels (e.g. "gpt-5.3-codex(high)")
 	switch strings.ToLower(budgetStr) {
+	case "max":
+		return model[:idx], 65536, true
 	case "high":
 		return model[:idx], 32768, true
 	case "medium":
@@ -56,6 +58,22 @@ func injectThinkingBudget(body []byte, accountType AccountType, budget int) []by
 	switch accountType {
 	case AccountTypeClaude:
 	case AccountTypeZAI:
+		if effort, ok := zaiThinkingEffort(parsed["model"], budget); ok {
+			config := map[string]json.RawMessage{}
+			if existing, ok := parsed["output_config"]; ok {
+				if err := json.Unmarshal(existing, &config); err != nil || config == nil {
+					config = map[string]json.RawMessage{}
+				}
+			}
+			config["effort"], _ = json.Marshal(effort)
+			configRaw, err := json.Marshal(config)
+			if err != nil {
+				return body
+			}
+			parsed["thinking"] = json.RawMessage(`{"type":"enabled"}`)
+			parsed["output_config"] = configRaw
+			break
+		}
 		// Claude: { "thinking": { "type": "enabled", "budget_tokens": N } }
 		thinking := map[string]any{
 			"type":          "enabled",
@@ -114,4 +132,22 @@ func injectThinkingBudget(body []byte, accountType AccountType, budget int) []by
 		return body
 	}
 	return out
+}
+
+func zaiThinkingEffort(rawModel json.RawMessage, budget int) (string, bool) {
+	var model string
+	if json.Unmarshal(rawModel, &model) != nil {
+		return "", false
+	}
+	if !strings.HasPrefix(strings.ToLower(zaiCanonicalModel(strings.TrimSpace(model))), "glm-5.3") {
+		return "", false
+	}
+	switch {
+	case budget <= 1024:
+		return "low", true
+	case budget <= 32768:
+		return "high", true
+	default:
+		return "max", true
+	}
 }

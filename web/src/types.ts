@@ -1,3 +1,5 @@
+export type ZAIAuthKind = "oauth_pat" | "oauth" | "api_key";
+
 export type Provider = "codex" | "claude" | "gemini" | "antigravity" | "kimi" | "minimax" | "zai" | "xiaomi" | "grok" | "adverserial" | "opencode_go" | "qwen" | "aistudio" | "pool";
 
 export type ResetWindowKind = "none" | "five_hour" | "daily" | "weekly" | "monthly" | "tokens" | "requests" | "primary" | "secondary";
@@ -368,6 +370,8 @@ export interface AdminAccount {
   needs_login?: boolean;
   auth_error?: string;
   awaiting_login?: boolean;
+  zai_auth?: ZAIAuthKind;
+  plan_level?: string;
   needs_verification?: boolean;
   health_blocked?: boolean;
   verification_url?: string;

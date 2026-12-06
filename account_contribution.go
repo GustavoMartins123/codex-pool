@@ -175,7 +175,8 @@ func (c *accountContributions) persist(actor string, provider AccountType, ident
 	if err != nil {
 		return "", err
 	}
-	if loaded == nil || loaded.AccessToken == "" {
+	zaiOAuth := loaded != nil && loaded.zai.projectToken && loaded.RefreshToken != ""
+	if loaded == nil || (loaded.AccessToken == "" && !zaiOAuth) {
 		return "", errors.New("provider credentials are missing")
 	}
 	err = p.db.Update(func(tx *bbolt.Tx) error {
