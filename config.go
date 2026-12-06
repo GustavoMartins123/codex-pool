@@ -82,6 +82,9 @@ type passportConfig struct {
 	jwtSecret       string
 	publicURL       string
 	legacyUsersPath string
+	// legacyTokensUntil is POOL_LEGACY_TOKENS_UNTIL: when version 1 pool
+	// tokens stop verifying.
+	legacyTokensUntil string
 }
 
 func resolvePassportConfig(file ConfigFile) passportConfig {
@@ -90,9 +93,10 @@ func resolvePassportConfig(file ConfigFile) passportConfig {
 		usersPath = "./data/pool_users.json"
 	}
 	return passportConfig{
-		jwtSecret:       getenv("POOL_JWT_SECRET", file.PoolUsers.JWTSecret),
-		publicURL:       strings.TrimSuffix(getenv("PUBLIC_URL", file.PublicURL), "/"),
-		legacyUsersPath: getenv("POOL_USERS_PATH", usersPath),
+		jwtSecret:         getenv("POOL_JWT_SECRET", file.PoolUsers.JWTSecret),
+		publicURL:         strings.TrimSuffix(getenv("PUBLIC_URL", file.PublicURL), "/"),
+		legacyUsersPath:   getenv("POOL_USERS_PATH", usersPath),
+		legacyTokensUntil: strings.TrimSpace(os.Getenv("POOL_LEGACY_TOKENS_UNTIL")),
 	}
 }
 

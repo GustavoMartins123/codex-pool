@@ -367,6 +367,9 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	if passportErr != nil {
 		return nil, fmt.Errorf("failed to initialize Pool Passport: %w", passportErr)
 	}
+	if _, err := installPoolTokenPolicy(store.db, cfg.passport.legacyTokensUntil, time.Now()); err != nil {
+		return nil, fmt.Errorf("pool token policy: %w", err)
+	}
 	if err := passport.retireLegacyCredentials(legacyPoolUsers); err != nil {
 		return nil, fmt.Errorf("legacy credential retirement failed: %w", err)
 	}
