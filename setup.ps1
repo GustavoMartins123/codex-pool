@@ -97,6 +97,8 @@ try {
             $bytes = New-Object byte[] 32
             $rng.GetBytes($bytes)
             $value = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+            # New Passport keys use the version 2 derivation (HKDF over 256-bit material).
+            if ($key -eq 'POOL_AUTH_ENCRYPTION_KEY') { $value = "v2:$value" }
             if ($positions.ContainsKey($key)) { $lines[$positions[$key]] = "$key=$value" }
             else { $lines.Add("$key=$value") }
             $generated++

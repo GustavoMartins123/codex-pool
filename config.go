@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/subtle"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -18,6 +20,7 @@ import (
 	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/effortcap"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/secretkey"
 	"codex-pool-proxy/internal/selfwrite"
 	"codex-pool-proxy/internal/sse"
 	"github.com/BurntSushi/toml"
@@ -82,6 +85,43 @@ type passportConfig struct {
 	jwtSecret       string
 	publicURL       string
 	legacyUsersPath string
+	// legacyTokensUntil is POOL_LEGACY_TOKENS_UNTIL: when version 1 pool
+	// tokens stop verifying.
+	legacyTokensUntil string
+	// jwtPreviousSecret verifies, but never signs, pool tokens issued before
+	// a POOL_JWT_SECRET rotation, until jwtPreviousUntil.
+	jwtPreviousSecret string
+	jwtPreviousUntil  string
+}
+
+// maxPreviousJWTSecretWindow bounds how long a replaced POOL_JWT_SECRET may
+// keep verifying tokens.
+const maxPreviousJWTSecretWindow = 90 * 24 * time.Hour
+
+// parseConfigDeadline reads a date (YYYY-MM-DD, through the end of that UTC
+// day) or an RFC 3339 time.
+func parseConfigDeadline(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+	day, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return day.Add(24 * time.Hour), nil
+}
+
+// verifySecrets lists the secrets pool tokens are verified with at now: the
+// current POOL_JWT_SECRET, then the previous one while its window is open.
+func (c passportConfig) verifySecrets(now time.Time) []string {
+	secrets := []string{c.jwtSecret}
+	if c.jwtPreviousSecret == "" {
+		return secrets
+	}
+	if until, err := parseConfigDeadline(c.jwtPreviousUntil); err == nil && now.Before(until) {
+		secrets = append(secrets, c.jwtPreviousSecret)
+	}
+	return secrets
 }
 
 func resolvePassportConfig(file ConfigFile) passportConfig {
@@ -90,9 +130,12 @@ func resolvePassportConfig(file ConfigFile) passportConfig {
 		usersPath = "./data/pool_users.json"
 	}
 	return passportConfig{
-		jwtSecret:       getenv("POOL_JWT_SECRET", file.PoolUsers.JWTSecret),
-		publicURL:       strings.TrimSuffix(getenv("PUBLIC_URL", file.PublicURL), "/"),
-		legacyUsersPath: getenv("POOL_USERS_PATH", usersPath),
+		jwtSecret:         getenv("POOL_JWT_SECRET", file.PoolUsers.JWTSecret),
+		publicURL:         strings.TrimSuffix(getenv("PUBLIC_URL", file.PublicURL), "/"),
+		legacyUsersPath:   getenv("POOL_USERS_PATH", usersPath),
+		legacyTokensUntil: strings.TrimSpace(os.Getenv("POOL_LEGACY_TOKENS_UNTIL")),
+		jwtPreviousSecret: os.Getenv("POOL_JWT_SECRET_PREVIOUS"),
+		jwtPreviousUntil:  strings.TrimSpace(os.Getenv("POOL_JWT_SECRET_PREVIOUS_UNTIL")),
 	}
 }
 
@@ -436,6 +479,9 @@ type config struct {
 	restoreManifest            string
 	decryptCredentials         bool
 	checkCredentials           bool
+	dryRun                     bool
+	cryptoStatus               bool
+	cryptoBackupDir            string
 	rotatePassportKey          bool
 	duckPath                   string
 	requestTimeout             time.Duration // Timeout for non-streaming requests (0 = no timeout)
@@ -498,25 +544,82 @@ func parseBoolEnvPtr(key string, cfg *bool, def bool) bool {
 	return def
 }
 
-// validateSecretStrength enforces fail-closed minimum lengths for the
-// symmetric secrets that gate the deployment. A short POOL_JWT_SECRET lets
-// attackers forge pool credentials; a short break-glass ADMIN_TOKEN or
-// POOL_AUTH_ENCRYPTION_KEY weakens admin access and sealed token storage.
-// Refuse to start instead of silently running with a guessable secret.
+// validateSecretStrength refuses to start with a secret that is short,
+// contains whitespace, looks like a template placeholder, or uses too few
+// distinct characters. A weak POOL_JWT_SECRET lets attackers forge pool
+// credentials; a weak ADMIN_TOKEN or POOL_AUTH_ENCRYPTION_KEY weakens admin
+// access and sealed token storage. Rotation inputs (the _OLD and _PREVIOUS
+// keys) are not checked, so a weak key can always be rotated away.
 func validateSecretStrength(cfg *config) error {
-	if secret := cfg.passport.jwtSecret; secret != "" && len(secret) < 32 {
-		return fmt.Errorf("POOL_JWT_SECRET must be at least 32 characters (generate one with: openssl rand -hex 32)")
+	for _, s := range []struct {
+		name, value string
+		minLen      int
+	}{
+		{"POOL_JWT_SECRET", cfg.passport.jwtSecret, 32},
+		{"POOL_AUTH_ENCRYPTION_KEY", os.Getenv("POOL_AUTH_ENCRYPTION_KEY"), 32},
+		{"POOL_CREDENTIAL_KEY", strings.TrimSpace(os.Getenv("POOL_CREDENTIAL_KEY")), 32},
+		{"MONITORING_METRICS_TOKEN", cfg.metricsToken, 32},
+		{"ADMIN_TOKEN", cfg.adminToken, 16},
+	} {
+		if s.value == "" {
+			continue
+		}
+		if err := secretkey.Check(s.name, s.value, s.minLen); err != nil {
+			return err
+		}
 	}
-	if key := os.Getenv("POOL_AUTH_ENCRYPTION_KEY"); key != "" && len(key) < 32 {
-		return fmt.Errorf("POOL_AUTH_ENCRYPTION_KEY must be at least 32 characters (generate one with: openssl rand -hex 32)")
+	if previous := cfg.passport.jwtPreviousSecret; previous != "" {
+		until, err := parseConfigDeadline(cfg.passport.jwtPreviousUntil)
+		if err != nil {
+			return errors.New("POOL_JWT_SECRET_PREVIOUS requires POOL_JWT_SECRET_PREVIOUS_UNTIL: a date (YYYY-MM-DD) or an RFC 3339 time")
+		}
+		if until.After(time.Now().Add(maxPreviousJWTSecretWindow)) {
+			return fmt.Errorf("POOL_JWT_SECRET_PREVIOUS_UNTIL may be at most %d days away", int(maxPreviousJWTSecretWindow.Hours()/24))
+		}
+		if subtle.ConstantTimeCompare([]byte(previous), []byte(cfg.passport.jwtSecret)) == 1 {
+			return errors.New("POOL_JWT_SECRET_PREVIOUS must differ from POOL_JWT_SECRET")
+		}
 	}
-	if cfg.metricsToken != "" && (len(cfg.metricsToken) < 32 || strings.ContainsAny(cfg.metricsToken, " \t\r\n")) {
-		return fmt.Errorf("MONITORING_METRICS_TOKEN must be at least 32 characters without whitespace")
-	}
-	if cfg.adminToken != "" && len(cfg.adminToken) < 16 {
-		return fmt.Errorf("ADMIN_TOKEN must be at least 16 characters (generate one with: openssl rand -hex 16)")
+	if key, ok := strings.CutPrefix(os.Getenv("POOL_AUTH_ENCRYPTION_KEY"), passportKeyV2Prefix); ok {
+		if _, ok := secretkey.Decode256(key); !ok {
+			return fmt.Errorf("POOL_AUTH_ENCRYPTION_KEY with the %s prefix must be %v", passportKeyV2Prefix, secretkey.ErrNot256)
+		}
 	}
 	return nil
+}
+
+// secretWarnings names configuration that works but falls short of the
+// key requirements: passphrases where 256-bit random material belongs, the
+// version 1 Passport key derivation, and one value reused for different
+// purposes. Warnings never include secret values.
+func secretWarnings(cfg *config) []string {
+	type secret struct{ name, value string }
+	authKey := os.Getenv("POOL_AUTH_ENCRYPTION_KEY")
+	authMaterial, authV2 := strings.CutPrefix(authKey, passportKeyV2Prefix)
+	secrets := []secret{
+		{"POOL_JWT_SECRET", cfg.passport.jwtSecret},
+		{"POOL_AUTH_ENCRYPTION_KEY", authMaterial},
+		{"POOL_CREDENTIAL_KEY", strings.TrimSpace(os.Getenv("POOL_CREDENTIAL_KEY"))},
+		{"ADMIN_TOKEN", cfg.adminToken},
+		{"MONITORING_METRICS_TOKEN", cfg.metricsToken},
+	}
+	var out []string
+	for _, s := range secrets[:3] {
+		if secretkey.Classify(s.value) == secretkey.Passphrase {
+			out = append(out, s.name+" is a passphrase, not 256-bit random material; keys derived from it are only as strong as its text. Rotate it to the output of: openssl rand -hex 32")
+		}
+	}
+	if authKey != "" && !authV2 {
+		out = append(out, "POOL_AUTH_ENCRYPTION_KEY uses the version 1 key derivation; rotate it to a "+passportKeyV2Prefix+" key with -rotate-passport-key")
+	}
+	for i := range secrets {
+		for j := i + 1; j < len(secrets); j++ {
+			if secrets[i].value != "" && subtle.ConstantTimeCompare([]byte(secrets[i].value), []byte(secrets[j].value)) == 1 {
+				out = append(out, secrets[i].name+" and "+secrets[j].name+" share one value; every purpose needs its own secret")
+			}
+		}
+	}
+	return out
 }
 
 func configFilePath() string {

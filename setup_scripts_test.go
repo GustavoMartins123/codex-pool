@@ -31,7 +31,7 @@ func TestSetupMonitoringSecretsAreOptInIndependentAndStable(t *testing.T) {
 	content := readSetupEnv(t, path)
 	values := map[string]bool{}
 	for _, key := range []string{"ADMIN_TOKEN", "POOL_AUTH_ENCRYPTION_KEY", "POOL_JWT_SECRET", "POOL_CREDENTIAL_KEY", "MONITORING_METRICS_TOKEN", "GRAFANA_ADMIN_PASSWORD"} {
-		matches := regexp.MustCompile(`(?m)^` + key + `=([0-9a-f]{64})\r?$`).FindStringSubmatch(content)
+		matches := regexp.MustCompile(`(?m)^` + key + `=(?:v2:)?([0-9a-f]{64})\r?$`).FindStringSubmatch(content)
 		if len(matches) != 2 {
 			t.Fatalf("missing or invalid %s", key)
 		}
@@ -39,7 +39,7 @@ func TestSetupMonitoringSecretsAreOptInIndependentAndStable(t *testing.T) {
 			t.Fatal("secrets reused or printed")
 		}
 		values[matches[1]] = true
-		if key != "MONITORING_METRICS_TOKEN" && key != "GRAFANA_ADMIN_PASSWORD" && !strings.Contains(before, key+"="+matches[1]) {
+		if key != "MONITORING_METRICS_TOKEN" && key != "GRAFANA_ADMIN_PASSWORD" && !strings.Contains(before, matches[1]) {
 			t.Fatal("monitoring setup rotated an existing secret")
 		}
 	}
@@ -97,7 +97,7 @@ func TestSetupGeneratesValidSecretsWithoutPrintingThem(t *testing.T) {
 	keys := []string{"ADMIN_TOKEN", "POOL_AUTH_ENCRYPTION_KEY", "POOL_JWT_SECRET", "POOL_CREDENTIAL_KEY"}
 	seen := map[string]bool{}
 	for _, key := range keys {
-		matches := regexp.MustCompile(`(?m)^` + key + `=([0-9a-f]{64})\r?$`).FindStringSubmatch(content)
+		matches := regexp.MustCompile(`(?m)^` + key + `=(?:v2:)?([0-9a-f]{64})\r?$`).FindStringSubmatch(content)
 		if len(matches) != 2 {
 			t.Fatalf("missing or invalid %s", key)
 		}
@@ -110,6 +110,9 @@ func TestSetupGeneratesValidSecretsWithoutPrintingThem(t *testing.T) {
 		}
 		if _, err := credstore.ParseKey(1, matches[1]); err != nil {
 			t.Fatalf("generated %s rejected", key)
+		}
+		if key == "POOL_AUTH_ENCRYPTION_KEY" && !strings.Contains(content, key+"=v2:"+matches[1]) {
+			t.Fatal("a new Passport key is not a version 2 key")
 		}
 	}
 	if output, err := runSetup(t, dir); err != nil {

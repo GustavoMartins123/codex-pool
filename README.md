@@ -434,6 +434,11 @@ envelope (`{"cpvault":1,"kv":N,...}`).
 - Not covered: `data/pool_users.json` (pool-user download tokens) is
   protected by Passport sealing and OS file permissions, not by this vault.
 
+**Keys and tokens.** [docs/crypto.md](docs/crypto.md) lists every secret and
+the format it must have, the versioned client token formats and their legacy
+window, the `-crypto-status` inventory, and the rotation and recovery steps
+for each key.
+
 See [verification instructions](docs/verification.md) for dependency gates,
 platform race tests, and a disposable Docker/vault acceptance run.
 

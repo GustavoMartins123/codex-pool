@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/secretkey"
 )
 
 // sealedRecordKind describes one kind of record sealed with the Passport key:
@@ -45,55 +49,171 @@ var passportSealedKinds = []sealedRecordKind{
 	}},
 }
 
-// rotatePassportKey re-seals every record sealed with the Passport key (client
-// download tokens, guest join links, passkeys and runner credential receipts)
-// in one Bolt transaction. A record the old key cannot open fails the whole
-// rotation. The server must be stopped because Bolt has a single writer and
-// the process keeps the old AEAD in memory until restart.
-func rotatePassportKey(dbPath, oldSecret, newSecret string) (int, error) {
-	if oldSecret == "" || len(newSecret) < 32 || oldSecret == newSecret {
-		return 0, errors.New("distinct POOL_AUTH_ENCRYPTION_KEY_OLD and POOL_AUTH_ENCRYPTION_KEY (at least 32 characters) are required")
+// passportRotationOptions controls a Passport key rotation.
+type passportRotationOptions struct {
+	// DryRun reports what the rotation would change without writing.
+	DryRun bool
+	// BackupDir receives a verified copy of the database before the first
+	// write. Empty puts it next to the database.
+	BackupDir string
+	Now       time.Time
+}
+
+// passportRotationReport says what a rotation found and did.
+type passportRotationReport struct {
+	// Resealed counts the records moved to the new key, per kind; in a dry
+	// run, the records that would move.
+	Resealed map[string]int
+	// Current counts the records the new key already opens, per kind.
+	Current map[string]int
+	DryRun  bool
+	// Backup is the verified database copy taken before writing.
+	Backup string
+}
+
+func (r passportRotationReport) total(counts map[string]int) int {
+	n := 0
+	for _, c := range counts {
+		n += c
+	}
+	return n
+}
+
+// rotatePassportKey re-seals every record sealed with the Passport key
+// (client download tokens, guest join links, passkeys and runner credential
+// receipts) under a new version 2 key.
+//
+// It is idempotent and safe to repeat: a record the new key already opens is
+// left alone, so a rotation that was interrupted, or run twice, finishes
+// without touching finished records. A record neither key opens fails the
+// whole rotation and nothing is written; no record is ever dropped or
+// blanked. Before the first write it copies the database and checks the
+// copy; all writes happen in one Bolt transaction, and every record is
+// opened with the new key afterwards. The server must be stopped: Bolt has a
+// single writer, and the process keeps the old key in memory until restart.
+func rotatePassportKey(dbPath, oldSecret, newSecret string, opts passportRotationOptions) (passportRotationReport, error) {
+	report := passportRotationReport{Resealed: map[string]int{}, Current: map[string]int{}, DryRun: opts.DryRun}
+	if oldSecret == "" || oldSecret == newSecret {
+		return report, errors.New("distinct POOL_AUTH_ENCRYPTION_KEY_OLD and POOL_AUTH_ENCRYPTION_KEY are required")
+	}
+	material, v2 := strings.CutPrefix(newSecret, passportKeyV2Prefix)
+	if !v2 {
+		return report, fmt.Errorf("the new POOL_AUTH_ENCRYPTION_KEY must be a version 2 key: %s followed by the output of openssl rand -hex 32", passportKeyV2Prefix)
+	}
+	if err := secretkey.Check("POOL_AUTH_ENCRYPTION_KEY", material, 32); err != nil {
+		return report, err
+	}
+	if opts.Now.IsZero() {
+		opts.Now = time.Now()
 	}
 	info, err := os.Stat(dbPath)
 	if err != nil {
-		return 0, fmt.Errorf("open existing Passport database: %w", err)
+		return report, fmt.Errorf("open existing Passport database: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return 0, errors.New("Passport database path is not a regular file")
+		return report, errors.New("Passport database path is not a regular file")
 	}
 	oldAEAD, err := passportAEADForSecret(oldSecret)
 	if err != nil {
-		return 0, err
+		return report, err
 	}
 	newAEAD, err := passportAEADForSecret(newSecret)
 	if err != nil {
-		return 0, err
+		return report, err
 	}
-	db, err := bbolt.Open(dbPath, 0o600, &bbolt.Options{Timeout: time.Second})
+	db, err := bbolt.Open(dbPath, 0o600, &bbolt.Options{Timeout: time.Second, ReadOnly: opts.DryRun})
 	if err != nil {
-		return 0, fmt.Errorf("open Passport database (stop the server first): %w", err)
+		return report, fmt.Errorf("open Passport database (stop the server first): %w", err)
 	}
 	defer db.Close()
 	oldStore := &PassportStore{aead: oldAEAD}
 	newStore := &PassportStore{aead: newAEAD}
-	count := 0
-	err = db.Update(func(tx *bbolt.Tx) error {
+
+	// Survey first: a record neither key opens stops the rotation before any
+	// backup or write.
+	if err := db.View(func(tx *bbolt.Tx) error {
 		for _, sealed := range passportSealedKinds {
-			n, err := resealBucket(tx, sealed, oldStore, newStore)
-			if err != nil {
+			if _, err := resealBucket(tx, sealed, oldStore, newStore, &report, false); err != nil {
 				return err
 			}
-			count += n
 		}
 		return nil
-	})
-	if err != nil {
-		return 0, err
+	}); err != nil {
+		return report, err
 	}
-	return count, nil
+	if opts.DryRun || report.total(report.Resealed) == 0 {
+		return report, nil
+	}
+
+	backup, err := backupBoltDatabase(db, dbPath, opts.BackupDir, "pre-passport-rotation", opts.Now)
+	if err != nil {
+		return report, err
+	}
+	report.Backup = backup
+	report.Resealed, report.Current = map[string]int{}, map[string]int{}
+	if err := db.Update(func(tx *bbolt.Tx) error {
+		for _, sealed := range passportSealedKinds {
+			if _, err := resealBucket(tx, sealed, oldStore, newStore, &report, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return report, err
+	}
+	// Verify: after the rotation, the new key alone opens every record.
+	verify := passportRotationReport{Resealed: map[string]int{}, Current: map[string]int{}}
+	if err := db.View(func(tx *bbolt.Tx) error {
+		for _, sealed := range passportSealedKinds {
+			if _, err := resealBucket(tx, sealed, newStore, newStore, &verify, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return report, fmt.Errorf("verify rotated records (restore %s if this persists): %w", backup, err)
+	}
+	return report, nil
 }
 
-func resealBucket(tx *bbolt.Tx, sealed sealedRecordKind, oldStore, newStore *PassportStore) (int, error) {
+// backupBoltDatabase copies the database from a read transaction, so the
+// copy is consistent, then opens the copy and checks every page before
+// returning its path.
+func backupBoltDatabase(db *bbolt.DB, dbPath, dir, label string, now time.Time) (string, error) {
+	if dir == "" {
+		dir = filepath.Dir(dbPath)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create backup directory: %w", err)
+	}
+	path := filepath.Join(dir, filepath.Base(dbPath)+"."+label+"-"+now.UTC().Format("20060102T150405Z")+".bak")
+	if _, err := os.Stat(path); err == nil {
+		return "", fmt.Errorf("backup %s already exists", path)
+	}
+	if err := db.View(func(tx *bbolt.Tx) error { return tx.CopyFile(path, 0o600) }); err != nil {
+		return "", fmt.Errorf("back up database: %w", err)
+	}
+	copyDB, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second, ReadOnly: true})
+	if err != nil {
+		return "", fmt.Errorf("open backup %s: %w", path, err)
+	}
+	defer copyDB.Close()
+	if err := copyDB.View(func(tx *bbolt.Tx) error {
+		for err := range tx.Check() {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("backup %s failed its integrity check: %w", path, err)
+	}
+	return path, nil
+}
+
+// resealBucket walks one sealed record kind. A record the new key opens
+// counts as current; one only the old key opens counts as resealed and, when
+// write is set, is sealed again with the new key. A record neither key
+// opens is an error.
+func resealBucket(tx *bbolt.Tx, sealed sealedRecordKind, oldStore, newStore *PassportStore, report *passportRotationReport, write bool) (int, error) {
 	bucket := tx.Bucket([]byte(sealed.bucket))
 	if bucket == nil {
 		if sealed.required {
@@ -130,9 +250,17 @@ func resealBucket(tx *bbolt.Tx, sealed sealedRecordKind, oldStore, newStore *Pas
 		if id == "" || principalID == "" || (sealed.required && id != string(key)) {
 			return fmt.Errorf("%s record %q has incomplete sealed data", sealed.kind, key)
 		}
+		if _, err := newStore.open(sealed.kind, id, principalID, ciphertext); err == nil {
+			report.Current[sealed.kind]++
+			return nil
+		}
 		plaintext, err := oldStore.open(sealed.kind, id, principalID, ciphertext)
 		if err != nil {
-			return fmt.Errorf("decrypt %s record %q: %w", sealed.kind, key, err)
+			return fmt.Errorf("decrypt %s record %q: neither key opens it: %w", sealed.kind, key, err)
+		}
+		report.Resealed[sealed.kind]++
+		if !write {
+			return nil
 		}
 		resealed, err := newStore.seal(sealed.kind, id, principalID, plaintext)
 		if err != nil {

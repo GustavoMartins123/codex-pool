@@ -1,0 +1,33 @@
+package transport
+
+import (
+	"crypto/tls"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// Upstream calls that do not imitate a specific client use Go's TLS stack,
+// which offers the hybrid X25519MLKEM768 group by default. The Antigravity
+// HTTP/1.1 clone must keep that default.
+func TestAntigravityCloneKeepsHybridPostQuantumKeyExchange(t *testing.T) {
+	var agreed tls.CurveID
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agreed = r.TLS.CurveID
+	}))
+	server.StartTLS()
+	defer server.Close()
+	base := server.Client().Transport.(*http.Transport)
+	clone := CloneAntigravityHTTP11(base)
+	if clone.TLSClientConfig.CurvePreferences != nil {
+		t.Fatal("the clone pins CurvePreferences")
+	}
+	response, err := (&http.Client{Transport: clone}).Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if agreed != tls.X25519MLKEM768 {
+		t.Fatalf("agreed %v, want X25519MLKEM768", agreed)
+	}
+}

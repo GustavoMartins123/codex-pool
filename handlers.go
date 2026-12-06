@@ -623,7 +623,14 @@ func (h *proxyHandler) handlePoolUserRefresh(w http.ResponseWriter, refreshToken
 		httpwire.RespondJSONError(w, http.StatusServiceUnavailable, "JWT secret not configured")
 		return
 	}
-	identity, issuedAt, signed, ok := pooltoken.ParseRefreshToken(secret, refreshToken)
+	var identity string
+	var issuedAt time.Time
+	var signed, ok bool
+	for _, candidate := range h.passportConfig.verifySecrets(time.Now()) {
+		if identity, issuedAt, signed, ok = pooltoken.ParseRefreshToken(candidate, refreshToken); ok {
+			break
+		}
+	}
 	if !ok {
 		httpwire.RespondJSONError(w, http.StatusBadRequest, "invalid refresh token")
 		return

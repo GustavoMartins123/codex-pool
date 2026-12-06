@@ -11,7 +11,7 @@ const formatSecret = "format-secret-key-1234567890"
 func TestRefreshTokenRoundTrip(t *testing.T) {
 	issued := time.Unix(1_800_000_000, 0).UTC()
 	token := NewRefreshToken(formatSecret, "alice-c-laptop", issued)
-	if !strings.HasPrefix(token, "poolrt_alice-c-laptop_1800000000_") {
+	if !strings.HasPrefix(token, "poolrt_v2_alice-c-laptop_1800000000_") {
 		t.Fatalf("token = %q", token)
 	}
 	identity, issuedAt, signed, ok := ParseRefreshToken(formatSecret, token)
@@ -32,7 +32,7 @@ func TestRefreshTokenRoundTrip(t *testing.T) {
 func TestGeminiAPIKeyRoundTrip(t *testing.T) {
 	issued := time.Unix(1_800_000_000, 0).UTC()
 	key := NewGeminiAPIKey(formatSecret, "alice-c-laptop", issued)
-	if !strings.HasPrefix(key, "AIzaSy-pool-alice-c-laptop.1800000000.") {
+	if !strings.HasPrefix(key, "AIzaSy-pool-v2.alice-c-laptop.1800000000.") {
 		t.Fatalf("key = %q", key)
 	}
 	identity, issuedAt, ok := ParseGeminiAPIKey(formatSecret, key)
@@ -47,7 +47,7 @@ func TestGeminiAPIKeyRoundTrip(t *testing.T) {
 func TestGeminiOAuthTokenRoundTrip(t *testing.T) {
 	issued := time.Now().UTC().Truncate(time.Second)
 	token := NewGeminiOAuthToken(formatSecret, "alice-c-laptop", issued, issued.Add(time.Hour))
-	if !strings.HasPrefix(token, "ya29.pool-") {
+	if !strings.HasPrefix(token, "ya29.pool-v2.") {
 		t.Fatalf("token = %q", token)
 	}
 	identity, issuedAt, ok := ParseGeminiOAuthToken(formatSecret, token)
@@ -72,8 +72,8 @@ func TestGeminiOAuthTokenRejectsOversizedAndUnderscoreFloods(t *testing.T) {
 	}
 	for name, attack := range map[string]string{
 		"1 MiB of underscores": "ya29.pool-" + strings.Repeat("_", 1<<20),
-		"just over the cap":    "ya29.pool-" + strings.Repeat("_", maxGeminiOAuthTokenLen),
-		"underscores at cap":   "ya29.pool-" + strings.Repeat("_", maxGeminiOAuthTokenLen-len("ya29.pool-")),
+		"just over the cap":    "ya29.pool-" + strings.Repeat("_", maxTokenLen),
+		"underscores at cap":   "ya29.pool-" + strings.Repeat("_", maxTokenLen-len("ya29.pool-")),
 		"no separator":         "ya29.pool-" + strings.Repeat("a", 200),
 	} {
 		started := time.Now()

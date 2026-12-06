@@ -82,16 +82,32 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 	if err := restorer.recoverPairedRestore(cfg.storePath, duckPath); err != nil {
 		return false, fmt.Errorf("recover paired restore: %w", err)
 	}
+	if cfg.cryptoStatus {
+		if err := printCryptoStatus(cfg, os.Stdout); err != nil {
+			return false, fmt.Errorf("crypto status: %w", err)
+		}
+		return true, nil
+	}
 	if cfg.rotatePassportKey {
-		count, err := rotatePassportKey(cfg.storePath, os.Getenv("POOL_AUTH_ENCRYPTION_KEY_OLD"), os.Getenv("POOL_AUTH_ENCRYPTION_KEY"))
+		report, err := rotatePassportKey(cfg.storePath, os.Getenv("POOL_AUTH_ENCRYPTION_KEY_OLD"), os.Getenv("POOL_AUTH_ENCRYPTION_KEY"), passportRotationOptions{DryRun: cfg.dryRun, BackupDir: cfg.cryptoBackupDir})
 		if err != nil {
 			return false, fmt.Errorf("rotate Passport key: %w", err)
 		}
-		log.Printf("rotated %d sealed Passport record(s)", count)
+		switch {
+		case report.DryRun:
+			log.Printf("dry run: %d sealed Passport record(s) would move to the new key %v; %d already use it %v", report.total(report.Resealed), report.Resealed, report.total(report.Current), report.Current)
+		case report.total(report.Resealed) == 0:
+			log.Printf("every sealed Passport record (%d) already uses the new key; nothing to rotate", report.total(report.Current))
+		default:
+			log.Printf("rotated %d sealed Passport record(s) %v; %d already used the new key; backup: %s", report.total(report.Resealed), report.Resealed, report.total(report.Current), report.Backup)
+		}
 		return true, nil
 	}
 	if err := validateSecretStrength(cfg); err != nil {
 		return false, fmt.Errorf("insecure configuration: %w", err)
+	}
+	for _, warning := range secretWarnings(cfg) {
+		log.Printf("warning: %s", warning)
 	}
 	if cfg.backupDir != "" && cfg.restoreManifest != "" {
 		return false, errors.New("choose only one of -backup-dir or -restore-manifest")
@@ -366,6 +382,9 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	passport, passportErr := newPassportStore(store.db)
 	if passportErr != nil {
 		return nil, fmt.Errorf("failed to initialize Pool Passport: %w", passportErr)
+	}
+	if _, err := installPoolTokenPolicy(store.db, cfg.passport.legacyTokensUntil, time.Now()); err != nil {
+		return nil, fmt.Errorf("pool token policy: %w", err)
 	}
 	if err := passport.retireLegacyCredentials(legacyPoolUsers); err != nil {
 		return nil, fmt.Errorf("legacy credential retirement failed: %w", err)

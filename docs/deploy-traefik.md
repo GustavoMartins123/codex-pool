@@ -36,14 +36,18 @@ Stop the source instance before copying its files so the databases and account
 tokens form one consistent snapshot. Copy `pool/` and `data/` over SSH to the
 same paths beside the cloned repository. An existing
 `POOL_AUTH_ENCRYPTION_KEY` must be kept unchanged if sealed client tokens are
-being copied. To rotate it, back up `data/` first, stop the service, set the
-old value in `POOL_AUTH_ENCRYPTION_KEY_OLD` and the new value in
+being copied. To rotate it, stop the service, set the old value in
+`POOL_AUTH_ENCRYPTION_KEY_OLD` and a new `v2:` key in
 `POOL_AUTH_ENCRYPTION_KEY`, then run
-`docker compose run --rm --no-deps codex-pool -rotate-passport-key` once
-against the copied `proxy.db`. The command updates all client ciphertexts in
-one Bolt transaction and fails if any cannot be decrypted. Remove the old key
-from the target afterward. Replacing `POOL_JWT_SECRET` invalidates previously
-issued CLI credentials; sign in and download fresh client configurations.
+`docker compose run --rm --no-deps codex-pool -rotate-passport-key` (add
+`-dry-run` first to preview) against the copied `proxy.db`. The command
+backs up the database, re-seals every record in one Bolt transaction, fails
+before writing if any record cannot be decrypted, and can be run again
+safely. Remove the old key from the target afterward. To replace
+`POOL_JWT_SECRET` without breaking clients at once, keep the old value in
+`POOL_JWT_SECRET_PREVIOUS` with a `POOL_JWT_SECRET_PREVIOUS_UNTIL` deadline
+while members download fresh client configurations. See
+[cryptography](crypto.md) for every key and rotation.
 If `pool/` already contains encrypted credentials, preserve its
 `POOL_CREDENTIAL_KEY` or use the documented vault rotation procedure.
 Copy any relevant configuration from `config.toml` into the target's
