@@ -210,6 +210,13 @@ func (p *ZAIProvider) RefreshToken(ctx context.Context, acc *Account, transport 
 	}
 	token, err := p.projectTokens(transport).Resolve(ctx, key, oauth, hint)
 	if err != nil {
+		if zaiTokenStatus(err) == http.StatusNotFound {
+			acc.mu.Lock()
+			if acc.zai.location == hint {
+				acc.zai.location = zaiTokenLocation{}
+			}
+			acc.mu.Unlock()
+		}
 		var failure *zaiTokenError
 		refused := zaiTokenRejected(err) || (errors.As(err, &failure) && failure.code == "login_required")
 		acc.mu.Lock()
@@ -285,19 +292,35 @@ func saveZAIAccount(a *Account) error {
 	needsLogin, authError := a.NeedsLogin, strings.TrimSpace(a.AuthError)
 	dead, disabled := a.Dead, a.Disabled
 	planType, label, monthlyCost, dailyLimit := a.PlanType, a.Label, a.MonthlyCost, a.DailyTokenLimit
+	file := a.File
+	modelsFetchedAt := a.ModelsFetchedAt
+	var models map[string]DiscoveredModel
+	if len(a.Models) > 0 {
+		models = make(map[string]DiscoveredModel, len(a.Models))
+		for k, v := range a.Models {
+			models[k] = v
+		}
+	}
+	if a.AddedAt.IsZero() {
+		a.AddedAt = time.Now().UTC()
+	}
+	addedAt := a.AddedAt
 	a.mu.Unlock()
 	if !projectToken {
 		return saveAPIKeyAccount(a)
 	}
-	raw, err := a.vault.ReadAccountFile(a.File)
+	raw, err := a.vault.ReadAccountFile(file)
 	if err != nil {
 		return err
 	}
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil {
-		return fmt.Errorf("parse %s: %w", a.File, err)
+		return fmt.Errorf("parse %s: %w", file, err)
 	}
-	persistAccountAddedAt(root, a)
+	if len(models) > 0 || providerRequiresModelDiscovery(a.Type) {
+		root["provider_model_snapshot"] = providerModelSnapshot{FetchedAt: modelsFetchedAt, Models: models}
+	}
+	root["added_at"] = addedAt.UTC().Format(time.RFC3339Nano)
 	delete(root, "api_key")
 	delete(root, "business_token")
 	for field, value := range map[string]string{
@@ -335,11 +358,17 @@ func saveZAIAccount(a *Account) error {
 	} else {
 		delete(root, "auth_error")
 	}
-	return a.vault.PersistJSON(a.File, root)
+	return a.vault.PersistJSON(file, root)
 }
 func (p *ZAIProvider) SetAuthHeaders(req *http.Request, acc *Account) {
-	req.Header.Set("X-Api-Key", acc.AccessToken)
-	req.Header.Set("Authorization", "Bearer "+acc.AccessToken)
+	token := ""
+	if acc != nil {
+		acc.mu.Lock()
+		token = acc.AccessToken
+		acc.mu.Unlock()
+	}
+	req.Header.Set("X-Api-Key", token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	if req.Header.Get("anthropic-version") == "" {
 		req.Header.Set("anthropic-version", claudecode.AnthropicVersion)
 	}

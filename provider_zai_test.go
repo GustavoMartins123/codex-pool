@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -900,4 +901,154 @@ func TestZAIAccountListingShowsAuthKindWithoutTokens(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("rows = %v, want %v", got, want)
 	}
+}
+
+func TestZAIPATTransientAndNotFoundFailureDoNotBlockRefresh(t *testing.T) {
+	t.Run("transient 503", func(t *testing.T) {
+		z := newZAIPATHarness(t, nil, zaiPATOK)
+		pass := z.fake.issue
+		z.fake.issue = func(n int) (int, any) {
+			if n <= 2 {
+				return http.StatusServiceUnavailable, map[string]any{"code": 503}
+			}
+			return pass(n)
+		}
+		acc := z.load(t, zaiPATFile)
+		if _, err := z.attempt(acc); err == nil {
+			t.Fatal("expected initial attempt to fail during upstream outage")
+		}
+		if acc.RefreshBlocked || !accountNeedsRefresh(acc) {
+			t.Fatalf("transient outage blocked refresh: blocked=%v needs=%v", acc.RefreshBlocked, accountNeedsRefresh(acc))
+		}
+		if resp := z.send(t, acc); resp.StatusCode != http.StatusOK {
+			t.Fatalf("status after recovery = %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("stale key 404 relocates on next request", func(t *testing.T) {
+		z := newZAIPATHarness(t, nil, zaiPATOK)
+		pass := z.fake.issue
+		z.fake.issue = func(n int) (int, any) {
+			if n == 1 {
+				return http.StatusNotFound, map[string]any{"code": 404}
+			}
+			return pass(n)
+		}
+		acc := z.load(t, `{"auth_type":"oauth_pat","user_id":"user-1","zai_access_token":"oauth-1","organization_id":"org-1","project_id":"proj-1","api_key_id":"stale-key","plan_type":"coding_plan"}`)
+		if _, err := z.attempt(acc); err == nil {
+			t.Fatal("expected first attempt with stale key ID to fail")
+		}
+		if acc.RefreshBlocked || !accountNeedsRefresh(acc) {
+			t.Fatalf("stale key 404 blocked refresh: blocked=%v needs=%v", acc.RefreshBlocked, accountNeedsRefresh(acc))
+		}
+		if resp := z.send(t, acc); resp.StatusCode != http.StatusOK {
+			t.Fatalf("status after key relocation = %d", resp.StatusCode)
+		}
+		if z.fake.locates.Load() != 1 || acc.zai.location.APIKeyID != "key-1" {
+			t.Fatalf("locates=%d location=%+v", z.fake.locates.Load(), acc.zai.location)
+		}
+	})
+}
+
+func TestZAIPATUsagePollerPollIssuesInitialToken(t *testing.T) {
+	z := newZAIPATHarness(t, nil, func(_ int, r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/anthropic/v1/models":
+			if r.Header.Get("X-Api-Key") != "pat-1" {
+				return attemptResponse(http.StatusUnauthorized, nil, `{}`), nil
+			}
+			return attemptResponse(http.StatusOK, nil, `{"data":[{"id":"glm-5.3","display_name":"GLM-5.3"}]}`), nil
+		case "/api/monitor/usage/quota/limit":
+			if r.Header.Get("Authorization") != "pat-1" {
+				return attemptResponse(http.StatusUnauthorized, nil, `{}`), nil
+			}
+			return attemptResponse(http.StatusOK, nil, zaiQuotaSample), nil
+		}
+		return attemptResponse(http.StatusNotFound, nil, `{}`), nil
+	})
+	acc := z.load(t, zaiPATFile)
+	z.h.cfg.usageRefresh = time.Hour
+	z.h.pool = newPoolState([]*Account{acc}, false)
+	z.h.usagePoller().poll()
+	acc.mu.Lock()
+	defer acc.mu.Unlock()
+	if acc.AccessToken != "pat-1" || len(acc.Models) == 0 || acc.Usage.Source != "zai-quota" || !acc.Usage.PrimaryUsageReported {
+		t.Fatalf("poll() did not initialize PAT/models/quota: access=%q models=%d usage=%+v", acc.AccessToken, len(acc.Models), acc.Usage)
+	}
+}
+
+func TestZAIPATBusinessLoginInvalidResponseDoesNotRetireAccount(t *testing.T) {
+	fake := newFakeZAITokens(t)
+	broken := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/z/login" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<html>maintenance</html>`))
+			return
+		}
+		fake.ServeHTTP(w, r)
+	})
+	z := newZAIPATHarness(t, broken, zaiPATOK)
+	acc := z.load(t, zaiPATFile)
+	if _, err := z.attempt(acc); err == nil {
+		t.Fatal("expected attempt to fail on HTML response")
+	}
+	acc.mu.Lock()
+	defer acc.mu.Unlock()
+	if acc.Dead || acc.NeedsLogin || acc.RefreshToken != "oauth-1" || acc.RefreshBlocked {
+		t.Fatalf("HTML glitch retired account: dead=%v needs_login=%v refresh=%q blocked=%v", acc.Dead, acc.NeedsLogin, acc.RefreshToken, acc.RefreshBlocked)
+	}
+}
+
+func TestZAIPATResurrectRefusesNeedsLoginWithoutOAuthToken(t *testing.T) {
+	z := newZAIPATHarness(t, nil, zaiPATOK)
+	acc := z.load(t, zaiPATFile)
+	z.h.pool = newPoolState([]*Account{acc}, false)
+	markZAIReloginRequired(nil, z.zai, acc)
+
+	rec := httptest.NewRecorder()
+	z.h.resurrectAccount(rec, acc.ID)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("resurrect status = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	acc.mu.Lock()
+	defer acc.mu.Unlock()
+	if !acc.Dead || !acc.NeedsLogin {
+		t.Fatalf("account state mutated on refused resurrect: dead=%v needs_login=%v", acc.Dead, acc.NeedsLogin)
+	}
+}
+
+func TestZAIPATConcurrentSaveAndSetAuthHeaders(t *testing.T) {
+	z := newZAIPATHarness(t, nil, zaiPATOK)
+	acc := z.load(t, zaiPATFile)
+	if err := z.h.refresher().refresh(context.Background(), acc); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := range 20 {
+				switch (i + j) % 4 {
+				case 0:
+					req := httptest.NewRequest(http.MethodPost, "https://api.z.ai/api/anthropic/v1/messages", nil)
+					z.zai.SetAuthHeaders(req, acc)
+					if xKey, auth := req.Header.Get("X-Api-Key"), req.Header.Get("Authorization"); auth != "Bearer "+xKey {
+						t.Errorf("mismatched auth headers: X-Api-Key=%q Authorization=%q", xKey, auth)
+					}
+				case 1:
+					_ = saveZAIAccount(acc)
+				case 2:
+					acc.mu.Lock()
+					acc.Models = map[string]DiscoveredModel{"glm-5.3": {ID: "glm-5.3"}}
+					acc.ModelsFetchedAt = time.Now()
+					acc.mu.Unlock()
+				case 3:
+					z.zai.dropProjectToken(acc)
+					_ = z.h.refresher().refresh(context.Background(), acc)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }

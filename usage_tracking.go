@@ -102,6 +102,7 @@ func (u *usagePoller) poll() {
 		a.mu.Lock()
 		dead := a.Dead
 		hasToken := a.AccessToken != ""
+		zaiPATPending := a.Type == AccountTypeZAI && a.zai.projectToken && a.RefreshToken != "" && !a.NeedsLogin && !hasToken
 		retrievedAt := a.Usage.RetrievedAt
 		accType := a.Type
 		rateLimitUntil := a.RateLimitUntil
@@ -113,7 +114,9 @@ func (u *usagePoller) poll() {
 		// Codex accounts can carry stale dead state from an earlier transient
 		// refresh failure. Let the provider usage endpoint revalidate them; all
 		// other OAuth providers retain the existing dead-account skip behavior.
-		if !hasToken || (dead && !accountUsesStaticAPIKey(accType, u.registry) && accType != AccountTypeCodex) {
+		// Z.ai project-token accounts load with an empty in-memory PAT and
+		// issue one on demand during usage sync.
+		if (!hasToken && !zaiPATPending) || (dead && !accountUsesStaticAPIKey(accType, u.registry) && accType != AccountTypeCodex) {
 			continue
 		}
 		if accType == AccountTypeCodex {
@@ -240,7 +243,7 @@ func (u *usagePoller) poll() {
 		}
 
 		if accType == AccountTypeZAI {
-			if dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
+			if zaiPATPending || dead || retrievedAt.IsZero() || now.Sub(retrievedAt) >= u.cfg.usageRefresh {
 				if err := u.syncZAIUsage(now, a); err != nil && u.cfg.debug.Load() {
 					logger.Warn("zai usage sync failed", "account", a.ID, "error", err)
 				}

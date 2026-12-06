@@ -273,14 +273,14 @@ func (c *zaiProjectTokens) businessToken(ctx context.Context, account *zaiTokenA
 			c.mu.Unlock()
 			return cached.token, nil
 		}
-		if errors.As(err, &failure) && !failure.transient {
+		if errors.As(err, &failure) && (failure.status == http.StatusUnauthorized || failure.status == http.StatusForbidden || strings.HasPrefix(failure.code, "business_")) {
 			failure.code = "login_failed"
 		}
 		return "", err
 	}
 	token := firstNonEmpty(answer.AccessToken, answer.AccessTokenCamel)
 	if token == "" {
-		return "", zaiTokenFailure("login_failed")
+		return "", zaiTokenFailure("invalid_response")
 	}
 	var deadlines []time.Time
 	if exp, ok := zaiJWTExpiry(token); ok {
@@ -304,7 +304,7 @@ func (c *zaiProjectTokens) businessToken(ctx context.Context, account *zaiTokenA
 		cacheUntil = timed.expiresAt
 	}
 	if !cacheUntil.After(c.now()) {
-		return "", zaiTokenFailure("login_failed")
+		return "", zaiTokenFailure("invalid_response")
 	}
 	timed.refreshAt = renewalTime(started, cacheUntil, 0)
 	c.mu.Lock()

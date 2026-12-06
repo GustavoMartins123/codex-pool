@@ -383,6 +383,11 @@ func (h *proxyHandler) resurrectAccount(w http.ResponseWriter, accountID string)
 		return
 	}
 	a.mu.Lock()
+	if a.Type == AccountTypeZAI && a.zai.projectToken && a.NeedsLogin && a.RefreshToken == "" {
+		a.mu.Unlock()
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "Z.ai sign-in expired; relogin the account instead of restoring")
+		return
+	}
 	wasDead := a.Dead
 	wasRateLimited := !a.RateLimitUntil.IsZero() && a.RateLimitUntil.After(time.Now())
 	a.Dead = false

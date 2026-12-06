@@ -126,8 +126,13 @@ func (r *accountRefresher) refresh(ctx context.Context, a *Account) error {
 			a.mu.Unlock()
 		case !isPermanentRefreshTokenError(err) && !errclass.IsRateLimit(err) && !errors.Is(err, context.Canceled):
 			// A transient refresh failure leaves the existing access token in use.
+			// Z.ai project-token accounts start without an access token and
+			// manage their own retry/relocation schedule; blocking refresh would
+			// leave them permanently unable to issue a PAT.
 			a.mu.Lock()
-			a.RefreshBlocked = true
+			if !(a.Type == AccountTypeZAI && a.zai.projectToken) {
+				a.RefreshBlocked = true
+			}
 			a.mu.Unlock()
 		}
 		return err
