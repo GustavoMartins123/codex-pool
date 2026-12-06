@@ -8,9 +8,12 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+// testPassportV2Material is 256-bit key material for version 2 test keys.
+const testPassportV2Material = "5e8a2f1c9b7d3046e1a5c9f2d7b3086a4e1f5c9d2b7a3068e4f1a5c9d2b6e8f0"
+
 func TestRotatePassportKeyIsAtomic(t *testing.T) {
 	const oldSecret = "old-development-passport-key"
-	const newSecret = "new-passport-key-with-at-least-32-chars"
+	const newSecret = "v2:" + testPassportV2Material
 	oldAEAD, err := passportAEADForSecret(oldSecret)
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +54,7 @@ func TestRotatePassportKeyIsAtomic(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rotatePassportKey(path, oldSecret, newSecret); err == nil {
+	if _, err := rotatePassportKey(path, oldSecret, newSecret, passportRotationOptions{BackupDir: t.TempDir()}); err == nil {
 		t.Fatal("rotation accepted a corrupt record")
 	}
 	db, err = bbolt.Open(path, 0o600, nil)
@@ -81,9 +84,9 @@ func TestRotatePassportKeyIsAtomic(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	count, err := rotatePassportKey(path, oldSecret, newSecret)
-	if err != nil || count != 2 {
-		t.Fatalf("rotate count=%d err=%v", count, err)
+	report, err := rotatePassportKey(path, oldSecret, newSecret, passportRotationOptions{BackupDir: t.TempDir()})
+	if err != nil || report.total(report.Resealed) != 2 {
+		t.Fatalf("rotate report=%+v err=%v", report, err)
 	}
 	newAEAD, err := passportAEADForSecret(newSecret)
 	if err != nil {
@@ -117,7 +120,7 @@ func TestRotatePassportKeyIsAtomic(t *testing.T) {
 
 func TestRotatePassportKeyResealsEverySealedKind(t *testing.T) {
 	const oldSecret = "old-development-passport-key"
-	const newSecret = "new-passport-key-with-at-least-32-chars"
+	const newSecret = "v2:" + testPassportV2Material
 	oldAEAD, err := passportAEADForSecret(oldSecret)
 	if err != nil {
 		t.Fatal(err)
@@ -175,9 +178,9 @@ func TestRotatePassportKeyResealsEverySealedKind(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	count, err := rotatePassportKey(path, oldSecret, newSecret)
-	if err != nil || count != len(records) {
-		t.Fatalf("rotate count=%d err=%v", count, err)
+	report, err := rotatePassportKey(path, oldSecret, newSecret, passportRotationOptions{BackupDir: t.TempDir()})
+	if err != nil || report.total(report.Resealed) != len(records) {
+		t.Fatalf("rotate report=%+v err=%v", report, err)
 	}
 	db, err = bbolt.Open(path, 0o600, nil)
 	if err != nil {
