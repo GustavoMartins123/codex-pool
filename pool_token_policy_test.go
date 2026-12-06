@@ -142,3 +142,39 @@ func TestLegacyTokensKeepTheSameAuthorization(t *testing.T) {
 		t.Fatal("a version 2 token stopped authorizing when the legacy window closed")
 	}
 }
+
+func TestPreviousJWTSecretVerifiesOnlyUntilItsDeadline(t *testing.T) {
+	const current = "c1d2e3f4a5b6978866554433221100ffeeddccbbaa99887766554433221100aa"
+	const previous = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
+	issued := time.Now()
+	old := pooltoken.NewClaudeToken(previous, "alice-c-laptop", issued)
+	request := func(token string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		r.Header.Set("X-Api-Key", token)
+		return r
+	}
+
+	open := passportConfig{jwtSecret: current, jwtPreviousSecret: previous, jwtPreviousUntil: time.Now().Add(time.Hour).Format(time.RFC3339)}
+	if got, _, _, ok := parsePoolCredentialRequest(request(old), open.verifySecrets(time.Now())...); !ok || got != "alice-c-laptop" {
+		t.Fatal("a token from the previous secret failed inside its window")
+	}
+	if _, _, _, ok := parsePoolCredentialRequest(request(old), open.verifySecrets(time.Now().Add(2*time.Hour))...); ok {
+		t.Fatal("the previous secret verified after its deadline")
+	}
+	if _, _, _, ok := parsePoolCredentialRequest(request(old), passportConfig{jwtSecret: current}.verifySecrets(time.Now())...); ok {
+		t.Fatal("a token from a replaced secret verified with no previous secret configured")
+	}
+
+	for name, cfg := range map[string]passportConfig{
+		"no deadline":  {jwtSecret: current, jwtPreviousSecret: previous},
+		"too far":      {jwtSecret: current, jwtPreviousSecret: previous, jwtPreviousUntil: time.Now().Add(200 * 24 * time.Hour).Format("2006-01-02")},
+		"same secret":  {jwtSecret: current, jwtPreviousSecret: current, jwtPreviousUntil: time.Now().Add(time.Hour).Format(time.RFC3339)},
+		"bad deadline": {jwtSecret: current, jwtPreviousSecret: previous, jwtPreviousUntil: "next week"},
+	} {
+		t.Setenv("POOL_AUTH_ENCRYPTION_KEY", "")
+		t.Setenv("POOL_CREDENTIAL_KEY", "")
+		if err := validateSecretStrength(&config{passport: cfg}); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
