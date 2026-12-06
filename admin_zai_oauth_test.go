@@ -382,3 +382,165 @@ func TestZAILoginPollReadyAcceptsCamelCaseAndRefreshToken(t *testing.T) {
 		t.Fatal("ready answer without a Z.ai token was accepted")
 	}
 }
+
+func TestZAIBoundReloginRejectsMismatchedAccountAndRecordsAudit(t *testing.T) {
+	base, err := url.Parse("https://api.z.ai/api/anthropic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pollUserID := "user-1"
+	zai := NewZAIProvider(base)
+	h := &proxyHandler{
+		cfg:      &config{poolDir: t.TempDir(), zaiBase: base},
+		registry: NewProviderRegistry(nil, nil, nil, zai),
+		pool:     newPoolState(nil, false),
+		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/api/v1/oauth/cli/init" {
+				authorize := "https://chat.z.ai/api/oauth/authorize?redirect_uri=https%3A%2F%2Fzcode.z.ai%2Fapi%2Fv1%2Foauth%2Fcli%2Fcallback%2Fzai&state=relogin-state"
+				body, _ := json.Marshal(map[string]any{"code": 0, "data": map[string]any{
+					"flow_id": "flow-123", "authorize_url": authorize,
+					"expires_at": time.Now().Add(5 * time.Minute).Unix(), "poll_interval_sec": 2,
+				}})
+				return zaiTestResponse(200, string(body)), nil
+			}
+			if req.URL.Path == "/api/v1/oauth/cli/poll/flow-123" {
+				return zaiTestResponse(200, fmt.Sprintf(`{"code":0,"data":{"status":"ready","token":"jwt","zai":{"access_token":"oauth-new"},"user":{"user_id":%q,"email":"user@example.com"}}}`, pollUserID)), nil
+			}
+			return zaiLoginRoutes(t, zaiLoginQuota, zaiLoginModelOK)(req)
+		}),
+	}
+	attachContributionFixture(t, h, "member-a")
+	h.pool.accountAuthority = h.passport
+
+	// Seed the original sign-in account owned by member-a.
+	seedReq := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/api/pool/accounts/zai/login/poll", nil), "member-a")
+	initial, err := h.pollZAILogin(seedReq, "flow-123", "poll-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := h.pool.account(initial.accountID)
+	if acc == nil {
+		t.Fatal("initial Z.ai account not found in pool")
+	}
+
+	// Simulate an expired login with penalty=100 and a cached PAT entry in memory.
+	tokens := zai.projectTokens(h.transport)
+	tokens.mu.Lock()
+	tokens.accounts[zaiProjectTokenKey(acc)] = &zaiTokenAccount{oauth: "oauth-old"}
+	tokens.mu.Unlock()
+	markZAIReloginRequired(nil, nil, acc)
+
+	// Block new contributions for member-a: relogin of their own account must still work.
+	h.passport.mu.Lock()
+	h.passport.principals["member-a"].ContributionBlocked = true
+	h.passport.mu.Unlock()
+
+	startRelogin := func(actor, accountID string) *httptest.ResponseRecorder {
+		req := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/api/account-relogin/zai", strings.NewReader(fmt.Sprintf(`{"account_id":%q}`, accountID))), actor)
+		req.SetPathValue("provider", "zai")
+		rec := httptest.NewRecorder()
+		h.handleAccountRelogin(rec, req)
+		return rec
+	}
+
+	// Non-owner cannot start relogin.
+	addAuthorityPrincipal(t, h.passport, "member-b", PrincipalMember)
+	if rec := startRelogin("member-b", acc.ID); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-owner relogin init = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// Owner starts bound relogin.
+	rec := startRelogin("member-a", acc.ID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner relogin init = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var started struct {
+		SessionID string `json:"session_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &started)
+
+	// Relogin session cannot be polled on the contribution endpoint.
+	wrongPath := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/api/pool/accounts/zai/login/poll", strings.NewReader(fmt.Sprintf(`{"session_id":%q}`, started.SessionID))), "member-a")
+	wrongRec := httptest.NewRecorder()
+	h.handleZAILoginPoll(wrongRec, wrongPath)
+	if wrongRec.Code != http.StatusForbidden {
+		t.Fatalf("relogin polled via contribution path = %d %s, want 403", wrongRec.Code, wrongRec.Body.String())
+	}
+
+	// Signing in with a different Z.ai user must be refused without creating a duplicate.
+	pollUserID = "user-other"
+	mismatchReq := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/api/account-relogin/zai/poll", strings.NewReader(fmt.Sprintf(`{"session_id":%q}`, started.SessionID))), "member-a")
+	mismatchReq.SetPathValue("provider", "zai")
+	mismatchReq.SetPathValue("step", "poll")
+	mismatchRec := httptest.NewRecorder()
+	h.handleAccountRelogin(mismatchRec, mismatchReq)
+	var mismatchStatus map[string]any
+	_ = json.Unmarshal(mismatchRec.Body.Bytes(), &mismatchStatus)
+	if mismatchStatus["status"] != "error" || !strings.Contains(fmt.Sprint(mismatchStatus["error"]), "does not match") {
+		t.Fatalf("mismatched relogin = %d %s", mismatchRec.Code, mismatchRec.Body.String())
+	}
+	if h.pool.count() != 1 || !acc.NeedsLogin || !acc.Dead {
+		t.Fatalf("mismatched relogin mutated pool: count=%d needs_login=%v dead=%v", h.pool.count(), acc.NeedsLogin, acc.Dead)
+	}
+
+	// Signing in with the matching Z.ai user updates in place, clears penalty/cache, and writes audit.
+	pollUserID = "user-1"
+	rec2 := startRelogin("member-a", acc.ID)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second relogin init = %d %s", rec2.Code, rec2.Body.String())
+	}
+	_ = json.Unmarshal(rec2.Body.Bytes(), &started)
+	okReq := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/api/account-relogin/zai/poll", strings.NewReader(fmt.Sprintf(`{"session_id":%q}`, started.SessionID))), "member-a")
+	okReq.SetPathValue("provider", "zai")
+	okReq.SetPathValue("step", "poll")
+	okRec := httptest.NewRecorder()
+	h.handleAccountRelogin(okRec, okReq)
+	var okStatus map[string]any
+	_ = json.Unmarshal(okRec.Body.Bytes(), &okStatus)
+	if okStatus["status"] != "complete" || okStatus["account_id"] != acc.ID {
+		t.Fatalf("matching relogin = %d %s", okRec.Code, okRec.Body.String())
+	}
+	acc.mu.Lock()
+	dead, needsLogin, penalty, lastRefresh := acc.Dead, acc.NeedsLogin, acc.Penalty, acc.LastRefresh
+	acc.mu.Unlock()
+	if dead || needsLogin || penalty != 0 || lastRefresh.IsZero() {
+		t.Fatalf("account after relogin: dead=%v needs_login=%v penalty=%v last_refresh=%v", dead, needsLogin, penalty, lastRefresh)
+	}
+	tokens.mu.Lock()
+	_, stillCached := tokens.accounts[zaiProjectTokenKey(acc)]
+	tokens.mu.Unlock()
+	if stillCached {
+		t.Fatal("stale project token cache entry survived relogin")
+	}
+	entries, err := h.passport.recentAudit(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundAudit := false
+	for _, entry := range entries {
+		if entry.Action == "provider.account_relogin" && entry.SubjectID == acc.ID && entry.Detail == "zai" {
+			foundAudit = true
+			break
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("missing provider.account_relogin audit entry: %+v", entries)
+	}
+
+	// Deleting the Z.ai account purges any cached credentials in memory.
+	tokens.mu.Lock()
+	tokens.accounts[zaiProjectTokenKey(acc)] = &zaiTokenAccount{oauth: "oauth-new"}
+	tokens.mu.Unlock()
+	delReq := contributionRequestActor(httptest.NewRequest(http.MethodPost, "/api/account-table/"+acc.ID+"/delete", nil), "member-a")
+	delRec := httptest.NewRecorder()
+	h.handleAccountDelete(delRec, delReq, acc.ID)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete = %d %s", delRec.Code, delRec.Body.String())
+	}
+	tokens.mu.Lock()
+	_, leakedAfterDelete := tokens.accounts[zaiProjectTokenKey(acc)]
+	tokens.mu.Unlock()
+	if leakedAfterDelete {
+		t.Fatal("Z.ai project token cache was not cleared on account delete")
+	}
+}

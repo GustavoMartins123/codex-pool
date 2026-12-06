@@ -172,6 +172,12 @@ func (h *proxyHandler) handleAccountRelogin(w http.ResponseWriter, r *http.Reque
 		} else {
 			h.handleAntigravityRelogin(w, r)
 		}
+	case "zai":
+		if r.PathValue("step") == "poll" {
+			h.handleZAILoginPoll(w, r)
+		} else {
+			h.handleZAIRelogin(w, r)
+		}
 	default:
 		httpwire.RespondJSONError(w, http.StatusNotFound, "relogin is not supported for this provider")
 	}
@@ -184,7 +190,8 @@ func (h *proxyRoutes) registerAccountTableRoutes(register httpRouteRegister) {
 	register("/api/account-table/{id}/{action}", h.accountTableRoute(http.MethodPost, h.handleAccountTableAction))
 	register("/api/account-relogin/{provider}", h.accountTableRoute(http.MethodPost, h.handleAccountRelogin))
 	register("/api/account-relogin/{provider}/{step}", h.accountTableRoute(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("step") != "exchange" {
+		step := r.PathValue("step")
+		if step != "exchange" && !(r.PathValue("provider") == "zai" && step == "poll") {
 			httpwire.RespondJSONError(w, http.StatusNotFound, "not found")
 			return
 		}

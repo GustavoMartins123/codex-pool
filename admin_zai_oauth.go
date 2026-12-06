@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,14 +27,15 @@ const (
 )
 
 type zaiLoginSession struct {
-	actor     string
-	pollToken string
-	flowID    string
-	expiresAt time.Time
-	status    string
-	accountID string
-	email     string
-	err       string
+	actor            string
+	pollToken        string
+	flowID           string
+	reloginAccountID string
+	expiresAt        time.Time
+	status           string
+	accountID        string
+	email            string
+	err              string
 }
 
 type zaiLoginSessions struct {
@@ -225,7 +227,65 @@ func (h *proxyHandler) zaiRequest(ctx context.Context, method, target, authoriza
 }
 
 func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request) {
-	if !h.checkContributionAttempt(w,r) { return }
+	if !h.checkContributionAttempt(w, r) {
+		return
+	}
+	h.startZAILogin(w, r, "")
+}
+
+func (h *proxyHandler) handleZAIRelogin(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		AccountID string `json:"account_id"`
+	}
+	if err := decodeJSONBody(w, r, formJSONBodyLimit, &input); err != nil {
+		httpwire.RespondJSONError(w, jsonBodyStatus(err), "invalid JSON")
+		return
+	}
+	accountID := strings.TrimSpace(input.AccountID)
+	if accountID == "" {
+		httpwire.RespondJSONError(w, http.StatusBadRequest, "account_id is required")
+		return
+	}
+	target := h.zaiBoundReloginTarget(w, r, accountID)
+	if target == nil {
+		return
+	}
+	h.startZAILogin(w, r, target.ID)
+}
+
+func (h *proxyHandler) zaiBoundReloginTarget(w http.ResponseWriter, r *http.Request, accountID string) *Account {
+	if h.pool == nil {
+		httpwire.RespondJSONError(w, http.StatusNotFound, "Z.ai account not found")
+		return nil
+	}
+	for _, account := range h.pool.allAccounts() {
+		if account.ID != accountID || account.Type != AccountTypeZAI {
+			continue
+		}
+		authority := h.passport
+		if authority == nil {
+			authority = h.pool.accountAuthority
+		}
+		if authority != nil {
+			if err := authority.authorizeAccount(providerContributionActor(r), account, "manage"); err != nil {
+				httpwire.RespondJSONError(w, http.StatusForbidden, "account management denied")
+				return nil
+			}
+		}
+		account.mu.Lock()
+		authKind := account.zai.auth
+		account.mu.Unlock()
+		if authKind != zaiAuthProjectToken && authKind != zaiAuthLegacyOAuth {
+			httpwire.RespondJSONError(w, http.StatusBadRequest, "Z.ai relogin requires a sign-in account")
+			return nil
+		}
+		return account
+	}
+	httpwire.RespondJSONError(w, http.StatusNotFound, "Z.ai account not found")
+	return nil
+}
+
+func (h *proxyHandler) startZAILogin(w http.ResponseWriter, r *http.Request, reloginAccountID string) {
 	pollToken, err := zaiRandomHex(32)
 	if err != nil {
 		httpwire.RespondJSONError(w, http.StatusInternalServerError, "could not create OAuth token")
@@ -250,7 +310,7 @@ func (h *proxyHandler) handleZAILoginInit(w http.ResponseWriter, r *http.Request
 	}
 	actor := providerContributionActor(r)
 	if !h.logins.zai.start(sessionID, actor, &zaiLoginSession{
-		actor: actor, pollToken: pollToken, flowID: data.FlowID,
+		actor: actor, pollToken: pollToken, flowID: data.FlowID, reloginAccountID: reloginAccountID,
 		expiresAt: now.Add(lifetime), status: "pending",
 	}) {
 		httpwire.RespondJSONError(w, http.StatusConflict, "Z.ai login is still being finalized")
@@ -314,8 +374,19 @@ func (h *proxyHandler) handleZAILoginPoll(w http.ResponseWriter, r *http.Request
 		httpwire.RespondJSON(w, status)
 		return
 	}
+	reloginAccountID := session.reloginAccountID
+	if reloginAccountID != "" && r.URL.Path != "/api/account-relogin/zai/poll" {
+		h.logins.zai.finishPoll(session, nil, nil)
+		httpwire.RespondJSONError(w, http.StatusForbidden, "relogin session requires the relogin endpoint")
+		return
+	}
+	if reloginAccountID == "" && r.URL.Path == "/api/account-relogin/zai/poll" {
+		h.logins.zai.finishPoll(session, nil, nil)
+		httpwire.RespondJSONError(w, http.StatusForbidden, "session is not a relogin session")
+		return
+	}
 
-	result, err := h.pollZAILogin(r, flowID, pollToken)
+	result, err := h.pollZAILoginFor(r, flowID, pollToken, reloginAccountID)
 	httpwire.RespondJSON(w, h.logins.zai.finishPoll(session, result, err))
 }
 
@@ -373,6 +444,10 @@ func (p zaiLoginPoll) ready() (*zaiOAuthGrant, error) {
 }
 
 func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (*zaiLoginResult, error) {
+	return h.pollZAILoginFor(r, flowID, pollToken, "")
+}
+
+func (h *proxyHandler) pollZAILoginFor(r *http.Request, flowID, pollToken, reloginAccountID string) (*zaiLoginResult, error) {
 	ctx := r.Context()
 	var poll zaiLoginPoll
 	target := zaiOAuthOrigin + "/api/v1/oauth/cli/poll/" + url.PathEscape(flowID)
@@ -409,14 +484,26 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 		OrganizationID: pat.Location.OrganizationID, ProjectID: pat.Location.ProjectID, APIKeyID: pat.Location.APIKeyID,
 		LinkedAt: linkedAt, AddedAt: linkedAt,
 	}
+	if reloginAccountID != "" {
+		existing, err := h.zaiBoundReloginAccount(r, reloginAccountID, data.userID)
+		if err != nil {
+			return nil, err
+		}
+		if err := zaiRelogin(zaiProviderIn(h.registry), existing, account, pat); err != nil {
+			return nil, err
+		}
+		h.recordZAIReloginAudit(providerContributionActor(r), existing.ID)
+		return &zaiLoginResult{accountID: existing.ID, email: email}, nil
+	}
 	existing, err := h.zaiReloginTarget(r, data.userID)
 	if err != nil {
 		return nil, err
 	}
 	if existing != nil {
-		if err := zaiRelogin(existing, account, pat); err != nil {
+		if err := zaiRelogin(zaiProviderIn(h.registry), existing, account, pat); err != nil {
 			return nil, err
 		}
+		h.recordZAIReloginAudit(providerContributionActor(r), existing.ID)
 		return &zaiLoginResult{accountID: existing.ID, email: email}, nil
 	}
 	accountID, err := h.contributions().save(r, AccountTypeZAI, data.userID, account)
@@ -424,6 +511,63 @@ func (h *proxyHandler) pollZAILogin(r *http.Request, flowID, pollToken string) (
 		return nil, err
 	}
 	return &zaiLoginResult{accountID: accountID, email: email}, nil
+}
+
+func (h *proxyHandler) recordZAIReloginAudit(actor, accountID string) {
+	if h.passport == nil {
+		return
+	}
+	if err := h.passport.recordAudit(actor, "provider.account_relogin", accountID, "zai"); err != nil {
+		log.Printf("record Z.ai relogin audit: %v", err)
+	}
+}
+
+func (h *proxyHandler) zaiBoundReloginAccount(r *http.Request, accountID, userID string) (*Account, error) {
+	if h.pool == nil {
+		return nil, errors.New("Z.ai account not found")
+	}
+	var target *Account
+	for _, account := range h.pool.allAccounts() {
+		if account.Type == AccountTypeZAI && account.ID == accountID {
+			target = account
+			break
+		}
+	}
+	if target == nil {
+		return nil, errors.New("Z.ai account not found")
+	}
+	authority := h.passport
+	if authority == nil {
+		authority = h.pool.accountAuthority
+	}
+	if authority != nil {
+		if err := authority.authorizeAccount(providerContributionActor(r), target, "manage"); err != nil {
+			return nil, errors.New("account management denied")
+		}
+	}
+	target.mu.Lock()
+	authKind := target.zai.auth
+	file := target.File
+	target.mu.Unlock()
+	if authKind != zaiAuthProjectToken && authKind != zaiAuthLegacyOAuth {
+		return nil, errors.New("Z.ai relogin requires a sign-in account")
+	}
+	matched := false
+	if dir, err := contributionDirectory(AccountTypeZAI); err == nil {
+		matched = target.ID == dir+"_"+contributionFingerprint(AccountTypeZAI, userID)[:24]
+	}
+	if !matched && file != "" {
+		if raw, err := target.vault.ReadAccountFile(file); err == nil {
+			var stored ZAIAuthJSON
+			if json.Unmarshal(raw, &stored) == nil && strings.TrimSpace(stored.UserID) != "" {
+				matched = strings.TrimSpace(stored.UserID) == userID
+			}
+		}
+	}
+	if !matched {
+		return nil, errors.New("signed-in Z.ai account does not match the selected pool account")
+	}
+	return target, nil
 }
 
 func (h *proxyHandler) zaiReloginTarget(r *http.Request, userID string) (*Account, error) {
@@ -447,15 +591,16 @@ func (h *proxyHandler) zaiReloginTarget(r *http.Request, userID string) (*Accoun
 	return nil, nil
 }
 
-func zaiRelogin(target *Account, update ZAIAuthJSON, pat zaiProjectToken) error {
+func zaiRelogin(zai *ZAIProvider, target *Account, update ZAIAuthJSON, pat zaiProjectToken) error {
 	target.mu.Lock()
-	defer target.mu.Unlock()
 	raw, err := target.vault.ReadAccountFile(target.File)
 	if err != nil {
+		target.mu.Unlock()
 		return err
 	}
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil {
+		target.mu.Unlock()
 		return fmt.Errorf("parse %s: %w", target.File, err)
 	}
 	for field, value := range map[string]string{
@@ -475,11 +620,13 @@ func zaiRelogin(target *Account, update ZAIAuthJSON, pat zaiProjectToken) error 
 		delete(root, field)
 	}
 	if err := target.vault.AtomicWriteJSON(target.File, root); err != nil {
+		target.mu.Unlock()
 		return err
 	}
 	target.RefreshToken = update.ZAIAccessToken
 	target.AccessToken = pat.Token
 	target.ExpiresAt = pat.ExpiresAt
+	target.LastRefresh = time.Now().UTC()
 	level := target.zai.planLevel
 	if update.PlanLevel != "" {
 		level = update.PlanLevel
@@ -489,9 +636,18 @@ func zaiRelogin(target *Account, update ZAIAuthJSON, pat zaiProjectToken) error 
 		target.Email = update.Email
 	}
 	target.Dead = false
+	target.Penalty = 0
+	target.RateLimitUntil = time.Time{}
 	target.NeedsLogin = false
 	target.AuthError = ""
 	target.RefreshBlocked = false
+	key := zaiProjectTokenKey(target)
+	target.mu.Unlock()
+	if zai != nil {
+		if tokens := zai.issuedTokens(); tokens != nil {
+			tokens.Forget(key)
+		}
+	}
 	return nil
 }
 

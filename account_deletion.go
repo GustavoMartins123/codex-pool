@@ -181,6 +181,13 @@ func (h *proxyHandler) handleAccountDelete(w http.ResponseWriter, r *http.Reques
 	}
 
 	h.pool.removeAccount(id)
+	if target.Type == AccountTypeZAI {
+		if zai := zaiProviderIn(h.registry); zai != nil {
+			if tokens := zai.issuedTokens(); tokens != nil {
+				tokens.Forget(zaiProjectTokenKey(target))
+			}
+		}
+	}
 
 	if h.store != nil {
 		h.store.forgetRateLimits(id)
