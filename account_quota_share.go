@@ -205,6 +205,8 @@ type quotaMeterReading struct {
 	UsedPct float64 // 0-100
 	ResetAt time.Time
 	Length  time.Duration
+	// ReportedAt is when the upstream produced the figure; zero when unknown.
+	ReportedAt time.Time
 }
 
 func quotaMeterKey(provider AccountType, accountID, family, window string) string {
@@ -249,6 +251,7 @@ func (p *poolState) quotaShareFamily(a *Account, model string) (string, bool) {
 // quotaShareReadings reads the windows a family draws from on an account.
 func (p *poolState) quotaShareReadings(a *Account, family string) []quotaMeterReading {
 	var out []quotaMeterReading
+	var reportedAt time.Time
 	add := func(window string, length time.Duration, used float64, reset time.Time) {
 		if !validQuotaFraction(used) {
 			return
@@ -258,13 +261,14 @@ func (p *poolState) quotaShareReadings(a *Account, family string) []quotaMeterRe
 				return
 			}
 		}
-		out = append(out, quotaMeterReading{Key: quotaMeterKey(a.Type, a.ID, family, window), Family: family, Window: window, UsedPct: used * 100, ResetAt: reset, Length: length})
+		out = append(out, quotaMeterReading{Key: quotaMeterKey(a.Type, a.ID, family, window), Family: family, Window: window, UsedPct: used * 100, ResetAt: reset, Length: length, ReportedAt: reportedAt})
 	}
 	switch a.Type {
 	case AccountTypeCodex, AccountTypeClaude:
 		a.mu.Lock()
 		snap := a.Usage
 		a.mu.Unlock()
+		reportedAt = snap.RetrievedAt
 		if usagePrimaryWindowAvailable(snap) {
 			window, length := quotaWindowName(snap.PrimaryWindowMinutes, quotaShareWindowFiveHour)
 			add(window, length, usagePrimaryUsed(snap), snap.PrimaryResetAt)
@@ -281,6 +285,10 @@ func (p *poolState) quotaShareReadings(a *Account, family string) []quotaMeterRe
 		if !ok || snapshot.QuotaSummary == nil {
 			return nil
 		}
+		reportedAt = snapshot.QuotaSummary.FetchedAt
+		if reportedAt.IsZero() {
+			reportedAt = snapshot.FetchedAt
+		}
 		buckets := snapshot.QuotaSummary.familyBuckets(family)
 		for _, w := range []struct {
 			bucket, name string
@@ -296,45 +304,189 @@ func (p *poolState) quotaShareReadings(a *Account, family string) []quotaMeterRe
 
 // quotaMeterState is the ledger of one account window.
 type quotaMeterState struct {
-	ResetAt    time.Time          `json:"reset_at,omitempty"`
-	UsedPct    float64            `json:"used_pct"`
-	ObservedAt time.Time          `json:"observed_at,omitempty"`
-	PctPerUnit float64            `json:"pct_per_unit,omitempty"`
+	ResetAt    time.Time `json:"reset_at,omitempty"`
+	UsedPct    float64   `json:"used_pct"`
+	ObservedAt time.Time `json:"observed_at,omitempty"`
+	// ReportedAt is when the upstream produced the last figure applied.
+	ReportedAt time.Time `json:"reported_at,omitempty"`
+	PctPerUnit float64   `json:"pct_per_unit,omitempty"`
+	// Traffic is the weighted traffic no upstream report has accounted for
+	// yet, with the time it was sent.
+	Traffic []quotaTraffic `json:"traffic,omitempty"`
+	// Pending is the version 1 form of Traffic, without times. It is only
+	// read from stored ledgers and moved into Traffic.
 	Pending    map[string]float64 `json:"pending,omitempty"`
 	Attributed map[string]float64 `json:"attributed,omitempty"`
 }
 
+// quotaTraffic is one party's traffic within one minute.
+type quotaTraffic struct {
+	Party string    `json:"p"`
+	Units float64   `json:"u"`
+	At    time.Time `json:"t"`
+}
+
+const (
+	// quotaShareReportLag is how long an upstream may take to count a
+	// request in the figure it reports. Traffic newer than a report by less
+	// than this is not considered covered by it.
+	quotaShareReportLag = 2 * time.Minute
+	// quotaShareTrafficLimit bounds the traffic entries of one meter; past
+	// it, entries merge into coarser time slots.
+	quotaShareTrafficLimit = 1024
+)
+
+// migratePending moves version 1 pending units into Traffic, dated at the
+// last observation so the next report resolves them.
+func (st *quotaMeterState) migratePending() {
+	if len(st.Pending) == 0 {
+		st.Pending = nil
+		return
+	}
+	for party, units := range st.Pending {
+		st.Traffic = append(st.Traffic, quotaTraffic{Party: party, Units: units, At: st.ObservedAt})
+	}
+	st.Pending = nil
+}
+
+// addTraffic records units for party at now, merging with the party's
+// entry from the same minute.
+func (st *quotaMeterState) addTraffic(party string, units float64, now time.Time) {
+	slot := now.UTC().Truncate(time.Minute)
+	for i := len(st.Traffic) - 1; i >= 0 && !st.Traffic[i].At.Before(slot); i-- {
+		if st.Traffic[i].Party == party {
+			st.Traffic[i].Units += units
+			if now.After(st.Traffic[i].At) {
+				st.Traffic[i].At = now
+			}
+			return
+		}
+	}
+	st.Traffic = append(st.Traffic, quotaTraffic{Party: party, Units: units, At: now})
+	if len(st.Traffic) > quotaShareTrafficLimit {
+		st.compactTraffic(10 * time.Minute)
+	}
+}
+
+// compactTraffic merges each party's entries into slots of the given size,
+// keeping the latest time of each slot.
+func (st *quotaMeterState) compactTraffic(slot time.Duration) {
+	type key struct {
+		party string
+		at    time.Time
+	}
+	merged := map[key]*quotaTraffic{}
+	out := make([]quotaTraffic, 0, len(st.Traffic))
+	for _, t := range st.Traffic {
+		k := key{t.Party, t.At.UTC().Truncate(slot)}
+		if m := merged[k]; m != nil {
+			m.Units += t.Units
+			if t.At.After(m.At) {
+				m.At = t.At
+			}
+			continue
+		}
+		out = append(out, t)
+		merged[k] = &out[len(out)-1]
+	}
+	st.Traffic = out
+}
+
 func (st *quotaMeterState) pendingTotal() float64 {
 	total := 0.0
+	for _, t := range st.Traffic {
+		total += t.Units
+	}
 	for _, units := range st.Pending {
 		total += units
 	}
 	return total
 }
 
-// observe moves the ledger to a new reading, attributing any rise in the
-// used percentage to the parties whose traffic is still pending.
+func (st *quotaMeterState) pendingUnits(party string) float64 {
+	units := st.Pending[party]
+	for _, t := range st.Traffic {
+		if t.Party == party {
+			units += t.Units
+		}
+	}
+	return units
+}
+
+// attribute gives delta percentage points to the given traffic, in
+// proportion to its units, and learns the percent-per-unit rate.
+func (st *quotaMeterState) attribute(delta float64, traffic []quotaTraffic) {
+	total := 0.0
+	for _, t := range traffic {
+		total += t.Units
+	}
+	if delta <= 0 || total <= 0 {
+		return
+	}
+	if st.Attributed == nil {
+		st.Attributed = map[string]float64{}
+	}
+	for _, t := range traffic {
+		st.Attributed[t.Party] += delta * t.Units / total
+	}
+	rate := delta / total
+	if st.PctPerUnit <= 0 {
+		st.PctPerUnit = rate
+	} else {
+		st.PctPerUnit += quotaShareRateSmoothing * (rate - st.PctPerUnit)
+	}
+}
+
+// dropTrafficBefore forgets traffic sent before t, which belongs to a
+// window that has ended.
+func (st *quotaMeterState) dropTrafficBefore(t time.Time) {
+	kept := st.Traffic[:0]
+	for _, entry := range st.Traffic {
+		if !entry.At.Before(t) {
+			kept = append(kept, entry)
+		}
+	}
+	st.Traffic = kept
+}
+
+// observe moves the ledger to a new reading.
+//
+// A reading whose report time is known settles every traffic entry sent
+// before that report (allowing for the upstream's counting lag): any rise
+// in the used percentage is split among those entries by units, and the
+// entries leave the ledger whether or not the figure rose, because the
+// report already includes them. Without this, traffic that the upstream
+// counted as little or nothing, or traffic from before an upstream reset,
+// would stay estimated forever and inflate every share. A reading without a
+// report time (or the same report seen again) attributes a rise to all
+// unsettled traffic.
 func (st *quotaMeterState) observe(r quotaMeterReading, now time.Time) bool {
+	changed := len(st.Pending) > 0
+	st.migratePending()
 	if !r.ResetAt.IsZero() && !r.ResetAt.After(now) {
 		// The reading describes a window that already ended: the quota has
 		// refilled even if upstream has not said so yet.
-		if st.UsedPct == 0 && len(st.Attributed) == 0 && st.ResetAt.IsZero() && !st.ObservedAt.IsZero() {
-			return false
+		if st.UsedPct == 0 && len(st.Attributed) == 0 && st.ResetAt.IsZero() && !st.ObservedAt.IsZero() && len(st.Traffic) == 0 {
+			return changed
 		}
+		st.dropTrafficBefore(r.ResetAt)
 		st.UsedPct, st.Attributed, st.ResetAt, st.ObservedAt = 0, nil, time.Time{}, now
 		return true
 	}
 	if st.ObservedAt.IsZero() {
 		// The first reading is a baseline: usage before it belongs to no
 		// party the pool can name.
-		st.ResetAt, st.UsedPct, st.ObservedAt = r.ResetAt, r.UsedPct, now
+		st.ResetAt, st.UsedPct, st.ObservedAt, st.ReportedAt = r.ResetAt, r.UsedPct, now, r.ReportedAt
 		return true
 	}
-	rolled := !st.ResetAt.IsZero() && !st.ResetAt.After(now) ||
+	ended := !st.ResetAt.IsZero() && !st.ResetAt.After(now)
+	rolled := ended ||
 		!st.ResetAt.IsZero() && !r.ResetAt.IsZero() && r.ResetAt.Sub(st.ResetAt) > r.Length/2 ||
 		r.UsedPct+quotaShareRolloverDrop < st.UsedPct
-	changed := false
 	if rolled {
+		if ended {
+			st.dropTrafficBefore(st.ResetAt)
+		}
 		st.UsedPct, st.Attributed = 0, nil
 		changed = true
 	}
@@ -344,47 +496,61 @@ func (st *quotaMeterState) observe(r quotaMeterReading, now time.Time) bool {
 	}
 	st.ObservedAt = now
 	delta := r.UsedPct - st.UsedPct
-	if delta <= 0 {
+	if delta > 0 {
+		st.UsedPct = r.UsedPct
+		changed = true
+	}
+	fresh := !r.ReportedAt.IsZero() && r.ReportedAt.After(st.ReportedAt)
+	if !fresh {
+		if delta > 0 {
+			st.attribute(delta, st.Traffic)
+			st.Traffic = nil
+		}
 		return changed
 	}
-	st.UsedPct = r.UsedPct
-	total := st.pendingTotal()
-	if total <= 0 {
-		return true
+	st.ReportedAt = r.ReportedAt
+	settledBefore := r.ReportedAt.Add(-quotaShareReportLag)
+	var settled, open []quotaTraffic
+	for _, t := range st.Traffic {
+		if t.At.After(settledBefore) {
+			open = append(open, t)
+		} else {
+			settled = append(settled, t)
+		}
 	}
-	if st.Attributed == nil {
-		st.Attributed = map[string]float64{}
+	if len(settled) == 0 && delta > 0 {
+		// Only traffic inside the counting lag can explain the rise.
+		settled, open = open, nil
 	}
-	for party, units := range st.Pending {
-		st.Attributed[party] += delta * units / total
-	}
-	rate := delta / total
-	if st.PctPerUnit <= 0 {
-		st.PctPerUnit = rate
-	} else {
-		st.PctPerUnit += quotaShareRateSmoothing * (rate - st.PctPerUnit)
-	}
-	st.Pending = nil
+	st.attribute(delta, settled)
+	st.Traffic = open
 	return true
 }
 
 func (st *quotaMeterState) partyUsed(party string) float64 {
-	return st.Attributed[party] + st.Pending[party]*st.PctPerUnit
+	return st.Attributed[party] + st.pendingUnits(party)*st.PctPerUnit
 }
 
 func (st *quotaMeterState) principalUsed(principal string) float64 {
 	used := 0.0
 	seen := map[string]bool{}
-	for _, parties := range []map[string]float64{st.Attributed, st.Pending} {
-		for party := range parties {
-			if seen[party] {
-				continue
-			}
-			seen[party] = true
-			if p, _ := poolid.Split(party); p == principal {
-				used += st.partyUsed(party)
-			}
+	consider := func(party string) {
+		if seen[party] {
+			return
 		}
+		seen[party] = true
+		if p, _ := poolid.Split(party); p == principal {
+			used += st.partyUsed(party)
+		}
+	}
+	for party := range st.Attributed {
+		consider(party)
+	}
+	for party := range st.Pending {
+		consider(party)
+	}
+	for _, t := range st.Traffic {
+		consider(t.Party)
 	}
 	return used
 }
@@ -554,10 +720,8 @@ func (l *quotaShareLedger) record(readings []quotaMeterReading, party string, un
 		if st.ObservedAt.IsZero() {
 			st.observe(r, now)
 		}
-		if st.Pending == nil {
-			st.Pending = map[string]float64{}
-		}
-		st.Pending[party] += units
+		st.migratePending()
+		st.addTraffic(party, units, now)
 		st.observe(r, now)
 		l.markDirtyLocked(r.Key)
 	}
@@ -572,6 +736,7 @@ func (l *quotaShareLedger) snapshot(key string) quotaMeterState {
 		return quotaMeterState{}
 	}
 	out := *st
+	out.Traffic = append([]quotaTraffic(nil), st.Traffic...)
 	out.Pending = make(map[string]float64, len(st.Pending))
 	for k, v := range st.Pending {
 		out.Pending[k] = v
