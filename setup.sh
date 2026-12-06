@@ -85,6 +85,8 @@ for key in "${keys[@]}"; do
   [[ -z ${values[$key]:-} ]] || continue
   value=$(openssl rand -hex 32) || fail 'Cryptographic secret generation failed.'
   [[ "$value" =~ ^[[:xdigit:]]{64}$ ]] || fail 'OpenSSL returned invalid key material.'
+  # New Passport keys use the version 2 derivation (HKDF over 256-bit material).
+  [[ "$key" != POOL_AUTH_ENCRYPTION_KEY ]] || value="v2:$value"
   if [[ -n ${found[$key]:-} ]]; then
     lines[${positions[$key]}]="$key=$value"
   else
