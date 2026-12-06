@@ -116,6 +116,7 @@ func (h *proxyRoutes) registerPassportRoutes(register httpRouteRegister) {
 	register("/api/console/account-contribution", h.handleContributionPolicy)
 	register("/api/console/operator-accounts", h.handleOperatorAccounts)
 	register("/api/console/shareable-accounts", h.handleShareableAccounts)
+	register("/api/console/crypto-status", h.handleCryptoStatus)
 	register.subtree("/api/console/policies", h.serveGatewayTraffic, h.handlePolicyRoute)
 	register.subtree("/api/principals", h.serveGatewayTraffic, h.handlePrincipalItem)
 

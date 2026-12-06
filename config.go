@@ -443,6 +443,7 @@ type config struct {
 	decryptCredentials         bool
 	checkCredentials           bool
 	dryRun                     bool
+	cryptoStatus               bool
 	cryptoBackupDir            string
 	rotatePassportKey          bool
 	duckPath                   string

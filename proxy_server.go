@@ -82,6 +82,12 @@ func prepareProxyStartup(cfg *config) (bool, error) {
 	if err := restorer.recoverPairedRestore(cfg.storePath, duckPath); err != nil {
 		return false, fmt.Errorf("recover paired restore: %w", err)
 	}
+	if cfg.cryptoStatus {
+		if err := printCryptoStatus(cfg, os.Stdout); err != nil {
+			return false, fmt.Errorf("crypto status: %w", err)
+		}
+		return true, nil
+	}
 	if cfg.rotatePassportKey {
 		report, err := rotatePassportKey(cfg.storePath, os.Getenv("POOL_AUTH_ENCRYPTION_KEY_OLD"), os.Getenv("POOL_AUTH_ENCRYPTION_KEY"), passportRotationOptions{DryRun: cfg.dryRun, BackupDir: cfg.cryptoBackupDir})
 		if err != nil {

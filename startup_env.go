@@ -16,6 +16,7 @@ func registerStartupFlags(fs *flag.FlagSet, cfg *config) *string {
 	fs.BoolVar(&cfg.decryptCredentials, "decrypt-credentials", false, "decrypt every encrypted credential file back to plaintext (requires POOL_CREDENTIAL_KEY), then exit")
 	fs.BoolVar(&cfg.checkCredentials, "check-credentials", false, "verify every credential file decodes with POOL_CREDENTIAL_KEY (offline integrity check), then exit")
 	fs.BoolVar(&cfg.rotatePassportKey, "rotate-passport-key", false, "re-seal every sealed Passport record in the offline Bolt database from POOL_AUTH_ENCRYPTION_KEY_OLD to the version 2 POOL_AUTH_ENCRYPTION_KEY, after a verified backup, then exit")
+	fs.BoolVar(&cfg.cryptoStatus, "crypto-status", false, "print the cryptographic inventory (secret kinds, key versions, legacy token window, sealed records) as JSON without writing anything, then exit")
 	fs.BoolVar(&cfg.dryRun, "dry-run", false, "with -rotate-passport-key, report what would change without writing")
 	fs.StringVar(&cfg.cryptoBackupDir, "crypto-backup-dir", "", "directory for the database backup taken before a key rotation (default: next to the database)")
 	return envPath
