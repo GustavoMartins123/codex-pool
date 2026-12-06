@@ -133,3 +133,129 @@ func TestQuotaShareTrafficStaysBounded(t *testing.T) {
 		t.Fatalf("traffic entries=%d units=%v", len(st.Traffic), st.pendingTotal())
 	}
 }
+
+// settleReport adds traffic for each party one minute after start, then
+// observes a report ten minutes after start at the given figure.
+func settleReport(st *quotaMeterState, start time.Time, reset time.Time, figure float64, traffic map[string]float64) time.Time {
+	st.trackUnits()
+	for party, units := range traffic {
+		st.addTraffic(party, units, start.Add(time.Minute))
+		st.Units[party] += units
+	}
+	at := start.Add(10 * time.Minute)
+	st.observe(weeklyReading(figure, reset, at), at)
+	return at
+}
+
+func TestQuotaShareCountsOnlyTheRecipientsOwnTraffic(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	reset := t0.Add(6 * 24 * time.Hour)
+	st := &quotaMeterState{}
+	st.observe(weeklyReading(0, reset, t0), t0)
+	// Three reports where only Bob's pool traffic moved the figure: 1000
+	// units cost one point.
+	now, figure := t0, 0.0
+	for range 3 {
+		figure++
+		now = settleReport(st, now, reset, figure, map[string]float64{"bob": 1000})
+	}
+	if !near(st.principalUsed("bob"), 3) {
+		t.Fatalf("bob after three reports = %v, want 3", st.principalUsed("bob"))
+	}
+	// The owner works directly while Bob sends another 1000 units: the
+	// figure jumps by 11, but only Bob's own traffic counts for him.
+	figure += 11
+	now = settleReport(st, now, reset, figure, map[string]float64{"bob": 1000})
+	if !near(st.principalUsed("bob"), 4) {
+		t.Fatalf("bob was charged for the owner's direct use: %v", st.principalUsed("bob"))
+	}
+	if !near(st.totalUsed(), 14) {
+		t.Fatalf("account total = %v, want the upstream figure 14", st.totalUsed())
+	}
+	// Owner use alone, with no pool traffic, never reaches Bob.
+	figure += 20
+	now = now.Add(10 * time.Minute)
+	st.observe(weeklyReading(figure, reset, now), now)
+	if !near(st.principalUsed("bob"), 4) {
+		t.Fatalf("bob after owner-only use = %v", st.principalUsed("bob"))
+	}
+}
+
+func TestQuotaShareFallsBackToSplittingRisesUntilTheRateIsKnown(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	reset := t0.Add(6 * 24 * time.Hour)
+	st := &quotaMeterState{}
+	st.observe(weeklyReading(0, reset, t0), t0)
+	// One report: too few to trust a rate, so the rise is split.
+	settleReport(st, t0, reset, 5, map[string]float64{"bob": 1000, "carol": 3000})
+	if _, ok := st.rate(); ok {
+		t.Fatal("a rate from one report")
+	}
+	if !near(st.principalUsed("bob"), 1.25) || !near(st.principalUsed("carol"), 3.75) {
+		t.Fatalf("split bob=%v carol=%v", st.principalUsed("bob"), st.principalUsed("carol"))
+	}
+}
+
+func TestQuotaShareOwnTrafficRestartsWithTheWindow(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	reset := t0.Add(2 * time.Hour)
+	st := &quotaMeterState{}
+	st.observe(weeklyReading(0, reset, t0), t0)
+	now, figure := t0, 0.0
+	for range 4 {
+		figure += 2
+		now = settleReport(st, now, reset, figure, map[string]float64{"bob": 1000})
+	}
+	if !near(st.principalUsed("bob"), 8) {
+		t.Fatalf("bob = %v", st.principalUsed("bob"))
+	}
+	next := reset.Add(7 * 24 * time.Hour)
+	after := reset.Add(5 * time.Minute)
+	st.observe(weeklyReading(0, next, after), after)
+	if st.principalUsed("bob") != 0 {
+		t.Fatalf("bob in the new window = %v", st.principalUsed("bob"))
+	}
+	// The rate learned before the reset carries over.
+	settleReport(st, after, next, 2, map[string]float64{"bob": 1000})
+	if !near(st.principalUsed("bob"), 2) {
+		t.Fatalf("bob after the first report of the new window = %v", st.principalUsed("bob"))
+	}
+}
+
+func TestQuotaShareNeverExceedsTheAccountTotal(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	reset := t0.Add(6 * 24 * time.Hour)
+	st := &quotaMeterState{}
+	st.observe(weeklyReading(0, reset, t0), t0)
+	now, figure := t0, 0.0
+	for range 3 {
+		figure++
+		now = settleReport(st, now, reset, figure, map[string]float64{"bob": 1000})
+	}
+	// Bob sends a lot that the upstream counts as nothing yet.
+	st.trackUnits()
+	st.addTraffic("bob", 50_000, now.Add(time.Minute))
+	st.Units["bob"] += 50_000
+	if st.principalUsed("bob") > st.totalUsed()+1e-9 {
+		t.Fatalf("bob %v exceeds the account %v", st.principalUsed("bob"), st.totalUsed())
+	}
+	at := now.Add(10 * time.Minute)
+	st.observe(weeklyReading(figure, reset, at), at)
+	if st.principalUsed("bob") > figure+1e-9 {
+		t.Fatalf("bob %v exceeds the reported figure %v", st.principalUsed("bob"), figure)
+	}
+}
+
+func TestQuotaShareCarriesAttributedUsageIntoOwnTraffic(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	reset := t0.Add(6 * 24 * time.Hour)
+	st := &quotaMeterState{UsedPct: 15, ResetAt: reset, ObservedAt: t0, ReportedAt: t0, Attributed: map[string]float64{"bob": 12}}
+	st.Samples = []quotaRateSample{{Delta: 1, Units: 1000}, {Delta: 1, Units: 1000}, {Delta: 1, Units: 1000}}
+	if !near(st.principalUsed("bob"), 12) {
+		t.Fatalf("before tracking bob = %v", st.principalUsed("bob"))
+	}
+	settleReport(st, t0, reset, 16, map[string]float64{"bob": 1000})
+	if !near(st.principalUsed("bob"), 13) {
+		t.Fatalf("after tracking bob = %v, want 12 carried + 1", st.principalUsed("bob"))
+	}
+}
