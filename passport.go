@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -25,6 +26,7 @@ import (
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/secrethash"
+	"codex-pool-proxy/internal/secretkey"
 )
 
 const (
@@ -260,12 +262,33 @@ func passportAEAD() (cipher.AEAD, error) {
 	return passportAEADForSecret(os.Getenv("POOL_AUTH_ENCRYPTION_KEY"))
 }
 
+// passportKeyV2Prefix marks a version 2 Passport key: 256-bit random
+// material from which the AES-256-GCM key is derived with HKDF-SHA256. A key
+// without the prefix keeps the version 1 derivation (SHA-256 of a fixed label
+// and the secret), so records sealed before version 2 stay readable until
+// -rotate-passport-key moves them to a version 2 key.
+const passportKeyV2Prefix = "v2:"
+
 func passportAEADForSecret(secret string) (cipher.AEAD, error) {
 	if secret == "" {
 		return nil, errors.New("POOL_AUTH_ENCRYPTION_KEY required")
 	}
-	key := sha256.Sum256([]byte("pool-passport-auth-v1|" + secret))
-	block, err := aes.NewCipher(key[:])
+	var key []byte
+	if material, ok := strings.CutPrefix(secret, passportKeyV2Prefix); ok {
+		ikm, ok := secretkey.Decode256(material)
+		if !ok {
+			return nil, fmt.Errorf("POOL_AUTH_ENCRYPTION_KEY: %w", secretkey.ErrNot256)
+		}
+		derived, err := hkdf.Key(sha256.New, ikm, nil, "codex-pool/passport-seal/v2", 32)
+		if err != nil {
+			return nil, err
+		}
+		key = derived
+	} else {
+		sum := sha256.Sum256([]byte("pool-passport-auth-v1|" + secret))
+		key = sum[:]
+	}
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
