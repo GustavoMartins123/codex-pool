@@ -1,4 +1,4 @@
-import { antigravityOAuthStatus, contributeAPIKey, contributeGrok, exchangeAccountOAuth, exchangeAntigravityOAuth, exchangeAntigravityRelogin, exchangeClaudeRelogin, exchangeCodexRelogin, startAccountOAuth, startAntigravityOAuth, startAntigravityRelogin, startClaudeRelogin, startCodexRelogin, startZAILogin, zaiLoginStatus } from "../api";
+import { antigravityOAuthStatus, contributeAPIKey, contributeGrok, exchangeAccountOAuth, exchangeAntigravityOAuth, exchangeAntigravityRelogin, exchangeClaudeRelogin, exchangeCodexRelogin, startAccountOAuth, startAntigravityOAuth, startAntigravityRelogin, startClaudeRelogin, startCodexRelogin, startZAILogin, startZAIRelogin, zaiLoginStatus, zaiReloginStatus } from "../api";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { QwenLogin } from "./QwenLogin";
 
@@ -78,7 +78,9 @@ export function AccountContribution({ onClose, onAdded, reloginAccountID, relogi
       if (polling) return;
       polling = true;
       try {
-        const result = await zaiLoginStatus(oauth.sessionID!);
+        const result = reloginAccountID
+          ? await zaiReloginStatus(oauth.sessionID!)
+          : await zaiLoginStatus(oauth.sessionID!);
         if (stopped) return;
         if (result.status === "complete") {
           window.clearInterval(timer);
@@ -97,7 +99,7 @@ export function AccountContribution({ onClose, onAdded, reloginAccountID, relogi
       }
     }, 2000);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [oauth?.sessionID, onAdded, provider]);
+  }, [oauth?.sessionID, onAdded, provider, reloginAccountID]);
 
 	  const choose = (next: ContributableProvider) => {
 	    oauthCompleted.current = false;
@@ -116,7 +118,9 @@ export function AccountContribution({ onClose, onAdded, reloginAccountID, relogi
     setError("");
     try {
 	      const result = provider === "zai"
-	        ? await startZAILogin()
+	        ? reloginAccountID
+	          ? await startZAIRelogin(reloginAccountID)
+	          : await startZAILogin()
 	        : provider === "antigravity"
 	        ? reloginAccountID
 	          ? await startAntigravityRelogin(reloginAccountID)
