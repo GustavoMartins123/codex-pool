@@ -93,7 +93,7 @@ func assertDeployOutput(t *testing.T, fx deployFixture, output string) {
 	}
 	content := readSetupEnv(t, fx.envPath)
 	for _, key := range []string{"ADMIN_TOKEN", "POOL_AUTH_ENCRYPTION_KEY", "POOL_JWT_SECRET", "POOL_CREDENTIAL_KEY"} {
-		matches := regexp.MustCompile(`(?m)^` + key + `=([0-9a-f]{64})\r?$`).FindStringSubmatch(content)
+		matches := regexp.MustCompile(`(?m)^` + key + `=(?:v2:)?([0-9a-f]{64})\r?$`).FindStringSubmatch(content)
 		if len(matches) != 2 {
 			t.Fatalf("missing or invalid %s", key)
 		}
@@ -113,7 +113,7 @@ func assertEnvPreservedAfterFailure(t *testing.T, fx deployFixture, output strin
 	}
 	content := readSetupEnv(t, fx.envPath)
 	for _, key := range []string{"ADMIN_TOKEN", "POOL_AUTH_ENCRYPTION_KEY", "POOL_JWT_SECRET", "POOL_CREDENTIAL_KEY"} {
-		if !regexp.MustCompile(`(?m)^` + key + `=[0-9a-f]{64}\r?$`).MatchString(content) {
+		if !regexp.MustCompile(`(?m)^` + key + `=(?:v2:)?[0-9a-f]{64}\r?$`).MatchString(content) {
 			t.Fatalf("failed deploy lost %s", key)
 		}
 	}
