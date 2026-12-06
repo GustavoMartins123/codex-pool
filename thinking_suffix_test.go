@@ -56,3 +56,20 @@ func TestThinkingSuffixZAIKeepsBudgetForOtherModels(t *testing.T) {
 		t.Fatal("invalid body was rewritten")
 	}
 }
+
+func TestThinkingSuffixParsesMaxEffortForGLM53(t *testing.T) {
+	base, budget, ok := parseThinkingSuffix("glm-5.3(max)")
+	if !ok || base != "glm-5.3" || budget != 65536 {
+		t.Fatalf("parseThinkingSuffix(glm-5.3(max)) = (%q, %d, %v)", base, budget, ok)
+	}
+	body := injectThinkingBudget([]byte(`{"model":"glm-5.3"}`), AccountTypeZAI, budget)
+	var got struct {
+		OutputConfig map[string]any `json:"output_config"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.OutputConfig["effort"] != "max" {
+		t.Fatalf("output_config = %v, want effort max", got.OutputConfig)
+	}
+}

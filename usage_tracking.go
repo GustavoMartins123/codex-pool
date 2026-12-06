@@ -1481,7 +1481,13 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 	a.Models = models
 	a.ModelsFetchedAt = now
 
-	if hasHeaderQuota {
+	if hasQuota {
+		if a.Usage.Source == "zai-quota" {
+			a.Usage = mergeUsage(a.Usage, quota)
+		} else {
+			a.Usage = quota
+		}
+	} else if hasHeaderQuota && a.Usage.Source != "zai-quota" {
 		snap.RetrievedAt = now
 		a.Usage = mergeUsage(a.Usage, snap)
 	} else if a.Usage.Source == "zai-api" || a.Usage.Source == "config" {
@@ -1489,12 +1495,9 @@ func (u *usagePoller) syncZAIUsage(now time.Time, a *Account) error {
 		// preferable to presenting a fabricated 24-hour/weekly reset.
 		a.Usage = UsageSnapshot{RetrievedAt: now, Source: "zai-models"}
 	} else {
-		// Preserve real usage learned from request headers while advancing the
-		// model-sync timestamp so we do not hammer the discovery endpoint.
+		// Preserve real usage learned from prior quota or request headers while
+		// advancing the model-sync timestamp so we do not hammer discovery.
 		a.Usage.RetrievedAt = now
-	}
-	if hasQuota {
-		a.Usage = mergeUsage(a.Usage, quota)
 	}
 	a.mu.Unlock()
 

@@ -86,9 +86,9 @@ func resetWindowPolicy(provider AccountType, plan string) ResetWindowPolicy {
 	case AccountTypeAntigravity:
 		return ResetWindowPolicy{Tier: AccountTierUnknown, Primary: ResetWindowFiveHour, Secondary: ResetWindowWeekly}
 	case AccountTypeZAI:
-		// Z.ai's response headers describe request and token rate limits. They
-		// do not establish a daily or weekly Coding Plan quota window.
-		return ResetWindowPolicy{Tier: AccountTierUnknown, Primary: ResetWindowRequests, Secondary: ResetWindowTokens}
+		// Z.ai Coding Plan exposes a 5-hour primary window and a weekly secondary
+		// window via /api/monitor/usage/quota/limit.
+		return ResetWindowPolicy{Tier: AccountTierUnknown, Primary: ResetWindowFiveHour, Secondary: ResetWindowWeekly}
 	case AccountTypeClaude:
 		// Claude's OAuth usage and unified headers expose the same 5-hour +
 		// weekly windows as Codex, on every plan (Pro and Max alike).

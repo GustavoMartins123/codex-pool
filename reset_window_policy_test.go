@@ -24,7 +24,7 @@ func TestResetWindowPolicyByProviderAndCodexTier(t *testing.T) {
 		{"claude pro", AccountTypeClaude, "pro", ResetWindowPolicy{AccountTierUnknown, ResetWindowFiveHour, ResetWindowWeekly}},
 		{"claude max", AccountTypeClaude, "max", ResetWindowPolicy{AccountTierUnknown, ResetWindowFiveHour, ResetWindowWeekly}},
 		{"claude unknown plan", AccountTypeClaude, "", ResetWindowPolicy{AccountTierUnknown, ResetWindowFiveHour, ResetWindowWeekly}},
-		{"zai", AccountTypeZAI, "coding_plan", ResetWindowPolicy{AccountTierUnknown, ResetWindowRequests, ResetWindowTokens}},
+		{"zai", AccountTypeZAI, "coding_plan", ResetWindowPolicy{AccountTierUnknown, ResetWindowFiveHour, ResetWindowWeekly}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

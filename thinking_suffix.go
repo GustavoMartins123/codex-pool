@@ -30,6 +30,8 @@ func parseThinkingSuffix(model string) (baseName string, budget int, hasSuffix b
 
 	// Try named effort levels (e.g. "gpt-5.3-codex(high)")
 	switch strings.ToLower(budgetStr) {
+	case "max":
+		return model[:idx], 65536, true
 	case "high":
 		return model[:idx], 32768, true
 	case "medium":

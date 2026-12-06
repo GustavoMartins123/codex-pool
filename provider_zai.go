@@ -445,7 +445,9 @@ func (p *ZAIProvider) ParseUsageHeaders(acc *Account, headers http.Header) {
 		return
 	}
 	acc.mu.Lock()
-	acc.Usage = mergeUsage(acc.Usage, snap)
+	if acc.Usage.Source != "zai-quota" {
+		acc.Usage = mergeUsage(acc.Usage, snap)
+	}
 	acc.mu.Unlock()
 }
 
@@ -643,7 +645,17 @@ type zaiQuotaLimit struct {
 }
 
 func (q zaiQuota) hasPlan() bool {
-	return strings.TrimSpace(q.Level) != "" || len(q.Limits) > 0
+	switch strings.ToLower(strings.TrimSpace(q.Level)) {
+	case "", "free", "none", "payg", "pay_as_you_go", "pay-as-you-go":
+	default:
+		return true
+	}
+	for _, limit := range q.Limits {
+		if limit.Type == "TOKENS_LIMIT" || limit.Type == "CREDIT_LIMIT" {
+			return true
+		}
+	}
+	return false
 }
 
 func (q zaiQuota) usage(now time.Time) (UsageSnapshot, bool) {

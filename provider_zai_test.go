@@ -1052,3 +1052,42 @@ func TestZAIPATConcurrentSaveAndSetAuthHeaders(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestZAIParseUsageHeadersDoesNotOverwriteQuota(t *testing.T) {
+	provider := NewZAIProvider(nil)
+	acc := &Account{
+		Type: AccountTypeZAI,
+		ID:   "zai-quota-kept",
+		Usage: UsageSnapshot{
+			Source:               "zai-quota",
+			PrimaryUsedPercent:   0.15,
+			PrimaryUsageReported: true,
+			PrimaryWindowMinutes: 300,
+			primarySet:           true,
+		},
+	}
+	provider.ParseUsageHeaders(acc, http.Header{
+		"X-Ratelimit-Requests-Utilization": []string{"0.90"},
+		"X-Ratelimit-Tokens-Utilization":   []string{"0.85"},
+	})
+	if acc.Usage.Source != "zai-quota" || acc.Usage.PrimaryUsedPercent != 0.15 || acc.Usage.SecondaryUsedPercent != 0 {
+		t.Fatalf("headers overwrote Coding Plan quota: %+v", acc.Usage)
+	}
+}
+
+func TestZAIQuotaHasPlanRejectsNonPlanLevelsAndToolOnlyLimits(t *testing.T) {
+	for _, body := range []string{
+		`{"code":200,"data":{"level":"free"}}`,
+		`{"code":200,"data":{"level":"none"}}`,
+		`{"code":200,"data":{"level":"payg"}}`,
+		`{"code":200,"data":{"limits":[{"type":"TIME_LIMIT","unit":5,"number":1,"percentage":10}]}}`,
+	} {
+		quota, err := parseZAIQuota([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if quota.hasPlan() {
+			t.Errorf("%s unexpectedly classified as Coding Plan", body)
+		}
+	}
+}
