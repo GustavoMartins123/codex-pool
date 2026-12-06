@@ -45,7 +45,19 @@ func noStore(w http.ResponseWriter) {
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 }
 
-func parsePoolCredentialRequest(r *http.Request, secret string) (identity string, issuedAt time.Time, kind string, ok bool) {
+// parsePoolCredentialRequest reads the pool credential a request carries and
+// verifies it with the first secret that accepts it: the current
+// POOL_JWT_SECRET, then a previous one during its rotation window.
+func parsePoolCredentialRequest(r *http.Request, secrets ...string) (identity string, issuedAt time.Time, kind string, ok bool) {
+	for _, secret := range secrets {
+		if identity, issuedAt, kind, ok = parsePoolCredentialWithSecret(r, secret); ok {
+			return identity, issuedAt, kind, true
+		}
+	}
+	return "", time.Time{}, "", false
+}
+
+func parsePoolCredentialWithSecret(r *http.Request, secret string) (identity string, issuedAt time.Time, kind string, ok bool) {
 	if secret == "" {
 		return "", time.Time{}, "", false
 	}
@@ -84,7 +96,7 @@ func parsePoolCredentialRequest(r *http.Request, secret string) (identity string
 }
 
 func (h *proxyHandler) authorizePoolCredentialRequest(r *http.Request) (identity, principalID, clientID, kind string, allowed bool) {
-	identity, issuedAt, kind, parsed := parsePoolCredentialRequest(r, h.passportConfig.jwtSecret)
+	identity, issuedAt, kind, parsed := parsePoolCredentialRequest(r, h.passportConfig.verifySecrets(time.Now())...)
 	if !parsed {
 		h.metrics.incPassport("authorization_outcomes", "unrecognized")
 		return "", "", "", "", false
@@ -117,7 +129,7 @@ func (h *proxyHandler) revalidatePoolCredential(r *http.Request, expectedIdentit
 	if r == nil || h.passport == nil {
 		return websocket.CloseError{Code: websocket.StatusPolicyViolation, Reason: "pool credential is no longer authorized"}
 	}
-	identity, issuedAt, _, parsed := parsePoolCredentialRequest(r, h.passportConfig.jwtSecret)
+	identity, issuedAt, _, parsed := parsePoolCredentialRequest(r, h.passportConfig.verifySecrets(time.Now())...)
 	if !parsed || identity != expectedIdentity {
 		return websocket.CloseError{Code: websocket.StatusPolicyViolation, Reason: "pool credential is no longer authorized"}
 	}

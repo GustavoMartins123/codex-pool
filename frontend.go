@@ -2759,7 +2759,7 @@ func (h *proxyHandler) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	var userType string
 	originID := clientip.OriginID(r, h.originHashSalt())
 	if h.passport != nil {
-		identity, issuedAt, _, parsed := parsePoolCredentialRequest(r, h.passportConfig.jwtSecret)
+		identity, issuedAt, _, parsed := parsePoolCredentialRequest(r, h.passportConfig.verifySecrets(time.Now())...)
 		if parsed {
 			if _, _, allowed := h.passport.authorizeIssuedCredential(identity, issuedAt); allowed {
 				userID = identity

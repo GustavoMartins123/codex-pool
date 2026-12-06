@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/subtle"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -87,6 +88,40 @@ type passportConfig struct {
 	// legacyTokensUntil is POOL_LEGACY_TOKENS_UNTIL: when version 1 pool
 	// tokens stop verifying.
 	legacyTokensUntil string
+	// jwtPreviousSecret verifies, but never signs, pool tokens issued before
+	// a POOL_JWT_SECRET rotation, until jwtPreviousUntil.
+	jwtPreviousSecret string
+	jwtPreviousUntil  string
+}
+
+// maxPreviousJWTSecretWindow bounds how long a replaced POOL_JWT_SECRET may
+// keep verifying tokens.
+const maxPreviousJWTSecretWindow = 90 * 24 * time.Hour
+
+// parseConfigDeadline reads a date (YYYY-MM-DD, through the end of that UTC
+// day) or an RFC 3339 time.
+func parseConfigDeadline(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+	day, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return day.Add(24 * time.Hour), nil
+}
+
+// verifySecrets lists the secrets pool tokens are verified with at now: the
+// current POOL_JWT_SECRET, then the previous one while its window is open.
+func (c passportConfig) verifySecrets(now time.Time) []string {
+	secrets := []string{c.jwtSecret}
+	if c.jwtPreviousSecret == "" {
+		return secrets
+	}
+	if until, err := parseConfigDeadline(c.jwtPreviousUntil); err == nil && now.Before(until) {
+		secrets = append(secrets, c.jwtPreviousSecret)
+	}
+	return secrets
 }
 
 func resolvePassportConfig(file ConfigFile) passportConfig {
@@ -99,6 +134,8 @@ func resolvePassportConfig(file ConfigFile) passportConfig {
 		publicURL:         strings.TrimSuffix(getenv("PUBLIC_URL", file.PublicURL), "/"),
 		legacyUsersPath:   getenv("POOL_USERS_PATH", usersPath),
 		legacyTokensUntil: strings.TrimSpace(os.Getenv("POOL_LEGACY_TOKENS_UNTIL")),
+		jwtPreviousSecret: os.Getenv("POOL_JWT_SECRET_PREVIOUS"),
+		jwtPreviousUntil:  strings.TrimSpace(os.Getenv("POOL_JWT_SECRET_PREVIOUS_UNTIL")),
 	}
 }
 
@@ -529,6 +566,18 @@ func validateSecretStrength(cfg *config) error {
 		}
 		if err := secretkey.Check(s.name, s.value, s.minLen); err != nil {
 			return err
+		}
+	}
+	if previous := cfg.passport.jwtPreviousSecret; previous != "" {
+		until, err := parseConfigDeadline(cfg.passport.jwtPreviousUntil)
+		if err != nil {
+			return errors.New("POOL_JWT_SECRET_PREVIOUS requires POOL_JWT_SECRET_PREVIOUS_UNTIL: a date (YYYY-MM-DD) or an RFC 3339 time")
+		}
+		if until.After(time.Now().Add(maxPreviousJWTSecretWindow)) {
+			return fmt.Errorf("POOL_JWT_SECRET_PREVIOUS_UNTIL may be at most %d days away", int(maxPreviousJWTSecretWindow.Hours()/24))
+		}
+		if subtle.ConstantTimeCompare([]byte(previous), []byte(cfg.passport.jwtSecret)) == 1 {
+			return errors.New("POOL_JWT_SECRET_PREVIOUS must differ from POOL_JWT_SECRET")
 		}
 	}
 	if key, ok := strings.CutPrefix(os.Getenv("POOL_AUTH_ENCRYPTION_KEY"), passportKeyV2Prefix); ok {
