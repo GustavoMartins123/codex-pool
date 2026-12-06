@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -317,6 +319,105 @@ type quotaMeterState struct {
 	// read from stored ledgers and moved into Traffic.
 	Pending    map[string]float64 `json:"pending,omitempty"`
 	Attributed map[string]float64 `json:"attributed,omitempty"`
+	// Units is each party's own weighted traffic in this window, counted
+	// exactly by the pool. Nil until the first traffic of the window is
+	// recorded by this version.
+	Units map[string]float64 `json:"units,omitempty"`
+	// Carried is each party's attributed usage from before Units was
+	// tracked in this window.
+	Carried map[string]float64 `json:"carried,omitempty"`
+	// Samples are recent reports: the rise in the figure and the pool
+	// traffic the report settled. They give the percent-per-unit rate.
+	Samples []quotaRateSample `json:"samples,omitempty"`
+}
+
+// quotaRateSample is one upstream report's rise and the pool traffic it
+// settled.
+type quotaRateSample struct {
+	Delta float64 `json:"d"`
+	Units float64 `json:"u"`
+}
+
+const (
+	// quotaShareRateSamples is how many recent reports the rate uses.
+	quotaShareRateSamples = 24
+	// quotaShareRateMinSamples is how many reports the rate needs before a
+	// party's usage is measured from its own traffic alone.
+	quotaShareRateMinSamples = 3
+	// quotaShareRateOutlier discards reports whose rate exceeds this
+	// multiple of the median: their rise includes usage the pool did not
+	// carry, such as the owner using the account directly.
+	quotaShareRateOutlier = 3.0
+)
+
+// rate returns the percent-per-unit rate from recent reports, ignoring
+// reports that rose far more than the pool's own traffic explains.
+func (st *quotaMeterState) rate() (float64, bool) {
+	if len(st.Samples) < quotaShareRateMinSamples {
+		return 0, false
+	}
+	var positive []float64
+	for _, sample := range st.Samples {
+		if sample.Units > 0 && sample.Delta > 0 {
+			positive = append(positive, sample.Delta/sample.Units)
+		}
+	}
+	limit := math.Inf(1)
+	if len(positive) > 0 {
+		slices.Sort(positive)
+		median := positive[len(positive)/2]
+		if len(positive)%2 == 0 {
+			median = (positive[len(positive)/2-1] + positive[len(positive)/2]) / 2
+		}
+		limit = median * quotaShareRateOutlier
+	}
+	delta, units := 0.0, 0.0
+	for _, sample := range st.Samples {
+		if sample.Units <= 0 || sample.Delta/sample.Units > limit {
+			continue
+		}
+		delta += sample.Delta
+		units += sample.Units
+	}
+	if units <= 0 {
+		return 0, false
+	}
+	return delta / units, true
+}
+
+func (st *quotaMeterState) addSample(delta, units float64) {
+	if units <= 0 {
+		return
+	}
+	st.Samples = append(st.Samples, quotaRateSample{Delta: math.Max(0, delta), Units: units})
+	if extra := len(st.Samples) - quotaShareRateSamples; extra > 0 {
+		st.Samples = append([]quotaRateSample(nil), st.Samples[extra:]...)
+	}
+}
+
+// trackUnits starts counting parties' own traffic in this window, carrying
+// over what was attributed before.
+func (st *quotaMeterState) trackUnits() {
+	if st.Units != nil {
+		return
+	}
+	st.Units = map[string]float64{}
+	st.Carried = map[string]float64{}
+	for party, used := range st.Attributed {
+		st.Carried[party] = used
+	}
+	for _, t := range st.Traffic {
+		st.Units[t.Party] += t.Units
+	}
+}
+
+// restartUnits begins a new window: only traffic not yet settled, which
+// was sent after the window turned, counts toward it.
+func (st *quotaMeterState) restartUnits() {
+	st.Units, st.Carried = map[string]float64{}, nil
+	for _, t := range st.Traffic {
+		st.Units[t.Party] += t.Units
+	}
 }
 
 // quotaTraffic is one party's traffic within one minute.
@@ -471,6 +572,7 @@ func (st *quotaMeterState) observe(r quotaMeterReading, now time.Time) bool {
 		}
 		st.dropTrafficBefore(r.ResetAt)
 		st.UsedPct, st.Attributed, st.ResetAt, st.ObservedAt = 0, nil, time.Time{}, now
+		st.restartUnits()
 		return true
 	}
 	if st.ObservedAt.IsZero() {
@@ -488,6 +590,7 @@ func (st *quotaMeterState) observe(r quotaMeterReading, now time.Time) bool {
 			st.dropTrafficBefore(st.ResetAt)
 		}
 		st.UsedPct, st.Attributed = 0, nil
+		st.restartUnits()
 		changed = true
 	}
 	if !r.ResetAt.IsZero() && !r.ResetAt.Equal(st.ResetAt) {
@@ -522,13 +625,33 @@ func (st *quotaMeterState) observe(r quotaMeterReading, now time.Time) bool {
 		// Only traffic inside the counting lag can explain the rise.
 		settled, open = open, nil
 	}
+	settledUnits := 0.0
+	for _, t := range settled {
+		settledUnits += t.Units
+	}
+	st.addSample(delta, settledUnits)
 	st.attribute(delta, settled)
 	st.Traffic = open
 	return true
 }
 
+// partyUsed is a party's share of the window. Once enough reports give a
+// rate, it is measured from the party's own traffic only, so usage the
+// pool did not carry (the owner working directly, other tools) is never
+// charged to it; until then a rise is split among the traffic it covered.
+// It never exceeds the account's own usage.
 func (st *quotaMeterState) partyUsed(party string) float64 {
-	return st.Attributed[party] + st.pendingUnits(party)*st.PctPerUnit
+	var used float64
+	if rate, ok := st.rate(); ok {
+		if st.Units != nil {
+			used = st.Carried[party] + st.Units[party]*rate
+		} else {
+			used = st.Attributed[party] + st.pendingUnits(party)*rate
+		}
+	} else {
+		used = st.Attributed[party] + st.pendingUnits(party)*st.PctPerUnit
+	}
+	return math.Min(used, st.totalUsed())
 }
 
 func (st *quotaMeterState) principalUsed(principal string) float64 {
@@ -543,20 +666,23 @@ func (st *quotaMeterState) principalUsed(principal string) float64 {
 			used += st.partyUsed(party)
 		}
 	}
-	for party := range st.Attributed {
-		consider(party)
-	}
-	for party := range st.Pending {
-		consider(party)
+	for _, parties := range []map[string]float64{st.Attributed, st.Pending, st.Units, st.Carried} {
+		for party := range parties {
+			consider(party)
+		}
 	}
 	for _, t := range st.Traffic {
 		consider(t.Party)
 	}
-	return used
+	return math.Min(used, st.totalUsed())
 }
 
 func (st *quotaMeterState) totalUsed() float64 {
-	return math.Min(100, st.UsedPct+st.pendingTotal()*st.PctPerUnit)
+	rate := st.PctPerUnit
+	if r, ok := st.rate(); ok {
+		rate = r
+	}
+	return math.Min(100, st.UsedPct+st.pendingTotal()*rate)
 }
 
 func quotaShareParty(principal, client string) string {
@@ -721,7 +847,9 @@ func (l *quotaShareLedger) record(readings []quotaMeterReading, party string, un
 			st.observe(r, now)
 		}
 		st.migratePending()
+		st.trackUnits()
 		st.addTraffic(party, units, now)
+		st.Units[party] += units
 		st.observe(r, now)
 		l.markDirtyLocked(r.Key)
 	}
@@ -737,6 +865,9 @@ func (l *quotaShareLedger) snapshot(key string) quotaMeterState {
 	}
 	out := *st
 	out.Traffic = append([]quotaTraffic(nil), st.Traffic...)
+	out.Samples = append([]quotaRateSample(nil), st.Samples...)
+	out.Units = maps.Clone(st.Units)
+	out.Carried = maps.Clone(st.Carried)
 	out.Pending = make(map[string]float64, len(st.Pending))
 	for k, v := range st.Pending {
 		out.Pending[k] = v
