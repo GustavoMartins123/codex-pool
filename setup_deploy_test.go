@@ -130,7 +130,7 @@ func runDeploySuccessCase(t *testing.T) {
 	}
 	assertDeployOutput(t, fx, output)
 	log := readShimLog(t, fx)
-	if !strings.Contains(log, "compose build codex-pool") || !strings.Contains(log, "compose up -d codex-pool") {
+	if !strings.Contains(log, "compose build codex-pool") || !strings.Contains(log, "compose up -d --wait --wait-timeout 90 codex-pool") {
 		t.Fatalf("deploy not invoked: %s", log)
 	}
 }
