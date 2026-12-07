@@ -394,6 +394,9 @@ name = "OpenAI via codex-pool proxy"
 base_url = "http://old.example"
 wire_api = "responses"
 
+[model_providers.codex-pool.capabilities]
+remote_compaction = "unsupported"
+
 [mcp_servers.model_sync]
 command = "bash"
 args = ["/old/sync.sh", "http://old.example"]
@@ -458,6 +461,39 @@ trust_level = "trusted"
 	if got := strings.Count(string(rerun), "[model_providers.codex-pool]"); got != 1 {
 		t.Fatalf("expected refresh to stay idempotent, got %d provider blocks:\n%s", got, rerun)
 	}
+	assertCodexNativeCompaction(t, string(rerun))
+}
+
+func TestCodexSetupNewConfigEnablesNativeCompaction(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash script semantics are verified on Linux and CI")
+	}
+	h := &proxyHandler{}
+	rr := httptest.NewRecorder()
+	h.serveCodexSetupScript(rr, httptest.NewRequest(http.MethodGet, "http://example.com/setup/codex/token", nil))
+	body := rr.Body.String()
+	start := strings.Index(body, `echo "4. Updating configuration..."`)
+	end := strings.Index(body, "if command -v codex >/dev/null")
+	if start < 0 || end <= start {
+		t.Fatal("configuration section missing")
+	}
+
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(configFile, []byte("model = \"gpt-6-astra\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-eu")
+	cmd.Stdin = strings.NewReader(body[start:end])
+	cmd.Env = append(os.Environ(), "CONFIG_FILE="+configFile, "BASE_URL=http://new.example", "MODEL_CATALOG="+filepath.Join(dir, "models.json"), "MCP_SCRIPT="+filepath.Join(dir, "sync.sh"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("configure: %v\n%s", err, output)
+	}
+	updated, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCodexNativeCompaction(t, string(updated))
 }
 
 func TestCodexSetupRestoresRootRoutingKeys(t *testing.T) {
@@ -644,6 +680,19 @@ func assertCodexRootRouting(t *testing.T, text string) {
 	}
 	if got := strings.Count(text, "[model_providers.codex-pool]"); got != 1 {
 		t.Fatalf("expected one provider block, got %d:\n%s", got, text)
+	}
+	assertCodexNativeCompaction(t, text)
+}
+
+// Without native compaction Codex summarizes custom providers locally, and a
+// summary turn that ends in a tool call leaves only the preamble as context.
+func assertCodexNativeCompaction(t *testing.T, text string) {
+	t.Helper()
+	if got := strings.Count(text, "[model_providers.codex-pool.capabilities]"); got != 1 {
+		t.Fatalf("expected one provider capabilities block, got %d:\n%s", got, text)
+	}
+	if got := strings.Count(text, "remote_compaction ="); got != 1 || !strings.Contains(text, `remote_compaction = "v2"`) {
+		t.Fatalf("provider does not enable native compaction:\n%s", text)
 	}
 }
 
