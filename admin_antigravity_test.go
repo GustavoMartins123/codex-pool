@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/transport"
 )
 
 func TestNewAntigravityOAuthSessionUsesPKCESafeValues(t *testing.T) {
@@ -46,8 +49,96 @@ func TestAntigravityAddUsesConfiguredOAuthIdentity(t *testing.T) {
 	if got := antigravityOAuthClientSecret(); got != "test-client-secret" {
 		t.Fatalf("client secret = %q", got)
 	}
-	if got := antigravityUserAgent(newAntigravityRuntime()); got != "antigravity/hub/2.2.1 darwin/arm64" {
-		t.Fatalf("user agent = %q", got)
+	wantUA := "antigravity/cli/1.5.25 (aidev_client; os_type=linux; arch=amd64; cl=1036773067; auth_method=consumer)"
+	if got := antigravityUserAgent(newAntigravityRuntime()); got != wantUA {
+		t.Fatalf("user agent = %q, want %q", got, wantUA)
+	}
+}
+
+func TestAntigravityUserAgentMatchesOfficialCLI(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CLIENT_VERSION", "")
+	t.Setenv("ANTIGRAVITY_CLIENT_CL", "")
+
+	rt := newAntigravityRuntime()
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.25 (aidev_client; os_type=linux; arch=amd64; cl=1036773067; auth_method=consumer)" {
+		t.Fatalf("default UA = %q", got)
+	}
+
+	// Auto-updated version with unknown CL must omit a stale CL number.
+	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"1.5.26"}`))
+	}))
+	defer manifest.Close()
+	if err := rt.versions.Refresh(context.Background(), manifest.Client(), manifest.URL, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.26 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)" {
+		t.Fatalf("updated UA = %q", got)
+	}
+
+	t.Setenv("ANTIGRAVITY_CLIENT_VERSION", "1.6.0")
+	t.Setenv("ANTIGRAVITY_CLIENT_CL", "1040000000")
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1040000000; auth_method=consumer)" {
+		t.Fatalf("override UA = %q", got)
+	}
+}
+
+func TestAntigravitySetAuthHeadersUsesGzipWithoutConnectionClose(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CLIENT_VERSION", "")
+	t.Setenv("ANTIGRAVITY_CLIENT_CL", "")
+
+	var gotAcceptEncoding, gotConnection, gotUA string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAcceptEncoding = r.Header.Get("Accept-Encoding")
+		gotConnection = r.Header.Get("Connection")
+		gotUA = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Type", "application/json")
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write([]byte(`{"ok":true}`))
+		_ = gz.Close()
+	}))
+	defer upstream.Close()
+
+	base, _ := url.Parse(upstream.URL)
+	provider := NewAntigravityProvider(base, base)
+	req, err := http.NewRequest(http.MethodPost, upstream.URL+"/v1internal:streamGenerateContent?alt=sse", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Connection", "close")
+	provider.SetAuthHeaders(req, &Account{AccessToken: "token"})
+
+	if got := req.Header.Get("Accept-Encoding"); got != "" {
+		t.Fatalf("Accept-Encoding must be delegated to Transport, got %q", got)
+	}
+	if got := req.Header.Get("Connection"); got != "" {
+		t.Fatalf("Connection header must be omitted, got %q", got)
+	}
+
+	tr := transport.CloneAntigravityHTTP11(http.DefaultTransport.(*http.Transport))
+	defer tr.CloseIdleConnections()
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"ok":true}` {
+		t.Fatalf("gzip response was not decompressed: %q", body)
+	}
+	if gotAcceptEncoding != "gzip" {
+		t.Fatalf("upstream Accept-Encoding = %q, want gzip", gotAcceptEncoding)
+	}
+	if strings.EqualFold(gotConnection, "close") {
+		t.Fatalf("upstream Connection = %q, must not be close", gotConnection)
+	}
+	if !strings.Contains(gotUA, "(aidev_client; os_type=linux; arch=amd64;") {
+		t.Fatalf("upstream User-Agent = %q", gotUA)
 	}
 }
 

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"codex-pool-proxy/internal/jsonvalue"
 	"codex-pool-proxy/internal/wire"
@@ -49,7 +51,7 @@ func TestBuildAntigravityOpenAIRequest(t *testing.T) {
 	if _, ok := inner["safetySettings"]; ok {
 		t.Fatal("safety settings must be removed")
 	}
-	if !strings.HasPrefix(inner["sessionId"].(string), "-") {
+	if !isAntigravitySessionID(inner["sessionId"].(string)) {
 		t.Fatalf("bad session ID: %v", inner["sessionId"])
 	}
 	contents := inner["contents"].([]any)
@@ -174,7 +176,7 @@ func TestPrepareAntigravityUnwrapsCodeAssistEnvelope(t *testing.T) {
 	if parts[0].(map[string]any)["text"] != "hi" {
 		t.Fatalf("contents lost: %#v", contents)
 	}
-	if !strings.HasPrefix(inner["sessionId"].(string), "-") {
+	if !isAntigravitySessionID(inner["sessionId"].(string)) {
 		t.Fatalf("sessionId = %v", inner["sessionId"])
 	}
 	if envelope["project"] != "project-1" {
@@ -627,5 +629,99 @@ func TestAntigravityNativeGeminiRequestGetsTrailingUserTurn(t *testing.T) {
 	last := jsonvalue.Map(contents[len(contents)-1])
 	if jsonvalue.String(last["role"]) != "user" {
 		t.Fatalf("native request still ends with role=%q contents=%#v", jsonvalue.String(last["role"]), contents)
+	}
+}
+
+func TestPrepareAntigravityMatchesOfficialCLIEnvelopeAndLabels(t *testing.T) {
+	rt := newAntigravityRuntime()
+	rt.models.ReplaceAccount("ag-1", AntigravityAccountSnapshot{
+		FetchedAt: time.Now(),
+		Models: map[string]AntigravityModelInfo{
+			"gemini-4-hydrogen-high": {
+				ID:  "gemini-4-hydrogen-high",
+				Raw: map[string]json.RawMessage{"model": json.RawMessage(`"MODEL_PLACEHOLDER_M525"`)},
+			},
+			"claude-sonnet-4-6": {ID: "claude-sonnet-4-6"},
+		},
+	})
+
+	reqIDPattern := regexp.MustCompile(`^agent/([0-9a-f-]{36})/([0-9]{13,})/([0-9a-f-]{36})/0$`)
+
+	geminiBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"hi"}]},{"role":"user","parts":[{"text":"next"}]}]}`)
+	prepared1, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-4-hydrogen-high:streamGenerateContent", geminiBody, "gemini-4-hydrogen-high", "aicode-consumers", "conv-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared2, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-4-hydrogen-high:streamGenerateContent", geminiBody, "gemini-4-hydrogen-high", "aicode-consumers", "conv-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env1 := decodeMap(t, prepared1.Body)
+	env2 := decodeMap(t, prepared2.Body)
+	if env1["userAgent"] != "antigravity" || env1["requestType"] != "agent" || env1["project"] != "aicode-consumers" {
+		t.Fatalf("unexpected envelope: %#v", env1)
+	}
+	reqID1 := jsonvalue.String(env1["requestId"])
+	match := reqIDPattern.FindStringSubmatch(reqID1)
+	if len(match) != 4 {
+		t.Fatalf("requestId = %q, want agent/<uuid>/<ms>/<uuid>/0", reqID1)
+	}
+	inner1 := env1["request"].(map[string]any)
+	inner2 := env2["request"].(map[string]any)
+	sessionID := jsonvalue.String(inner1["sessionId"])
+	if !isAntigravitySessionID(sessionID) || sessionID != jsonvalue.String(inner2["sessionId"]) {
+		t.Fatalf("sessionId must be positive and deterministic: %q vs %q", sessionID, inner2["sessionId"])
+	}
+	labels1 := inner1["labels"].(map[string]any)
+	labels2 := inner2["labels"].(map[string]any)
+	if labels1["cascade_id"] != match[1] || labels1["root_cascade_id"] != match[1] || labels1["trajectory_id"] != match[3] {
+		t.Fatalf("labels IDs do not match requestId %q: %#v", reqID1, labels1)
+	}
+	if labels1["cascade_id"] != labels2["cascade_id"] || labels1["trajectory_id"] != labels2["trajectory_id"] {
+		t.Fatalf("conversation UUIDs drifted across turns: %#v vs %#v", labels1, labels2)
+	}
+	if labels1["request_id"] != match[3]+"-0" || labels1["trajectory_source"] != "CORTEX_TRAJECTORY_SOURCE_CLI" || labels1["last_step_index"] != "2" {
+		t.Fatalf("unexpected CLI labels: %#v", labels1)
+	}
+	if labels1["used_claude"] != "false" || labels1["used_claude_conservative"] != "false" || labels1["used_non_gemini_model"] != "false" {
+		t.Fatalf("unexpected Gemini model flags: %#v", labels1)
+	}
+	if labels1["model_enum"] != "MODEL_PLACEHOLDER_M525" {
+		t.Fatalf("model_enum = %#v, want MODEL_PLACEHOLDER_M525", labels1["model_enum"])
+	}
+
+	// Claude model sets claude/non-gemini flags and omits unknown model_enum.
+	claudeBody := []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}`)
+	claudePrepared, err := prepareAntigravityRequest(rt, "/v1/messages", claudeBody, "claude-sonnet-4-6", "aicode-consumers", "conv-claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeLabels := decodeMap(t, claudePrepared.Body)["request"].(map[string]any)["labels"].(map[string]any)
+	if claudeLabels["used_claude"] != "true" || claudeLabels["used_claude_conservative"] != "true" || claudeLabels["used_non_gemini_model"] != "true" {
+		t.Fatalf("unexpected Claude model flags: %#v", claudeLabels)
+	}
+	if _, exists := claudeLabels["model_enum"]; exists {
+		t.Fatalf("unknown model_enum must be omitted: %#v", claudeLabels)
+	}
+
+	// Image generation keeps image_gen requestType and omits CLI agent labels.
+	imageBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"draw a cat"}]}]}`)
+	imagePrepared, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-3.1-flash-image:generateContent", imageBody, "gemini-3.1-flash-image", "aicode-consumers", "conv-img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	imageEnv := decodeMap(t, imagePrepared.Body)
+	if imageEnv["requestType"] != "image_gen" || !strings.HasPrefix(jsonvalue.String(imageEnv["requestId"]), "image_gen/") {
+		t.Fatalf("image_gen envelope regressed: %#v", imageEnv)
+	}
+	if _, hasLabels := imageEnv["request"].(map[string]any)["labels"]; hasLabels {
+		t.Fatalf("image_gen must not attach agent labels: %#v", imageEnv["request"])
+	}
+
+	for _, invalid := range []string{"", "0", "-12345", "+12345", "not-a-number"} {
+		if isAntigravitySessionID(invalid) {
+			t.Fatalf("isAntigravitySessionID(%q) = true, want false", invalid)
+		}
 	}
 }
