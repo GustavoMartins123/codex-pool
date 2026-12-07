@@ -374,21 +374,33 @@ func (p *poolState) selectSmartRoute(req routing.Request) routeSelection {
 	}
 	now := time.Now()
 	p.evictOldestPinsLocked(now)
-	pinnedID := ""
-	if owner := p.convOwner[req.ConversationID]; owner == "" || req.UserID == "" || owner == req.UserID {
-		pinnedID = p.convPin[req.ConversationID]
-	}
 	model := req.Model
 	accountType := AccountType(req.Provider)
-	if accountType == AccountTypeAntigravity {
+	isAntigravity := accountType == AccountTypeAntigravity || req.Mode == routing.MatchModelFamily
+	if isAntigravity {
 		if canonical := antigravityCanonicalModel(p.antigravity, model); canonical != "" {
 			model = canonical
+		}
+	}
+	pinnedID := ""
+	if req.ConversationID != "" {
+		if isAntigravity && model != "" {
+			pinKey := "antigravity:" + model + ":" + req.ConversationID
+			if owner := p.convOwner[pinKey]; owner == "" || req.UserID == "" || owner == req.UserID {
+				pinnedID = p.convPin[pinKey]
+			}
+		}
+		if pinnedID == "" {
+			if owner := p.convOwner[req.ConversationID]; owner == "" || req.UserID == "" || owner == req.UserID {
+				pinnedID = p.convPin[req.ConversationID]
+			}
 		}
 	}
 	requiresDiscovery := p.discoveredModelRequiresEntitlementLocked(accountType, model)
 	type candidate struct {
 		account   *Account
 		score     routingScore
+		rank      antigravityCandidateRank
 		preferPin bool
 	}
 	candidates := make([]candidate, 0, len(p.accounts))
@@ -418,21 +430,33 @@ func (p *poolState) selectSmartRoute(req routing.Request) routeSelection {
 			signals := routingSignalsLocked(account, telemetry, pinned, now)
 			score := routingScore{Profile: profile, Score: routing.WeightedScore(weights, signals),
 				Signals: signals, Weights: weights, Telemetry: telemetry}
-			candidates = append(candidates, candidate{
-				account: account, score: score, preferPin: pinned && account.codex.CyberAccess,
-			})
+			item := candidate{
+				account:   account,
+				score:     score,
+				preferPin: pinned && (account.codex.CyberAccess || account.Type == AccountTypeAntigravity),
+			}
+			if account.Type == AccountTypeAntigravity {
+				item.rank = antigravityCandidateRankLocked(account, telemetry.ConsecutiveFails, score.Score, now)
+			}
+			candidates = append(candidates, item)
 		}
 		account.mu.Unlock()
 	}
 	if len(candidates) == 0 {
 		return routeSelection{Policy: req.Profile}
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].score.Score == candidates[j].score.Score {
-			return candidates[i].account.ID < candidates[j].account.ID
-		}
-		return candidates[i].score.Score > candidates[j].score.Score
-	})
+	if isAntigravity {
+		sort.Slice(candidates, func(i, j int) bool {
+			return antigravityCandidateBetter(candidates[i].rank, candidates[j].rank)
+		})
+	} else {
+		sort.Slice(candidates, func(i, j int) bool {
+			if candidates[i].score.Score == candidates[j].score.Score {
+				return candidates[i].account.ID < candidates[j].account.ID
+			}
+			return candidates[i].score.Score > candidates[j].score.Score
+		})
+	}
 	selected := candidates[0]
 	for _, item := range candidates {
 		if item.preferPin {
@@ -457,6 +481,9 @@ func (p *poolState) selectSmartRoute(req routing.Request) routeSelection {
 	decision := routeSelection{Account: selected.account, Policy: req.Profile, Score: selected.score.Score}
 	if req.Trace {
 		decision.Reasons = routing.Reasons(req.Profile, weights, selected.score.Signals)
+		if isAntigravity && selected.rank.drainActive && !selected.preferPin {
+			decision.Reasons = append(decision.Reasons, "active_account_drain")
+		}
 		decision.Breakdown = newRoutingBreakdownView(selected.score)
 		decision.Alternatives = make([]RouteAlternative, 0, len(candidates)-1)
 		for _, item := range candidates {

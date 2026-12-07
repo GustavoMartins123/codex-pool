@@ -40,9 +40,14 @@ func TestAntigravityRequestFallsBackToProductionAfterDailyRateLimit(t *testing.T
 }
 
 func TestAntigravityRefreshesBeforeTokenExpiry(t *testing.T) {
-	antigravity := &Account{Type: AccountTypeAntigravity, RefreshToken: "refresh", ExpiresAt: time.Now().Add(49 * time.Minute)}
-	if !accountNeedsRefresh(antigravity) {
-		t.Fatal("Antigravity token inside the 50-minute refresh window should refresh")
+	antigravityFresh := &Account{Type: AccountTypeAntigravity, RefreshToken: "refresh", ExpiresAt: time.Now().Add(49 * time.Minute)}
+	if accountNeedsRefresh(antigravityFresh) {
+		t.Fatal("Antigravity token outside the 10-minute refresh headroom should not refresh")
+	}
+
+	antigravityDying := &Account{Type: AccountTypeAntigravity, RefreshToken: "refresh", ExpiresAt: time.Now().Add(9 * time.Minute)}
+	if !accountNeedsRefresh(antigravityDying) {
+		t.Fatal("Antigravity token inside the 10-minute refresh headroom should refresh")
 	}
 
 	codexDying := &Account{Type: AccountTypeCodex, RefreshToken: "refresh", ExpiresAt: time.Now().Add(49 * time.Minute)}

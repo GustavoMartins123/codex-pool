@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -518,4 +519,358 @@ func TestAntigravitySyncAccountTransitionsUnauthorizedToValidationRequired(t *te
 	if len(calls) != firstTickCalls {
 		t.Fatalf("paused account still called upstream on next tick: %v", calls)
 	}
+}
+
+func TestAntigravitySyncDueActivityAndResetTriggers(t *testing.T) {
+	rt := newAntigravityRuntime()
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	full := 1.0
+	half := 0.5
+	zero := 0.0
+
+	account := &Account{
+		Type:   AccountTypeAntigravity,
+		ID:     "ag-lazy",
+		google: googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+
+	if !antigravitySyncDue(rt, account, base) {
+		t.Fatal("account without snapshot should be due for initial sync")
+	}
+
+	// Snapshot without quota summary still needs initial sync.
+	rt.models.ReplaceAccount(account.ID, AntigravityAccountSnapshot{
+		FetchedAt: base,
+		Models:    map[string]AntigravityModelInfo{"gemini-3.8-flash-high": {ID: "gemini-3.8-flash-high"}},
+	})
+	if !antigravitySyncDue(rt, account, base.Add(time.Minute)) {
+		t.Fatal("account missing quota summary should be due")
+	}
+
+	// Idle account with full quota stays silent even when a full bucket's reset timestamp passes.
+	rt.models.ReplaceAccount(account.ID, AntigravityAccountSnapshot{
+		FetchedAt: base,
+		Models:    map[string]AntigravityModelInfo{"gemini-3.8-flash-high": {ID: "gemini-3.8-flash-high"}},
+		QuotaSummary: &AntigravityQuotaSummary{
+			FetchedAt: base,
+			Buckets: []AntigravityQuotaBucket{
+				{BucketID: "gemini-5h", Window: "5h", RemainingFraction: &full, ResetTime: base.Add(30 * time.Minute)},
+			},
+		},
+	})
+	if antigravitySyncDue(rt, account, base.Add(time.Hour)) {
+		t.Fatal("idle account with full quota should not sync")
+	}
+
+	// Serving traffic after last sync makes the account due until the next sync catches up.
+	recordAntigravityAccountUsed(account, base.Add(2*time.Minute))
+	if !antigravitySyncDue(rt, account, base.Add(5*time.Minute)) {
+		t.Fatal("account used after last sync should be due")
+	}
+	rt.models.ReplaceAccount(account.ID, AntigravityAccountSnapshot{
+		FetchedAt: base.Add(5 * time.Minute),
+		Models:    map[string]AntigravityModelInfo{"gemini-3.8-flash-high": {ID: "gemini-3.8-flash-high"}},
+		QuotaSummary: &AntigravityQuotaSummary{
+			FetchedAt: base.Add(5 * time.Minute),
+			Buckets: []AntigravityQuotaBucket{
+				{BucketID: "gemini-5h", Window: "5h", RemainingFraction: &zero, ResetTime: base.Add(5 * time.Hour)},
+				{BucketID: "gemini-weekly", Window: "weekly", RemainingFraction: &half, ResetTime: base.Add(48 * time.Hour)},
+			},
+		},
+	})
+	if antigravitySyncDue(rt, account, base.Add(10*time.Minute)) {
+		t.Fatal("account synced after last use should go silent while waiting for future reset")
+	}
+
+	// Passing the 5h reset wakes the account once, then goes silent even if reset time stays in the past.
+	if !antigravitySyncDue(rt, account, base.Add(5*time.Hour)) {
+		t.Fatal("account with passed exhausted reset should sync once")
+	}
+	rt.models.ReplaceAccount(account.ID, AntigravityAccountSnapshot{
+		FetchedAt: base.Add(5*time.Hour + time.Minute),
+		Models:    map[string]AntigravityModelInfo{"gemini-3.8-flash-high": {ID: "gemini-3.8-flash-high"}},
+		QuotaSummary: &AntigravityQuotaSummary{
+			FetchedAt: base.Add(5*time.Hour + time.Minute),
+			Buckets: []AntigravityQuotaBucket{
+				{BucketID: "gemini-5h", Window: "5h", RemainingFraction: &zero, ResetTime: base.Add(5 * time.Hour)},
+			},
+		},
+	})
+	if antigravitySyncDue(rt, account, base.Add(5*time.Hour+6*time.Minute)) {
+		t.Fatal("stale past reset timestamp must not cause a sync loop")
+	}
+
+	// Passing a persisted model cooldown wakes the account once.
+	account.google.ModelRateLimits["family:3p"] = base.Add(6 * time.Hour)
+	if antigravitySyncDue(rt, account, base.Add(5*time.Hour+30*time.Minute)) {
+		t.Fatal("future model cooldown should not trigger early sync")
+	}
+	if !antigravitySyncDue(rt, account, base.Add(6*time.Hour)) {
+		t.Fatal("expired model cooldown should trigger one sync")
+	}
+
+	// Paused accounts are never due.
+	account.NeedsVerification = true
+	if antigravitySyncDue(rt, account, base.Add(6*time.Hour)) {
+		t.Fatal("paused account must never be due")
+	}
+}
+
+func TestAntigravitySyncDueAccountsStaggersAndSkipsIdle(t *testing.T) {
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+	now := time.Now().UTC()
+	full := 1.0
+
+	var syncedTokens []string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		switch {
+		case strings.HasSuffix(req.URL.Path, ":fetchAvailableModels"):
+			syncedTokens = append(syncedTokens, token)
+			return antigravityTestResponse(http.StatusOK, `{"models":{"gemini-live":{"displayName":"Gemini Live"}}}`), nil
+		case strings.HasSuffix(req.URL.Path, ":retrieveUserQuotaSummary"):
+			return antigravityTestResponse(http.StatusOK, `{"groups":[{"displayName":"Gemini","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":1.0,"resetTime":"2099-01-01T00:00:00Z"}]}]}`), nil
+		case strings.HasSuffix(req.URL.Path, ":loadCodeAssist"):
+			return antigravityTestResponse(http.StatusOK, `{"paidTier":{"id":"g1-pro-tier"}}`), nil
+		default:
+			t.Fatalf("unexpected request: %s", req.URL)
+			return nil, nil
+		}
+	})
+
+	dir := t.TempDir()
+	idle := &Account{
+		Type: AccountTypeAntigravity, ID: "ag-idle", vault: plainTestVault(),
+		File: filepath.Join(dir, "idle.json"), AccessToken: "idle-token",
+		ExpiresAt: now.Add(time.Hour), PlanType: "g1-pro-tier",
+		google: googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+	dueNew := &Account{
+		Type: AccountTypeAntigravity, ID: "ag-new", vault: plainTestVault(),
+		File: filepath.Join(dir, "new.json"), AccessToken: "new-token",
+		ExpiresAt: now.Add(time.Hour), PlanType: "g1-pro-tier",
+		google: googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+	dueUsed := &Account{
+		Type: AccountTypeAntigravity, ID: "ag-used", vault: plainTestVault(),
+		File: filepath.Join(dir, "used.json"), AccessToken: "used-token",
+		ExpiresAt: now.Add(time.Hour), PlanType: "g1-pro-tier",
+		LastUsed: now.Add(-time.Minute),
+		google:   googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+
+	pool := newPoolState([]*Account{idle, dueNew, dueUsed}, false)
+	pool.antigravity.models.ReplaceAccount(idle.ID, AntigravityAccountSnapshot{
+		FetchedAt: now.Add(-10 * time.Minute),
+		Models:    map[string]AntigravityModelInfo{"gemini-live": {ID: "gemini-live"}},
+		QuotaSummary: &AntigravityQuotaSummary{
+			FetchedAt: now.Add(-10 * time.Minute),
+			Buckets:   []AntigravityQuotaBucket{{BucketID: "gemini-5h", Window: "5h", RemainingFraction: &full}},
+		},
+	})
+	pool.antigravity.models.ReplaceAccount(dueUsed.ID, AntigravityAccountSnapshot{
+		FetchedAt: now.Add(-10 * time.Minute),
+		Models:    map[string]AntigravityModelInfo{"gemini-live": {ID: "gemini-live"}},
+		QuotaSummary: &AntigravityQuotaSummary{
+			FetchedAt: now.Add(-10 * time.Minute),
+			Buckets:   []AntigravityQuotaBucket{{BucketID: "gemini-5h", Window: "5h", RemainingFraction: &full}},
+		},
+	})
+
+	provider := NewAntigravityProvider(daily, production)
+	h := &proxyHandler{
+		cfg:              &config{antigravityProdBase: production},
+		pool:             pool,
+		registry:         NewProviderRegistry(nil, nil, nil, provider),
+		transport:        transport,
+		refreshTransport: transport,
+	}
+
+	var delays []time.Duration
+	synced := h.syncDueAntigravityAccounts(context.Background(), provider, now, func(_ context.Context, d time.Duration) bool {
+		delays = append(delays, d)
+		return true
+	})
+	if synced != 2 {
+		t.Fatalf("synced = %d, want 2", synced)
+	}
+	if strings.Join(syncedTokens, ",") != "new-token,used-token" {
+		t.Fatalf("synced tokens = %v, want new-token and used-token only", syncedTokens)
+	}
+	if len(delays) != 1 || delays[0] < antigravitySyncStaggerMin || delays[0] > antigravitySyncStaggerMax {
+		t.Fatalf("stagger delays = %v, want 1 delay in [%v, %v]", delays, antigravitySyncStaggerMin, antigravitySyncStaggerMax)
+	}
+
+	// Next tick with no further traffic must stay completely quiet.
+	if again := h.syncDueAntigravityAccounts(context.Background(), provider, time.Now().UTC(), nil); again != 0 {
+		t.Fatalf("second tick synced %d accounts, want 0", again)
+	}
+}
+
+func TestAntigravityUsagePollerSkipsProactiveRefreshForHealthyExpiredAccount(t *testing.T) {
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+	calls := 0
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return antigravityTestResponse(http.StatusOK, `{}`), nil
+	})
+	account := &Account{
+		Type: AccountTypeAntigravity, ID: "ag-idle-expired", vault: plainTestVault(),
+		File:         filepath.Join(t.TempDir(), "ag-idle-expired.json"),
+		AccessToken:  "expired-token",
+		RefreshToken: "refresh",
+		ExpiresAt:    time.Now().Add(-time.Hour),
+		google:       googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+	pool := newPoolState([]*Account{account}, false)
+	remaining := 0.25
+	pool.antigravity.models.ReplaceAccount(account.ID, AntigravityAccountSnapshot{
+		FetchedAt: time.Now().UTC(),
+		Models:    map[string]AntigravityModelInfo{"gemini-live": {ID: "gemini-live"}},
+		QuotaSummary: &AntigravityQuotaSummary{
+			FetchedAt: time.Now().UTC(),
+			Buckets:   []AntigravityQuotaBucket{{BucketID: "gemini-5h", Window: "5h", RemainingFraction: &remaining}},
+		},
+	})
+	h := &proxyHandler{
+		cfg:              &config{usageRefresh: time.Minute},
+		pool:             pool,
+		registry:         NewProviderRegistry(nil, nil, nil, NewAntigravityProvider(daily, production)),
+		transport:        transport,
+		refreshTransport: transport,
+	}
+
+	h.usagePoller().poll()
+	if calls != 0 {
+		t.Fatalf("usagePoller proactively refreshed idle Antigravity account (%d calls)", calls)
+	}
+	if account.Usage.PrimaryUsedPercent != 0.75 {
+		t.Fatalf("PrimaryUsedPercent = %.2f, want 0.75 from cached snapshot", account.Usage.PrimaryUsedPercent)
+	}
+}
+
+func TestAntigravityProxyRefreshesOnDemandAndRecordsLastUsed(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "test-client-id")
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+
+	t.Run("refreshes_expired_token_and_sets_last_used", func(t *testing.T) {
+		var refreshed bool
+		var seenAuth string
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "oauth2.googleapis.com" {
+				refreshed = true
+				return antigravityTestResponse(http.StatusOK, `{"access_token":"fresh-token","expires_in":3600}`), nil
+			}
+			seenAuth = req.Header.Get("Authorization")
+			body := "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		})
+		account := &Account{
+			Type: AccountTypeAntigravity, ID: "ag-ondemand", vault: plainTestVault(),
+			File:         filepath.Join(t.TempDir(), "ag-ondemand.json"),
+			AccessToken:  "expired-token",
+			RefreshToken: "refresh-token",
+			ExpiresAt:    time.Now().Add(-2 * time.Hour),
+			PlanType:     "g1-pro-tier",
+			google:       googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+		}
+		pool := newPoolState([]*Account{account}, false)
+		registerTestAntigravityModels(pool.antigravity, account.ID, "gemini-3.8-flash-high")
+		h := &proxyHandler{
+			cfg:              &config{maxAttempts: 1, requestTimeout: time.Second, streamTimeout: time.Second},
+			pool:             pool,
+			registry:         NewProviderRegistry(nil, nil, nil, NewAntigravityProvider(daily, production)),
+			transport:        transport,
+			refreshTransport: transport,
+		}
+		body := `{"model":"antigravity/gemini-3.8-flash-high","input":"hello","stream":false}`
+		r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		if !h.handleAntigravityProxy(w, r, []byte(body), "antigravity/gemini-3.8-flash-high", "", "user", "origin", "127.0.0.1", "req", "") {
+			t.Fatal("Antigravity request was not handled")
+		}
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+		}
+		if !refreshed || seenAuth != "Bearer fresh-token" {
+			t.Fatalf("expected on-demand refresh before upstream call: refreshed=%v auth=%q", refreshed, seenAuth)
+		}
+		if account.LastUsed.IsZero() {
+			t.Fatal("expected LastUsed to be updated after served Antigravity request")
+		}
+	})
+
+	t.Run("permanent_refresh_error_pauses_and_fails_over", func(t *testing.T) {
+		var upstreamTokens []string
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "oauth2.googleapis.com" {
+				return antigravityTestResponse(http.StatusBadRequest, `{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`), nil
+			}
+			upstreamTokens = append(upstreamTokens, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "))
+			body := "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		})
+		dir := t.TempDir()
+		revoked := &Account{
+			Type: AccountTypeAntigravity, ID: "ag-revoked", vault: plainTestVault(),
+			File:         filepath.Join(dir, "revoked.json"),
+			AccessToken:  "revoked-access",
+			RefreshToken: "revoked-refresh",
+			ExpiresAt:    time.Now().Add(-2 * time.Hour),
+			PlanType:     "g1-pro-tier",
+			google:       googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+			Usage:        UsageSnapshot{PrimaryUsed: 0.0, PrimaryUsedPercent: 0.0},
+		}
+		healthy := &Account{
+			Type: AccountTypeAntigravity, ID: "ag-healthy", vault: plainTestVault(),
+			File:        filepath.Join(dir, "healthy.json"),
+			AccessToken: "healthy-access",
+			ExpiresAt:   time.Now().Add(time.Hour),
+			PlanType:    "g1-pro-tier",
+			google:      googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+			Usage:       UsageSnapshot{PrimaryUsed: 0.5, PrimaryUsedPercent: 0.5},
+		}
+		pool := newPoolState([]*Account{revoked, healthy}, false)
+		registerTestAntigravityModels(pool.antigravity, revoked.ID, "gemini-3.8-flash-high")
+		registerTestAntigravityModels(pool.antigravity, healthy.ID, "gemini-3.8-flash-high")
+		// Give revoked higher initial score by setting healthy usage higher; ensure revoked is selected first.
+		h := &proxyHandler{
+			cfg:              &config{maxAttempts: 2, requestTimeout: time.Second, streamTimeout: time.Second},
+			pool:             pool,
+			registry:         NewProviderRegistry(nil, nil, nil, NewAntigravityProvider(daily, production)),
+			transport:        transport,
+			refreshTransport: transport,
+		}
+		body := `{"model":"antigravity/gemini-3.8-flash-high","input":"hello","stream":false}`
+		r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		if !h.handleAntigravityProxy(w, r, []byte(body), "antigravity/gemini-3.8-flash-high", "", "user", "origin", "127.0.0.1", "req", "") {
+			t.Fatal("Antigravity request was not handled")
+		}
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+		}
+		if !revoked.Dead || !revoked.NeedsLogin {
+			t.Fatalf("revoked account should be paused for relogin: dead=%v needsLogin=%v", revoked.Dead, revoked.NeedsLogin)
+		}
+		if strings.Join(upstreamTokens, ",") != "healthy-access" {
+			t.Fatalf("upstream tokens = %v, want healthy-access only (no doomed generateContent call on revoked account)", upstreamTokens)
+		}
+		if healthy.LastUsed.IsZero() {
+			t.Fatal("expected fallback account LastUsed to be updated")
+		}
+	})
 }

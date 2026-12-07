@@ -183,9 +183,10 @@ func accountNeedsRefresh(a *Account) bool {
 		return false
 	}
 
-	// Antigravity refreshes with the same 3000-second headroom as the native
-	// client so a long generation does not cross the token expiry boundary.
-	if a.Type == AccountTypeAntigravity && !a.ExpiresAt.IsZero() && a.ExpiresAt.Before(now.Add(50*time.Minute)) {
+	// Antigravity access tokens last one hour; refresh on demand inside a
+	// 10-minute headroom window so active generations do not cross expiry
+	// without cycling tokens every 15 minutes.
+	if a.Type == AccountTypeAntigravity && !a.ExpiresAt.IsZero() && a.ExpiresAt.Before(now.Add(antigravityRefreshHeadroom)) {
 		return true
 	}
 
@@ -207,6 +208,10 @@ func accountNeedsRefresh(a *Account) bool {
 	}
 	return false
 }
+
+// antigravityRefreshHeadroom is how soon before access-token expiry an
+// Antigravity token refreshes on demand. Google access tokens last one hour.
+const antigravityRefreshHeadroom = 10 * time.Minute
 
 // codexRefreshHeadroom is how soon before access-token expiry the poller
 // should rotate. Codex access JWTs carry an `exp` claim of about ten days.

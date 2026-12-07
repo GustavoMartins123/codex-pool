@@ -198,10 +198,7 @@ func (u *usagePoller) poll() {
 		}
 
 		// Gemini accounts don't have WHAM usage endpoint, but still need refresh
-		if accType == AccountTypeGemini || accType == AccountTypeAntigravity {
-			if accType == AccountTypeAntigravity && antigravitySyncPaused(a) {
-				continue
-			}
+		if accType == AccountTypeGemini {
 			if !u.cfg.disableRefresh && accountNeedsRefresh(a) {
 				if err := u.refresher.refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
@@ -209,11 +206,7 @@ func (u *usagePoller) poll() {
 						continue
 					}
 					if isPermanentRefreshTokenError(err) {
-						if accType == AccountTypeAntigravity {
-							markAntigravityAuthFailure(u.pool.antigravity, a, err.Error())
-						} else {
-							markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
-						}
+						markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
 					}
 					logger.Warn("proactive refresh failed", "account", a.ID, "error", err)
 				} else {
@@ -227,7 +220,13 @@ func (u *usagePoller) poll() {
 					logger.Info("google refresh succeeded", "account", a.ID)
 				}
 			}
-			if accType == AccountTypeAntigravity {
+			continue
+		}
+
+		// Antigravity tokens refresh on demand when serving traffic or during
+		// activity-driven model/quota syncs instead of cycling idle accounts.
+		if accType == AccountTypeAntigravity {
+			if !antigravitySyncPaused(a) {
 				if snapshot, ok := u.pool.antigravity.models.AccountSnapshot(a.ID); ok {
 					a.mu.Lock()
 					a.Usage = extractAntigravityAccountUsage(snapshot)
