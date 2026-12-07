@@ -1050,7 +1050,7 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) (*Account, err
 		}
 	}
 	var best *Account
-	bestScore := -1e9
+	var bestRank antigravityCandidateRank
 	for _, account := range p.accounts {
 		if account.Type != AccountTypeAntigravity || (exclude != nil && exclude[account.ID]) || !p.antigravity.models.Supports(account.ID, model) {
 			continue
@@ -1060,14 +1060,16 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) (*Account, err
 				continue
 			}
 		}
+		telemetry := p.routingTelemetry[account.ID]
 		account.mu.Lock()
 		until := antigravityModelCooldownLocked(account, model)
 		discoveryAvailable, _ := p.antigravity.models.DiscoveryAvailability(account.ID, model, now)
 		eligible := accountMatchesRouteLocked(account, req) && !until.After(now) && discoveryAvailable
 		score := scoreAccountLocked(account, now) - float64(atomic.LoadInt64(&account.Inflight))*0.02
+		rank := antigravityCandidateRankLocked(account, telemetry.ConsecutiveFails, score, now)
 		account.mu.Unlock()
-		if eligible && (best == nil || score > bestScore) {
-			best, bestScore = account, score
+		if eligible && (best == nil || antigravityCandidateBetter(rank, bestRank)) {
+			best, bestRank = account, rank
 		}
 	}
 	if best != nil {
@@ -1081,6 +1083,62 @@ func (p *poolState) selectAntigravityAccount(req routing.Request) (*Account, err
 		}
 	}
 	return best, nil
+}
+
+const (
+	// antigravityDrainStickinessWindow keeps Antigravity traffic on the
+	// currently active account across new conversations until its quota or
+	// cooldown rotates it out, keeping dormant accounts silent.
+	antigravityDrainStickinessWindow   = 5 * time.Hour
+	antigravityDrainMaxPenalty         = 2.0
+	antigravityDrainMaxConsecutiveFail = 2
+)
+
+type antigravityCandidateRank struct {
+	accountID   string
+	tier        int
+	drainActive bool
+	lastUsed    time.Time
+	score       float64
+}
+
+func antigravityDrainActiveLocked(account *Account, consecutiveFails int, now time.Time) bool {
+	if account == nil || account.Type != AccountTypeAntigravity {
+		return false
+	}
+	if account.LastUsed.IsZero() || now.Sub(account.LastUsed) >= antigravityDrainStickinessWindow {
+		return false
+	}
+	if account.Penalty > antigravityDrainMaxPenalty || consecutiveFails >= antigravityDrainMaxConsecutiveFail {
+		return false
+	}
+	return true
+}
+
+func antigravityCandidateRankLocked(account *Account, consecutiveFails int, score float64, now time.Time) antigravityCandidateRank {
+	return antigravityCandidateRank{
+		accountID:   account.ID,
+		tier:        accountTier(AccountTypeAntigravity, account.PlanType),
+		drainActive: antigravityDrainActiveLocked(account, consecutiveFails, now),
+		lastUsed:    account.LastUsed,
+		score:       score,
+	}
+}
+
+func antigravityCandidateBetter(candidate, current antigravityCandidateRank) bool {
+	if candidate.tier != current.tier {
+		return candidate.tier < current.tier
+	}
+	if candidate.drainActive != current.drainActive {
+		return candidate.drainActive
+	}
+	if candidate.drainActive && !candidate.lastUsed.Equal(current.lastUsed) {
+		return candidate.lastUsed.After(current.lastUsed)
+	}
+	if candidate.score != current.score {
+		return candidate.score > current.score
+	}
+	return candidate.accountID < current.accountID
 }
 
 func setAntigravityModelCooldown(rt *antigravityRuntime, account *Account, model string, until time.Time) {
