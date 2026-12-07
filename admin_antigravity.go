@@ -797,9 +797,6 @@ func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, &antigravityUnauthorizedError{endpoint: path, body: responseBody}
 	}
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, &antigravityForbiddenError{endpoint: path, body: responseBody}
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s failed: %s: %s", path, resp.Status, logredact.SafeText(responseBody))
 	}

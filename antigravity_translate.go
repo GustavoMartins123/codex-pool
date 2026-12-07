@@ -177,17 +177,28 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 			sessionID := strings.TrimSpace(jsonvalue.String(gemini["sessionId"]))
 			cascadeID := antigravityDerivedUUID("cascade", sessionID)
 			trajectoryID := antigravityDerivedUUID("trajectory", sessionID)
-			requestID = fmt.Sprintf("agent/%s/%d/%s/0", cascadeID, nowMS, trajectoryID)
+			contents := jsonvalue.Slice(gemini["contents"])
 			lastStepIndex := 0
-			if contents := jsonvalue.Slice(gemini["contents"]); len(contents) > 1 {
+			if len(contents) > 1 {
 				lastStepIndex = len(contents) - 1
 			}
+			modelTurns := 0
+			for _, raw := range contents {
+				if strings.EqualFold(jsonvalue.String(jsonvalue.Map(raw)["role"]), "model") {
+					modelTurns++
+				}
+			}
+			requestStep := 0
+			if modelTurns > 0 {
+				requestStep = lastStepIndex + 1
+			}
+			requestID = fmt.Sprintf("agent/%s/%d/%s/%d", cascadeID, nowMS, trajectoryID, requestStep)
 			usedClaude := strings.Contains(lowerModel, "claude")
 			usedNonGemini := !strings.HasPrefix(lowerModel, "gemini")
 			labels := map[string]string{
 				"cascade_id":               cascadeID,
 				"last_step_index":          strconv.Itoa(lastStepIndex),
-				"request_id":               trajectoryID + "-0",
+				"request_id":               fmt.Sprintf("%s-%d", trajectoryID, modelTurns),
 				"root_cascade_id":          cascadeID,
 				"trajectory_id":            trajectoryID,
 				"trajectory_source":        "CORTEX_TRAJECTORY_SOURCE_CLI",
@@ -918,9 +929,6 @@ func (h *proxyHandler) doAntigravityRequest(ctx context.Context, incoming http.H
 			req.Header.Set("Accept", "text/event-stream")
 		} else {
 			req.Header.Set("Accept", "application/json")
-		}
-		if requestID := incoming.Get("X-Request-ID"); requestID != "" {
-			req.Header.Set("X-Request-ID", requestID)
 		}
 		transport := h.antigravityTransport
 		if transport == nil {

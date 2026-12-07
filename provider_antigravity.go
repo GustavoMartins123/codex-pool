@@ -165,6 +165,9 @@ func antigravityClientVersion(rt *antigravityRuntime) string {
 	if version != "" {
 		return version
 	}
+	if rt == nil || rt.versions == nil {
+		return antigravityversion.FallbackClientVersion
+	}
 	return rt.versions.Current(time.Now())
 }
 

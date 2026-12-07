@@ -1362,13 +1362,16 @@ func (h *proxyHandler) syncAntigravityAccount(ctx context.Context, account *Acco
 	runSync := func() error {
 		return syncAntigravityModels(ctx, h.pool.antigravity, h.transport, account, provider.DailyURL(), provider.ProductionURL())
 	}
+	dailyHealthy := true
 	if err := runSync(); err != nil {
+		dailyHealthy = false
 		var unauthorized *antigravityUnauthorizedError
 		if errors.As(err, &unauthorized) {
 			if retryErr := h.retryAntigravityAfterUnauthorized(ctx, account, err, runSync); retryErr != nil {
 				log.Printf("antigravity sync %s failed: %v", account.ID, retryErr)
 				return
 			}
+			dailyHealthy = true
 		} else {
 			log.Printf("antigravity sync %s failed: %v", account.ID, err)
 		}
@@ -1385,12 +1388,21 @@ func (h *proxyHandler) syncAntigravityAccount(ctx context.Context, account *Acco
 		err := runPlanCheck()
 		var unauthorized *antigravityUnauthorizedError
 		if errors.As(err, &unauthorized) {
-			err = h.retryAntigravityAfterUnauthorized(ctx, account, err, runPlanCheck)
-		}
-		var forbidden *antigravityForbiddenError
-		if errors.As(err, &forbidden) {
-			if needsVerification, banned, _ := classifyAntigravityForbidden(forbidden.body); needsVerification || banned {
-				recordAntigravityForbidden(h.pool.antigravity, account, forbidden.body)
+			if dailyHealthy {
+				// Daily just accepted this account's token; only a permanent
+				// OAuth refresh rejection may pause it from a prod-host 401.
+				if antigravityAccountHasRefreshToken(account) {
+					if refreshErr := h.refresher().refreshAfterAuthFailure(ctx, account); refreshErr != nil {
+						if isPermanentRefreshTokenError(refreshErr) {
+							markAntigravityAuthFailure(h.pool.antigravity, account, refreshErr.Error())
+						}
+						err = refreshErr
+					} else {
+						err = runPlanCheck()
+					}
+				}
+			} else {
+				err = h.retryAntigravityAfterUnauthorized(ctx, account, err, runPlanCheck)
 			}
 		}
 		if err != nil {
