@@ -938,10 +938,7 @@ func (h *proxyHandler) doAntigravityRequest(ctx context.Context, incoming http.H
 		} else {
 			req.Header.Set("Accept", "application/json")
 		}
-		transport := h.antigravityTransport
-		if transport == nil {
-			transport = h.transport
-		}
+		transport := h.antigravityRoundTripper(account)
 		return transport.RoundTrip(req)
 	}
 	resp, err := tryBase(provider.dailyBase)

@@ -781,6 +781,10 @@ func (h *proxyHandler) discoverAntigravityProject(ctx context.Context, accessTok
 }
 
 func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken string, base *url.URL, path string, payload any) (map[string]any, error) {
+	return h.callAntigravityInternalWithTransport(ctx, accessToken, base, path, payload, h.transport)
+}
+
+func (h *proxyHandler) callAntigravityInternalWithTransport(ctx context.Context, accessToken string, base *url.URL, path string, payload any, roundTripper http.RoundTripper) (map[string]any, error) {
 	body, _ := json.Marshal(payload)
 	u := *base
 	u.Path = singleJoin(u.Path, path)
@@ -788,7 +792,10 @@ func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken 
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", antigravityUserAgent(h.pool.antigravity))
-	resp, err := h.transport.RoundTrip(req)
+	if roundTripper == nil {
+		roundTripper = h.transport
+	}
+	resp, err := roundTripper.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
@@ -865,7 +872,7 @@ func (h *proxyHandler) checkAntigravityPlan(ctx context.Context, account *Accoun
 	account.mu.Lock()
 	accessToken := account.AccessToken
 	account.mu.Unlock()
-	root, err := h.callAntigravityInternal(ctx, accessToken, h.cfg.antigravityProdBase, "/v1internal:loadCodeAssist", map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}})
+	root, err := h.callAntigravityInternalWithTransport(ctx, accessToken, h.cfg.antigravityProdBase, "/v1internal:loadCodeAssist", map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}}, h.antigravityRoundTripper(account))
 	if err != nil {
 		return err
 	}
@@ -926,7 +933,7 @@ func (h *proxyHandler) handleAntigravityModelSync(w http.ResponseWriter, r *http
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		err := syncAntigravityModels(ctx, h.pool.antigravity, h.transport, account, provider.DailyURL(), provider.ProductionURL())
+		err := syncAntigravityModels(ctx, h.pool.antigravity, h.antigravityRoundTripper(account), account, provider.DailyURL(), provider.ProductionURL())
 		cancel()
 		entry := result{AccountID: account.ID}
 		if err != nil {
