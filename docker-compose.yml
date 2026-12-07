@@ -32,6 +32,9 @@ services:
           memory: 2g
         reservations:
           memory: 512m
+    # Match PROXY_SHUTDOWN_GRACE_SECONDS (default 30s) plus margin so active
+    # HTTP/SSE streams and WebSocket turns finish draining before SIGKILL.
+    stop_grace_period: 35s
     # The edge proxy routes only to a healthy container, so a restart is
     # unreachable until the first passing check. Probe every second while
     # starting so traffic returns as soon as the proxy listens.
