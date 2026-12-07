@@ -746,6 +746,9 @@ supports_websockets = true
 [model_providers.codex-pool.features]
 responses_websockets_v2 = true
 
+[model_providers.codex-pool.capabilities]
+remote_compaction = "v2"
+
 [mcp_servers.model_sync]
 command = "$mcpCommandToml"
 args = ["-NoLogo", "-NoProfile", "-File", "$mcpScriptToml", "$BaseUrl"]
@@ -757,7 +760,7 @@ args = ["-NoLogo", "-NoProfile", "-File", "$mcpScriptToml", "$BaseUrl"]
   # Existing codex-pool setup: refresh the pool-managed entries in place so
   # they point at the current base URL. Unrelated user configuration is
   # preserved; the prior file was backed up as config.toml.bak.$Stamp.
-  $existing = $existing -replace '(?ms)^[ \t]*\[model_providers\.codex-pool(\.features)?\].*?(?=^[ \t]*\[|\z)', ''
+  $existing = $existing -replace '(?ms)^[ \t]*\[model_providers\.codex-pool(\.features|\.capabilities)?\].*?(?=^[ \t]*\[|\z)', ''
   $existing = $existing -replace '(?ms)^[ \t]*\[mcp_servers\.(model_sync|codex_pool_model_sync)\].*?(?=^[ \t]*\[|\z)', ''
   $existing = $existing -replace '(?m)^[ \t]*experimental_realtime_webrtc_call_base_url[ \t]*=.*', ('experimental_realtime_webrtc_call_base_url = "' + $BaseUrl + '/v1"')
   $existing = $existing -replace '(?m)^[ \t]*experimental_realtime_ws_base_url[ \t]*=.*', ('experimental_realtime_ws_base_url = "' + $BaseUrl + '/v1"')
@@ -805,6 +808,9 @@ args = ["-NoLogo", "-NoProfile", "-File", "$mcpScriptToml", "$BaseUrl"]
     $nl +
     '[model_providers.codex-pool.features]' + $nl +
     'responses_websockets_v2 = true' + $nl +
+    $nl +
+    '[model_providers.codex-pool.capabilities]' + $nl +
+    'remote_compaction = "v2"' + $nl +
     $nl +
     '[mcp_servers.model_sync]' + $nl +
     'command = "' + $mcpCommandToml + '"' + $nl +
@@ -1097,6 +1103,9 @@ supports_websockets = true
 [model_providers.codex-pool.features]
 responses_websockets_v2 = true
 
+[model_providers.codex-pool.capabilities]
+remote_compaction = "v2"
+
 [mcp_servers.model_sync]
 command = "bash"
 args = ["$MCP_SCRIPT", "$BASE_URL"]
@@ -1112,6 +1121,7 @@ else
     TEMP_FILE=$(mktemp)
     awk '
         /^[[:space:]]*\[model_providers\.codex-pool\.features\]/ { skip = 1; next }
+        /^[[:space:]]*\[model_providers\.codex-pool\.capabilities\]/ { skip = 1; next }
         /^[[:space:]]*\[model_providers\.codex-pool\]/ { skip = 1; next }
         /^[[:space:]]*\[mcp_servers\.model_sync\]/ { skip = 1; next }
         /^[[:space:]]*\[mcp_servers\.codex_pool_model_sync\]/ { skip = 1; next }
@@ -1194,6 +1204,9 @@ supports_websockets = true
 
 [model_providers.codex-pool.features]
 responses_websockets_v2 = true
+
+[model_providers.codex-pool.capabilities]
+remote_compaction = "v2"
 
 [mcp_servers.model_sync]
 command = "bash"
