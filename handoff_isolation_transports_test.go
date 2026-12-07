@@ -74,6 +74,11 @@ func testAuthenticatedTransportIsolation(t *testing.T, recovering bool) {
 			_, _, _ = conn.Read(ctx)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, ":writeTrajectoryAcls") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)

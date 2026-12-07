@@ -394,6 +394,8 @@ func TestAntigravitySyncAccountIgnoresProductionPlanCheckForbidden(t *testing.T)
 			return antigravityTestResponse(http.StatusOK, `{"models":{"gemini-live":{"displayName":"Gemini Live"}}}`), nil
 		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":retrieveUserQuotaSummary"):
 			return antigravityTestResponse(http.StatusOK, antigravityHealthyQuotaFixture), nil
+		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":loadCodeAssist"):
+			return antigravityTestResponse(http.StatusServiceUnavailable, `{"error":{"code":503}}`), nil
 		case req.URL.Host == production.Host && strings.HasSuffix(req.URL.Path, ":loadCodeAssist"):
 			return antigravityTestResponse(http.StatusForbidden, antigravityVerifyFixture), nil
 		default:
@@ -436,6 +438,8 @@ func TestAntigravitySyncAccountIgnoresProdOnlyPlanCheckUnauthorized(t *testing.T
 			return antigravityTestResponse(http.StatusOK, `{"models":{"gemini-live":{"displayName":"Gemini Live"}}}`), nil
 		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":retrieveUserQuotaSummary"):
 			return antigravityTestResponse(http.StatusOK, antigravityHealthyQuotaFixture), nil
+		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":loadCodeAssist"):
+			return antigravityTestResponse(http.StatusServiceUnavailable, `{"error":{"code":503}}`), nil
 		case req.URL.Host == production.Host && strings.HasSuffix(req.URL.Path, ":loadCodeAssist"):
 			return antigravityTestResponse(http.StatusUnauthorized, `{"error":{"code":401,"status":"UNAUTHENTICATED"}}`), nil
 		default:
@@ -813,6 +817,12 @@ func TestAntigravityProxyRefreshesOnDemandAndRecordsLastUsed(t *testing.T) {
 		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "oauth2.googleapis.com" {
 				return antigravityTestResponse(http.StatusBadRequest, `{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`), nil
+			}
+			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
+				if got := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "); got != "healthy-access" {
+					t.Fatalf("writeTrajectoryAcls unexpectedly called with %q", got)
+				}
+				return antigravityTestResponse(http.StatusOK, `{}`), nil
 			}
 			upstreamTokens = append(upstreamTokens, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "))
 			body := "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"

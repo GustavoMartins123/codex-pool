@@ -194,6 +194,9 @@ func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, tr
 	if err != nil {
 		return err
 	}
+	if rt := p.antigravityRuntime(); rt != nil {
+		transport = rt.transportForAccount(acc.ID, transport)
+	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		return err

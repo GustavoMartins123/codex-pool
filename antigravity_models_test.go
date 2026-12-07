@@ -122,7 +122,7 @@ func TestParseAntigravityModelSnapshotRepairsKnownMetadataGaps(t *testing.T) {
 	}
 }
 
-func TestFetchAntigravityModelsUsesDailyThenProductionAndEmptyBody(t *testing.T) {
+func TestFetchAntigravityModelsUsesDailyThenProductionAndProjectBody(t *testing.T) {
 	daily, _ := url.Parse("https://daily.example.test")
 	production, _ := url.Parse("https://prod.example.test")
 	var requests []string
@@ -135,8 +135,8 @@ func TestFetchAntigravityModelsUsesDailyThenProductionAndEmptyBody(t *testing.T)
 			}
 			return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.4},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.5}]}]}`)), Header: make(http.Header)}, nil
 		}
-		if string(body) != `{}` {
-			t.Fatalf("model request body = %s", body)
+		if string(body) != `{"project":"project-1"}` {
+			t.Fatalf("model request body = %s, want {\"project\":\"project-1\"}", body)
 		}
 		if req.URL.Host == daily.Host {
 			return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Body: io.NopCloser(strings.NewReader("unavailable")), Header: make(http.Header)}, nil
@@ -150,6 +150,44 @@ func TestFetchAntigravityModelsUsesDailyThenProductionAndEmptyBody(t *testing.T)
 	wantRequests := "daily.example.test/v1internal:fetchAvailableModels,prod.example.test/v1internal:fetchAvailableModels,daily.example.test/v1internal:retrieveUserQuotaSummary"
 	if strings.Join(requests, ",") != wantRequests || snapshot.Models["gemini-live"].DisplayName != "Gemini Live" || snapshot.QuotaSummary == nil {
 		t.Fatalf("requests=%v snapshot=%#v", requests, snapshot)
+	}
+
+	// Empty project falls back defensively to {}.
+	var emptyBody string
+	emptyTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(req.Body)
+		if req.URL.Path == "/v1internal:fetchAvailableModels" {
+			emptyBody = string(raw)
+			return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(`{"models":{"gemini-live":{"displayName":"Gemini Live"}}}`)), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
+	})
+	if _, err := fetchAntigravityModels(context.Background(), newAntigravityRuntime(), emptyTransport, &Account{AccessToken: "token"}, daily); err != nil {
+		t.Fatal(err)
+	}
+	if emptyBody != `{}` {
+		t.Fatalf("empty project body = %s, want {}", emptyBody)
+	}
+}
+
+func TestAntigravityRuntimeTransportIsolationPerAccount(t *testing.T) {
+	rt := newAntigravityRuntime()
+	base := &http.Transport{MaxIdleConns: 100}
+
+	trA1 := rt.transportForAccount("ag-a", base)
+	trA2 := rt.transportForAccount("ag-a", base)
+	trB := rt.transportForAccount("ag-b", base)
+
+	if trA1 != trA2 {
+		t.Fatal("same account must reuse its dedicated transport")
+	}
+	if trA1 == trB || trA1 == base || trB == base {
+		t.Fatal("different accounts must not share a transport instance")
+	}
+
+	mock := roundTripFunc(func(req *http.Request) (*http.Response, error) { return nil, nil })
+	if got := rt.transportForAccount("ag-a", mock); got == nil {
+		t.Fatal("non-*http.Transport round tripper should be returned")
 	}
 }
 

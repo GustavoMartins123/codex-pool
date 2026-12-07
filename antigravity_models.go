@@ -21,6 +21,7 @@ import (
 	"codex-pool-proxy/internal/antigravityversion"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/transport"
 )
 
 type AntigravityQuotaInfo struct {
@@ -94,11 +95,25 @@ type antigravityModelRegistry struct {
 	accounts map[string]AntigravityAccountSnapshot
 }
 
+type antigravityTransportKey struct {
+	accountID string
+	base      *http.Transport
+}
+
+const (
+	antigravityTrajectoryACLTTL        = 24 * time.Hour
+	antigravityTrajectoryACLMaxEntries = 2048
+)
+
 // antigravityRuntime is the per-server Antigravity state shared by pool, provider and handler.
 type antigravityRuntime struct {
-	models    *antigravityModelRegistry
-	versions  *antigravityversion.State
-	saveLocks sync.Map
+	models         *antigravityModelRegistry
+	versions       *antigravityversion.State
+	saveLocks      sync.Map
+	transportMu    sync.Mutex
+	transports     map[antigravityTransportKey]*http.Transport
+	aclMu          sync.Mutex
+	trajectoryACLs map[string]time.Time
 }
 
 func newAntigravityRuntime() *antigravityRuntime {
@@ -106,6 +121,101 @@ func newAntigravityRuntime() *antigravityRuntime {
 		models:   &antigravityModelRegistry{accounts: make(map[string]AntigravityAccountSnapshot)},
 		versions: antigravityversion.NewState(antigravityversion.FallbackClientVersion, antigravityversion.CacheTTL),
 	}
+}
+
+// transportForAccount returns an isolated HTTP/2 transport clone per
+// Antigravity account when base is an *http.Transport, preventing two Google
+// accounts from sharing a TLS session or HTTP/2 connection. Non-*http.Transport
+// round-trippers (such as test mocks) are returned unchanged.
+func (rt *antigravityRuntime) transportForAccount(accountID string, base http.RoundTripper) http.RoundTripper {
+	if rt == nil || base == nil {
+		return base
+	}
+	baseHTTP, ok := base.(*http.Transport)
+	if !ok {
+		return base
+	}
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return base
+	}
+	key := antigravityTransportKey{accountID: accountID, base: baseHTTP}
+	rt.transportMu.Lock()
+	defer rt.transportMu.Unlock()
+	if rt.transports == nil {
+		rt.transports = make(map[antigravityTransportKey]*http.Transport)
+	}
+	if tr, exists := rt.transports[key]; exists {
+		return tr
+	}
+	tr := transport.CloneAntigravityHTTP2(baseHTTP)
+	rt.transports[key] = tr
+	return tr
+}
+
+func antigravityTrajectoryACLKey(accountID, trajectoryID string) string {
+	return strings.TrimSpace(accountID) + "\x00" + strings.TrimSpace(trajectoryID)
+}
+
+func (rt *antigravityRuntime) hasTrajectoryACL(accountID, trajectoryID string, now time.Time) bool {
+	if rt == nil || strings.TrimSpace(accountID) == "" || strings.TrimSpace(trajectoryID) == "" {
+		return false
+	}
+	key := antigravityTrajectoryACLKey(accountID, trajectoryID)
+	rt.aclMu.Lock()
+	defer rt.aclMu.Unlock()
+	recorded, ok := rt.trajectoryACLs[key]
+	if !ok {
+		return false
+	}
+	if now.Sub(recorded) >= antigravityTrajectoryACLTTL {
+		delete(rt.trajectoryACLs, key)
+		return false
+	}
+	return true
+}
+
+func (rt *antigravityRuntime) markTrajectoryACL(accountID, trajectoryID string, now time.Time) {
+	if rt == nil || strings.TrimSpace(accountID) == "" || strings.TrimSpace(trajectoryID) == "" {
+		return
+	}
+	key := antigravityTrajectoryACLKey(accountID, trajectoryID)
+	rt.aclMu.Lock()
+	defer rt.aclMu.Unlock()
+	if rt.trajectoryACLs == nil {
+		rt.trajectoryACLs = make(map[string]time.Time)
+	}
+	if len(rt.trajectoryACLs) >= antigravityTrajectoryACLMaxEntries {
+		for k, ts := range rt.trajectoryACLs {
+			if now.Sub(ts) >= antigravityTrajectoryACLTTL {
+				delete(rt.trajectoryACLs, k)
+			}
+		}
+		if len(rt.trajectoryACLs) >= antigravityTrajectoryACLMaxEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, ts := range rt.trajectoryACLs {
+				if oldestKey == "" || ts.Before(oldestTime) {
+					oldestKey, oldestTime = k, ts
+				}
+			}
+			if oldestKey != "" {
+				delete(rt.trajectoryACLs, oldestKey)
+			}
+		}
+	}
+	rt.trajectoryACLs[key] = now
+}
+
+func (h *proxyHandler) antigravityRoundTripper(account *Account) http.RoundTripper {
+	base := h.antigravityTransport
+	if base == nil {
+		base = h.transport
+	}
+	if account == nil || h.pool == nil || h.pool.antigravity == nil {
+		return base
+	}
+	return h.pool.antigravity.transportForAccount(account.ID, base)
 }
 
 func (r *antigravityModelRegistry) replaceInventory(loaded map[string]AntigravityAccountSnapshot, started time.Time) {
@@ -593,10 +703,16 @@ func fetchAntigravityModels(ctx context.Context, rt *antigravityRuntime, transpo
 // fetchAntigravityModelsWithQuota also reports why the quota summary is
 // missing, so callers can act on a daily-host verification demand.
 func fetchAntigravityModelsWithQuota(ctx context.Context, rt *antigravityRuntime, transport http.RoundTripper, account *Account, bases ...*url.URL) (AntigravityAccountSnapshot, error, error) {
-	body := []byte(`{}`)
 	account.mu.Lock()
 	accessToken := account.AccessToken
+	projectID := strings.TrimSpace(account.google.ProjectID)
 	account.mu.Unlock()
+	body := []byte(`{}`)
+	if projectID != "" {
+		if encoded, err := json.Marshal(map[string]string{"project": projectID}); err == nil {
+			body = encoded
+		}
+	}
 	var lastErr error
 	for _, base := range bases {
 		if base == nil {
@@ -1517,7 +1633,7 @@ func (h *proxyHandler) syncAntigravityAccount(ctx context.Context, account *Acco
 		}
 	}
 	runSync := func() error {
-		return syncAntigravityModels(ctx, h.pool.antigravity, h.transport, account, provider.DailyURL(), provider.ProductionURL())
+		return syncAntigravityModels(ctx, h.pool.antigravity, h.antigravityRoundTripper(account), account, provider.DailyURL(), provider.ProductionURL())
 	}
 	dailyHealthy := true
 	if err := runSync(); err != nil {

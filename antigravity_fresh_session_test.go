@@ -27,6 +27,9 @@ func TestAntigravityStartsFreshNativeSessionOnEachEntry(t *testing.T) {
 		pool:           newPoolState([]*Account{account}, false),
 		registry:       NewProviderRegistry(nil, nil, nil, provider),
 		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+			}
 			body, _ := io.ReadAll(req.Body)
 			var envelope map[string]any
 			if err := json.Unmarshal(body, &envelope); err != nil {
