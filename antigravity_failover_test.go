@@ -86,13 +86,19 @@ func TestAntigravityRotatesAfterUpstreamServerError(t *testing.T) {
 }
 
 func TestAntigravityRotatesAfterUnrecoverableUnauthorized(t *testing.T) {
-	harness, _ := newAntigravityFailoverHarness(t, map[string]int{"a": http.StatusUnauthorized, "b": http.StatusOK})
+	harness, accounts := newAntigravityFailoverHarness(t, map[string]int{"a": http.StatusUnauthorized, "b": http.StatusOK})
 	w := harness.send(t)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s, want the second account's answer", w.Code, w.Body.String())
 	}
 	if strings.Join(harness.tokens, ",") != "a,b" {
 		t.Fatalf("accounts tried = %v, want a then b", harness.tokens)
+	}
+	if !accounts[0].Dead || !accounts[0].NeedsLogin || accounts[0].AuthError == "" {
+		t.Fatalf("unrecoverable 401 account must be paused for relogin: dead=%v needsLogin=%v authError=%q", accounts[0].Dead, accounts[0].NeedsLogin, accounts[0].AuthError)
+	}
+	if accounts[1].Dead || accounts[1].NeedsLogin {
+		t.Fatalf("healthy fallback account must stay active: dead=%v needsLogin=%v", accounts[1].Dead, accounts[1].NeedsLogin)
 	}
 }
 

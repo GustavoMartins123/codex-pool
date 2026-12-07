@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -158,18 +159,57 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 		return antigravityPreparedRequest{}, errors.New("Antigravity project ID is required")
 	}
 	return prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
-		if !strings.Contains(strings.ToLower(upstreamModel), "claude") {
+		lowerModel := strings.ToLower(upstreamModel)
+		if !strings.Contains(lowerModel, "claude") {
 			if generationConfig := jsonvalue.Map(gemini["generationConfig"]); generationConfig != nil {
 				delete(generationConfig, "maxOutputTokens")
 			}
 		}
 		requestType := "agent"
-		if strings.Contains(strings.ToLower(upstreamModel), "image") {
+		if strings.Contains(lowerModel, "image") {
 			requestType = "image_gen"
 		}
-		requestID := "agent-" + uuid.NewString()
+		nowMS := time.Now().UnixMilli()
+		var requestID string
 		if requestType == "image_gen" {
-			requestID = fmt.Sprintf("image_gen/%d/%s/12", time.Now().UnixMilli(), uuid.NewString())
+			requestID = fmt.Sprintf("image_gen/%d/%s/12", nowMS, uuid.NewString())
+		} else {
+			sessionID := strings.TrimSpace(jsonvalue.String(gemini["sessionId"]))
+			cascadeID := antigravityDerivedUUID("cascade", sessionID)
+			trajectoryID := antigravityDerivedUUID("trajectory", sessionID)
+			contents := jsonvalue.Slice(gemini["contents"])
+			lastStepIndex := 0
+			if len(contents) > 1 {
+				lastStepIndex = len(contents) - 1
+			}
+			modelTurns := 0
+			for _, raw := range contents {
+				if strings.EqualFold(jsonvalue.String(jsonvalue.Map(raw)["role"]), "model") {
+					modelTurns++
+				}
+			}
+			requestStep := 0
+			if modelTurns > 0 {
+				requestStep = lastStepIndex + 1
+			}
+			requestID = fmt.Sprintf("agent/%s/%d/%s/%d", cascadeID, nowMS, trajectoryID, requestStep)
+			usedClaude := strings.Contains(lowerModel, "claude")
+			usedNonGemini := !strings.HasPrefix(lowerModel, "gemini")
+			labels := map[string]string{
+				"cascade_id":               cascadeID,
+				"last_step_index":          strconv.Itoa(lastStepIndex),
+				"request_id":               fmt.Sprintf("%s-%d", trajectoryID, modelTurns),
+				"root_cascade_id":          cascadeID,
+				"trajectory_id":            trajectoryID,
+				"trajectory_source":        "CORTEX_TRAJECTORY_SOURCE_CLI",
+				"used_claude":              strconv.FormatBool(usedClaude),
+				"used_claude_conservative": strconv.FormatBool(usedClaude),
+				"used_non_gemini_model":    strconv.FormatBool(usedNonGemini),
+			}
+			if modelEnum := rt.modelEnum(upstreamModel); modelEnum != "" {
+				labels["model_enum"] = modelEnum
+			}
+			gemini["labels"] = labels
 		}
 		return map[string]any{
 			"model": upstreamModel, "userAgent": "antigravity", "requestType": requestType,
@@ -305,26 +345,36 @@ func derivedGeminiConversationID(path, userID string, object map[string]any) str
 	return "gemini-first-turn:" + hex.EncodeToString(sum[:16])
 }
 
+func antigravityDerivedUUID(namespace, seed string) string {
+	if strings.TrimSpace(seed) == "" {
+		return uuid.NewString()
+	}
+	sum := sha256.Sum256([]byte(namespace + "\x00" + seed))
+	var raw [16]byte
+	copy(raw[:], sum[:16])
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	id, err := uuid.FromBytes(raw[:])
+	if err != nil {
+		return uuid.NewString()
+	}
+	return id.String()
+}
+
 func isAntigravitySessionID(id string) bool {
 	id = strings.TrimSpace(id)
-	if !strings.HasPrefix(id, "-") {
+	if id == "" || strings.HasPrefix(id, "+") || strings.HasPrefix(id, "-") {
 		return false
 	}
 	val, err := strconv.ParseInt(id, 10, 64)
-	return err == nil && val < 0
+	return err == nil && val > 0
 }
 
 func antigravitySessionIDFromSeed(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
-	value := int64(0)
-	for _, b := range sum[:8] {
-		value = value<<8 | int64(b)
-	}
-	if value > 0 {
-		value = -value
-	}
+	value := int64(binary.BigEndian.Uint64(sum[:8]) & 0x7fffffffffffffff)
 	if value == 0 {
-		value = -1
+		value = 1
 	}
 	return strconv.FormatInt(value, 10)
 }
@@ -536,6 +586,9 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			_ = resp.Body.Close()
 			if err := h.refresher().refreshAfterAuthFailure(r.Context(), account); err != nil {
 				// This credential cannot serve the request; another account may.
+				if isPermanentRefreshTokenError(err) || !antigravityAccountHasRefreshToken(account) {
+					markAntigravityAuthFailure(h.pool.antigravity, account, err.Error())
+				}
 				lastFailureStatus, lastFailureBody = http.StatusUnauthorized, errBody
 				lastError = fmt.Errorf("Antigravity account %s rejected its credentials: %v", account.ID, err)
 				continue
@@ -550,6 +603,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			if resp.StatusCode == http.StatusUnauthorized {
 				errBody, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 				_ = resp.Body.Close()
+				markAntigravityAuthFailure(h.pool.antigravity, account, antigravityErrorSummary(errBody))
 				lastFailureStatus, lastFailureBody = http.StatusUnauthorized, errBody
 				lastError = fmt.Errorf("Antigravity account %s rejected refreshed credentials", account.ID)
 				continue
@@ -875,9 +929,6 @@ func (h *proxyHandler) doAntigravityRequest(ctx context.Context, incoming http.H
 			req.Header.Set("Accept", "text/event-stream")
 		} else {
 			req.Header.Set("Accept", "application/json")
-		}
-		if requestID := incoming.Get("X-Request-ID"); requestID != "" {
-			req.Header.Set("X-Request-ID", requestID)
 		}
 		transport := h.antigravityTransport
 		if transport == nil {

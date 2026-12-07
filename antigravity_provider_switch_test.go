@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,15 +36,6 @@ func TestConversationSwitchCodexToAntigravity(t *testing.T) {
 	pool.antigravity = rt
 	registry := NewProviderRegistry(codexProvider, claudeProvider, geminiProvider, antigravityProvider)
 
-	isValidAntigravitySessionID := func(id string) bool {
-		id = strings.TrimSpace(id)
-		if !strings.HasPrefix(id, "-") {
-			return false
-		}
-		val, err := strconv.ParseInt(id, 10, 64)
-		return err == nil && val < 0
-	}
-
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if strings.Contains(req.URL.Host, "chatgpt.com") {
 			body := `data: {"type":"response.completed","response":{"id":"resp_codex_1","conversation_id":"conv-X","status":"completed","output":[]}}` + "\n\n"
@@ -64,7 +54,7 @@ func TestConversationSwitchCodexToAntigravity(t *testing.T) {
 			sessionID, _ := requestMap["sessionId"].(string)
 
 			// Upstream Antigravity rejects incompatible session IDs or previous provider context with 429
-			if !isValidAntigravitySessionID(sessionID) {
+			if !isAntigravitySessionID(sessionID) {
 				rateLimitBody := `{"error":{"code":429,"message":"quota exhausted: invalid session identifier","status":"RESOURCE_EXHAUSTED"}}`
 				return &http.Response{
 					StatusCode: http.StatusTooManyRequests,

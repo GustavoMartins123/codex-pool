@@ -298,6 +298,8 @@ type AntigravityAuthJSON struct {
 	LastRefresh       string                      `json:"last_refresh,omitempty"`
 	Disabled          bool                        `json:"disabled,omitempty"`
 	Dead              bool                        `json:"dead,omitempty"`
+	NeedsLogin        bool                        `json:"needs_login,omitempty"`
+	AuthError         string                      `json:"auth_error,omitempty"`
 	ModelSnapshot     *AntigravityAccountSnapshot `json:"model_snapshot,omitempty"`
 	ModelCooldowns    map[string]string           `json:"model_rate_limits,omitempty"`
 	NeedsVerification bool                        `json:"needs_verification,omitempty"`

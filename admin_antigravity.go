@@ -787,18 +787,16 @@ func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
-	if strings.HasSuffix(path, ":onboardUser") {
-		req.Header.Set("User-Agent", antigravityOnboardUserAgent(h.pool.antigravity))
-		req.Header.Set("X-Goog-Api-Client", "gl-node/22.21.1")
-	} else {
-		req.Header.Set("User-Agent", antigravityUserAgent(h.pool.antigravity))
-	}
+	req.Header.Set("User-Agent", antigravityUserAgent(h.pool.antigravity))
 	resp, err := h.transport.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, &antigravityUnauthorizedError{endpoint: path, body: responseBody}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s failed: %s: %s", path, resp.Status, logredact.SafeText(responseBody))
 	}
@@ -921,6 +919,10 @@ func (h *proxyHandler) handleAntigravityModelSync(w http.ResponseWriter, r *http
 	results := make([]result, 0)
 	for _, account := range h.pool.allAccounts() {
 		if account.Type != AccountTypeAntigravity {
+			continue
+		}
+		if antigravitySyncPaused(account) {
+			results = append(results, result{AccountID: account.ID, Error: "paused: manual revalidation required"})
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)

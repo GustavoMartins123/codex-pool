@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"codex-pool-proxy/internal/antigravityversion"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/tokenrefresh"
 )
@@ -79,6 +80,8 @@ func (p *AntigravityProvider) LoadAccount(name, path string, data []byte) (*Acco
 		google:            googleAccountState{ProjectID: auth.ProjectID, ModelRateLimits: make(map[string]time.Time)},
 		Disabled:          auth.Disabled,
 		Dead:              auth.Dead,
+		NeedsLogin:        auth.NeedsLogin,
+		AuthError:         auth.AuthError,
 		NeedsVerification: auth.NeedsVerification,
 		VerificationURL:   auth.VerificationURL,
 		HealthError:       auth.HealthError,
@@ -110,8 +113,11 @@ func (p *AntigravityProvider) SetAuthHeaders(req *http.Request, acc *Account) {
 	req.Header.Set("Authorization", "Bearer "+acc.AccessToken)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", antigravityUserAgent(p.antigravityRuntime()))
-	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Set("Connection", "close")
+	// Leave Accept-Encoding and Connection unset so Go's Transport advertises
+	// Accept-Encoding: gzip, transparently decompresses responses, and keeps
+	// connections alive like the official CLI.
+	req.Header.Del("Accept-Encoding")
+	req.Header.Del("Connection")
 }
 
 func antigravityOAuthClientID() string {
@@ -137,17 +143,30 @@ func decodeAntigravityPublicOAuthValue(encoded []byte) string {
 }
 
 func antigravityUserAgent(rt *antigravityRuntime) string {
-	return fmt.Sprintf("antigravity/hub/%s darwin/arm64", antigravityClientVersion(rt))
+	version := antigravityClientVersion(rt)
+	if cl := antigravityClientCL(version); cl != "" {
+		return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; cl=%s; auth_method=consumer)", version, cl)
+	}
+	return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)", version)
 }
 
-func antigravityOnboardUserAgent(rt *antigravityRuntime) string {
-	return antigravityUserAgent(rt) + " google-api-nodejs-client/10.3.0"
+func antigravityClientCL(version string) string {
+	if cl := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLIENT_CL")); cl != "" {
+		return cl
+	}
+	if version == antigravityversion.FallbackClientVersion {
+		return antigravityversion.FallbackClientCL
+	}
+	return ""
 }
 
 func antigravityClientVersion(rt *antigravityRuntime) string {
 	version := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLIENT_VERSION"))
 	if version != "" {
 		return version
+	}
+	if rt == nil || rt.versions == nil {
+		return antigravityversion.FallbackClientVersion
 	}
 	return rt.versions.Current(time.Now())
 }
@@ -284,6 +303,15 @@ func saveAntigravityAccount(rt *antigravityRuntime, acc *Account) error {
 	persistAccountAddedAt(root, acc)
 	if strings.TrimSpace(acc.AccessToken) != "" {
 		delete(root, placeholderAccountMarker)
+	}
+	if acc.NeedsLogin {
+		root["needs_login"] = true
+		if msg := strings.TrimSpace(acc.AuthError); msg != "" {
+			root["auth_error"] = msg
+		} else {
+			delete(root, "auth_error")
+		}
+	} else {
 		delete(root, "needs_login")
 		delete(root, "auth_error")
 	}

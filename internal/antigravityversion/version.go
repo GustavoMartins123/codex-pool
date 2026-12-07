@@ -1,9 +1,10 @@
-// Package antigravityversion tracks the Antigravity Hub client version that
-// requests advertise, refreshed from the Hub auto-updater manifest.
+// Package antigravityversion tracks the Antigravity CLI client version that
+// requests advertise, refreshed from the CLI auto-updater manifest.
 package antigravityversion
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,13 +16,37 @@ import (
 )
 
 const (
-	FallbackClientVersion = "2.2.1"
+	FallbackClientVersion = "1.5.25"
+	FallbackClientCL      = "1036773067"
 	CacheTTL              = 6 * time.Hour
 	fetchTimeout          = 10 * time.Second
-	hubManifestURL        = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml"
+	cliManifestURL        = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
 )
 
-var manifestVersionPattern = regexp.MustCompile(`(?m)^\s*version:\s*["']?([0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?)`)
+var (
+	versionValuePattern    = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?$`)
+	manifestVersionPattern = regexp.MustCompile(`(?m)^\s*version:\s*["']?([0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?)`)
+)
+
+func parseManifestVersion(body []byte) (string, bool) {
+	var payload struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(body, &payload) == nil {
+		version := strings.TrimSpace(payload.Version)
+		if versionValuePattern.MatchString(version) {
+			return version, true
+		}
+	}
+	match := manifestVersionPattern.FindSubmatch(body)
+	if len(match) == 2 {
+		version := strings.TrimSpace(string(match[1]))
+		if versionValuePattern.MatchString(version) {
+			return version, true
+		}
+	}
+	return "", false
+}
 
 type State struct {
 	mu       sync.RWMutex
@@ -52,7 +77,6 @@ func (s *State) Refresh(ctx context.Context, client *http.Client, manifestURL st
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "electron-builder")
 	req.Header.Set("Cache-Control", "no-cache")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -66,24 +90,24 @@ func (s *State) Refresh(ctx context.Context, client *http.Client, manifestURL st
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("fetch Antigravity version manifest: %s", resp.Status)
 	}
-	match := manifestVersionPattern.FindSubmatch(body)
-	if len(match) != 2 || strings.TrimSpace(string(match[1])) == "" {
+	version, ok := parseManifestVersion(body)
+	if !ok {
 		return errors.New("Antigravity version manifest has no valid version")
 	}
 	s.mu.Lock()
-	s.version = strings.TrimSpace(string(match[1]))
+	s.version = version
 	s.expires = now.Add(s.ttl)
 	s.mu.Unlock()
 	return nil
 }
 
-// StartUpdater refreshes the Hub version independently from
+// StartUpdater refreshes the CLI version independently from
 // requests. The last valid value remains available until its six-hour TTL.
 func StartUpdater(ctx context.Context, state *State) {
 	client := &http.Client{Timeout: fetchTimeout}
 	go func() {
 		refresh := func() {
-			_ = state.Refresh(ctx, client, hubManifestURL, time.Now())
+			_ = state.Refresh(ctx, client, cliManifestURL, time.Now())
 		}
 		refresh()
 		ticker := time.NewTicker(CacheTTL / 2)
