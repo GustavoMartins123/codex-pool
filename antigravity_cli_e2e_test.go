@@ -519,14 +519,22 @@ func TestAntigravityCLIConversationStaysOnItsAccount(t *testing.T) {
 	const level = `"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"XHIGH"}}`
 	first := send(`{"contents":[{"role":"user","parts":[{"text":"refactor the parser"}]}],` + level + `}`)
 
-	// Make the serving account the worst candidate by score. Without a pin the
-	// next turn would move to the other account.
+	// Degrade the serving account so new conversations rotate away from it.
+	// Without a pin the next turn would move to the other account too.
 	servedAccount, otherAccount := accountA, accountB
 	if first == "Bearer token-b" {
 		servedAccount, otherAccount = accountB, accountA
 	}
+	servedAccount.mu.Lock()
+	servedAccount.Penalty = 10
+	servedAccount.mu.Unlock()
 	atomic.StoreInt64(&servedAccount.Inflight, 1000)
-	defer atomic.StoreInt64(&servedAccount.Inflight, 0)
+	defer func() {
+		atomic.StoreInt64(&servedAccount.Inflight, 0)
+		servedAccount.mu.Lock()
+		servedAccount.Penalty = 0
+		servedAccount.mu.Unlock()
+	}()
 
 	second := send(`{"contents":[{"role":"user","parts":[{"text":"refactor the parser"}]},{"role":"model","parts":[{"text":"done"}]},{"role":"user","parts":[{"text":"now add tests"}]}],` + level + `}`)
 	if second != first {
