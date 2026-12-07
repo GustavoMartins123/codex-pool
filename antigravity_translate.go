@@ -467,8 +467,14 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		h.routeTraces.Record(trace)
 		setPoolRouteHeaders(w.Header(), "antigravity", canonical, selection.Policy, primaryReason, attempt+1, reqID)
 		exclude[account.ID] = true
-		if accountNeedsRefresh(account) {
-			_ = h.refresher().refresh(r.Context(), account)
+		if !h.cfg.disableRefresh && accountNeedsRefresh(account) {
+			if err := h.refresher().refresh(r.Context(), account); err != nil {
+				if isPermanentRefreshTokenError(err) {
+					markAntigravityAuthFailure(h.pool.antigravity, account, err.Error())
+					lastError = fmt.Errorf("Antigravity account %s refresh failed: %v", account.ID, err)
+					continue
+				}
+			}
 		}
 		account.mu.Lock()
 		projectID := account.google.ProjectID
@@ -656,6 +662,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 					until = time.Now().Add(backoffDuration(attempt))
 				}
 				setAntigravityQuotaCooldown(h.pool.antigravity, account, canonical, errBody, until)
+				recordAntigravityAccountUsed(account, time.Now())
 				lastRateLimitBody = append(lastRateLimitBody[:0], errBody...)
 				lastRateLimitUntil = until
 				lastError = fmt.Errorf("Antigravity %s is rate limited until %s", canonical, until.Format(time.RFC3339))
@@ -700,6 +707,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 		}
 		clearAntigravityModelCooldown(h.pool.antigravity, account, canonical)
 		clearAntigravityHealth(h.pool.antigravity, account)
+		recordAntigravityAccountUsed(account, time.Now())
 		if prepared.Operation == "countTokens" {
 			defer resp.Body.Close()
 			responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -1218,15 +1219,31 @@ func antigravityPlanMatchesQuota(plan, shape string) bool {
 	return paid == strings.Contains(shape, "5h")
 }
 
-// antigravityPlanCheckDue runs the plan check on its hourly cadence, and at
+const (
+	// antigravityPlanCheckInterval spaces steady-state loadCodeAssist plan
+	// checks to twice a day; quota-shape changes still trigger an immediate check.
+	antigravityPlanCheckInterval = 12 * time.Hour
+	antigravitySyncStaggerMin    = 2 * time.Second
+	antigravitySyncStaggerMax    = 5 * time.Second
+)
+
+// antigravityPlanCheckDue runs the plan check on its 12-hour cadence, and at
 // once when the quota shape differs from the one the last successful check
-// saw: the quota sync runs every few minutes and notices a plan change long
-// before the hourly check would, and routing ranks accounts by plan.
+// saw: the quota sync notices a plan change long before the periodic check
+// would, and routing ranks accounts by plan.
 func antigravityPlanCheckDue(a *Account, shape string, now time.Time) bool {
+	if a == nil {
+		return false
+	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	changed := shape != "" && shape != a.planQuotaShape
-	a.mu.Unlock()
-	return accountPlanCheckDue(a, now) || changed
+	due := a.PlanCheckedAt.IsZero() || now.Sub(a.PlanCheckedAt) >= antigravityPlanCheckInterval
+	if !due && !changed {
+		return false
+	}
+	a.PlanCheckedAt = now
+	return true
 }
 
 // antigravityPlanChecked records a successful plan check. While the plan
@@ -1238,8 +1255,90 @@ func antigravityPlanChecked(a *Account, shape string, now time.Time) {
 	a.planQuotaShape = shape
 	a.PlanCheckedAt = now
 	if !antigravityPlanMatchesQuota(a.PlanType, shape) {
-		a.PlanCheckedAt = now.Add(accountPlanCheckRetry - accountPlanCheckInterval)
+		a.PlanCheckedAt = now.Add(accountPlanCheckRetry - antigravityPlanCheckInterval)
 	}
+}
+
+// antigravityPlanCheckFailed schedules the next Antigravity plan check after
+// the retry delay rather than waiting the full 12-hour interval.
+func antigravityPlanCheckFailed(a *Account, now time.Time) {
+	a.mu.Lock()
+	a.PlanCheckedAt = now.Add(accountPlanCheckRetry - antigravityPlanCheckInterval)
+	a.mu.Unlock()
+}
+
+// recordAntigravityAccountUsed updates LastUsed when an account serves or hits
+// quota on Antigravity traffic so lazy sync and active-account routing track it.
+func recordAntigravityAccountUsed(account *Account, now time.Time) {
+	if account == nil {
+		return
+	}
+	account.mu.Lock()
+	if now.After(account.LastUsed) {
+		account.LastUsed = now
+	}
+	account.mu.Unlock()
+}
+
+func antigravityBucketPassedReset(bucket AntigravityQuotaBucket, fetchedAt, now time.Time) bool {
+	if bucket.Disabled || bucket.RemainingFraction == nil || *bucket.RemainingFraction >= 1.0 {
+		return false
+	}
+	return bucket.ResetTime.After(fetchedAt) && !bucket.ResetTime.After(now)
+}
+
+func antigravitySnapshotPassedReset(snapshot AntigravityAccountSnapshot, now time.Time) bool {
+	if snapshot.QuotaSummary != nil {
+		for _, bucket := range snapshot.QuotaSummary.Buckets {
+			if antigravityBucketPassedReset(bucket, snapshot.FetchedAt, now) {
+				return true
+			}
+		}
+		for _, group := range snapshot.QuotaSummary.Groups {
+			for _, bucket := range group.Buckets {
+				if antigravityBucketPassedReset(bucket, snapshot.FetchedAt, now) {
+					return true
+				}
+			}
+		}
+	}
+	for _, model := range snapshot.Models {
+		if model.Quota.RemainingFraction != nil && *model.Quota.RemainingFraction < 1.0 &&
+			model.Quota.ResetTime.After(snapshot.FetchedAt) && !model.Quota.ResetTime.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// antigravitySyncDue reports whether a background poller tick should contact
+// Google for account. Idle accounts with a populated snapshot stay silent
+// until they serve traffic or an earlier quota/cooldown reset window passes.
+func antigravitySyncDue(rt *antigravityRuntime, account *Account, now time.Time) bool {
+	if rt == nil || rt.models == nil || account == nil || account.Type != AccountTypeAntigravity || antigravitySyncPaused(account) {
+		return false
+	}
+	snapshot, ok := rt.models.AccountSnapshot(account.ID)
+	if !ok || snapshot.FetchedAt.IsZero() || len(snapshot.Models) == 0 || snapshot.QuotaSummary == nil {
+		return true
+	}
+	account.mu.Lock()
+	lastUsed := account.LastUsed
+	cooldownPassed := false
+	for _, until := range account.google.ModelRateLimits {
+		if until.After(snapshot.FetchedAt) && !until.After(now) {
+			cooldownPassed = true
+			break
+		}
+	}
+	account.mu.Unlock()
+	if !lastUsed.IsZero() && lastUsed.After(snapshot.FetchedAt) {
+		return true
+	}
+	if cooldownPassed {
+		return true
+	}
+	return antigravitySnapshotPassedReset(snapshot, now)
 }
 
 // antigravitySyncPaused reports whether background refresh and sync must leave
@@ -1350,7 +1449,7 @@ func (h *proxyHandler) syncAntigravityAccount(ctx context.Context, account *Acco
 	if account == nil || provider == nil || account.Type != AccountTypeAntigravity || antigravitySyncPaused(account) {
 		return
 	}
-	if accountNeedsRefresh(account) {
+	if (h.cfg == nil || !h.cfg.disableRefresh) && accountNeedsRefresh(account) {
 		if err := h.refresher().refresh(ctx, account); err != nil {
 			log.Printf("antigravity refresh %s failed: %v", account.ID, err)
 			if isPermanentRefreshTokenError(err) {
@@ -1406,12 +1505,62 @@ func (h *proxyHandler) syncAntigravityAccount(ctx context.Context, account *Acco
 			}
 		}
 		if err != nil {
-			accountPlanCheckFailed(account, now)
+			antigravityPlanCheckFailed(account, now)
 			log.Printf("antigravity plan check %s failed: %v", account.ID, err)
 		} else {
 			antigravityPlanChecked(account, shape, now)
 		}
 	}
+}
+
+func antigravitySyncStaggerDelay() time.Duration {
+	spread := antigravitySyncStaggerMax - antigravitySyncStaggerMin
+	if spread <= 0 {
+		return antigravitySyncStaggerMin
+	}
+	return antigravitySyncStaggerMin + time.Duration(rand.Int64N(int64(spread)+1))
+}
+
+func antigravitySleepContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (h *proxyHandler) syncDueAntigravityAccounts(ctx context.Context, provider *AntigravityProvider, now time.Time, sleep func(context.Context, time.Duration) bool) int {
+	if provider == nil {
+		return 0
+	}
+	var due []*Account
+	for _, account := range h.pool.allAccounts() {
+		if antigravitySyncDue(h.pool.antigravity, account, now) {
+			due = append(due, account)
+		}
+	}
+	synced := 0
+	for i, account := range due {
+		if i > 0 && sleep != nil {
+			if !sleep(ctx, antigravitySyncStaggerDelay()) {
+				return synced
+			}
+		}
+		if ctx.Err() != nil {
+			return synced
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		h.syncAntigravityAccount(checkCtx, account, provider)
+		cancel()
+		synced++
+	}
+	return synced
 }
 
 func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
@@ -1420,14 +1569,7 @@ func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
 		if provider == nil {
 			return
 		}
-		for _, account := range h.pool.allAccounts() {
-			if account.Type != AccountTypeAntigravity || antigravitySyncPaused(account) {
-				continue
-			}
-			checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			h.syncAntigravityAccount(checkCtx, account, provider)
-			cancel()
-		}
+		h.syncDueAntigravityAccounts(ctx, provider, time.Now(), antigravitySleepContext)
 	}
 	go func() {
 		syncAll()
