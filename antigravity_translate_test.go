@@ -645,14 +645,15 @@ func TestPrepareAntigravityMatchesOfficialCLIEnvelopeAndLabels(t *testing.T) {
 		},
 	})
 
-	reqIDPattern := regexp.MustCompile(`^agent/([0-9a-f-]{36})/([0-9]{13,})/([0-9a-f-]{36})/0$`)
+	reqIDPattern := regexp.MustCompile(`^agent/([0-9a-f-]{36})/([0-9]{13,})/([0-9a-f-]{36})/([0-9]+)$`)
 
-	geminiBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"hi"}]},{"role":"user","parts":[{"text":"next"}]}]}`)
-	prepared1, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-4-hydrogen-high:streamGenerateContent", geminiBody, "gemini-4-hydrogen-high", "aicode-consumers", "conv-123")
+	turn1Body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
+	turn2Body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]},{"role":"model","parts":[{"text":"hi"}]},{"role":"user","parts":[{"text":"next"}]}]}`)
+	prepared1, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-4-hydrogen-high:streamGenerateContent", turn1Body, "gemini-4-hydrogen-high", "aicode-consumers", "conv-123")
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared2, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-4-hydrogen-high:streamGenerateContent", geminiBody, "gemini-4-hydrogen-high", "aicode-consumers", "conv-123")
+	prepared2, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-4-hydrogen-high:streamGenerateContent", turn2Body, "gemini-4-hydrogen-high", "aicode-consumers", "conv-123")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,9 +664,14 @@ func TestPrepareAntigravityMatchesOfficialCLIEnvelopeAndLabels(t *testing.T) {
 		t.Fatalf("unexpected envelope: %#v", env1)
 	}
 	reqID1 := jsonvalue.String(env1["requestId"])
-	match := reqIDPattern.FindStringSubmatch(reqID1)
-	if len(match) != 4 {
-		t.Fatalf("requestId = %q, want agent/<uuid>/<ms>/<uuid>/0", reqID1)
+	match1 := reqIDPattern.FindStringSubmatch(reqID1)
+	if len(match1) != 5 || match1[4] != "0" {
+		t.Fatalf("turn 1 requestId = %q, want agent/<uuid>/<ms>/<uuid>/0", reqID1)
+	}
+	reqID2 := jsonvalue.String(env2["requestId"])
+	match2 := reqIDPattern.FindStringSubmatch(reqID2)
+	if len(match2) != 5 || match2[4] != "3" {
+		t.Fatalf("turn 2 requestId = %q, want agent/<uuid>/<ms>/<uuid>/3", reqID2)
 	}
 	inner1 := env1["request"].(map[string]any)
 	inner2 := env2["request"].(map[string]any)
@@ -675,14 +681,17 @@ func TestPrepareAntigravityMatchesOfficialCLIEnvelopeAndLabels(t *testing.T) {
 	}
 	labels1 := inner1["labels"].(map[string]any)
 	labels2 := inner2["labels"].(map[string]any)
-	if labels1["cascade_id"] != match[1] || labels1["root_cascade_id"] != match[1] || labels1["trajectory_id"] != match[3] {
+	if labels1["cascade_id"] != match1[1] || labels1["root_cascade_id"] != match1[1] || labels1["trajectory_id"] != match1[3] {
 		t.Fatalf("labels IDs do not match requestId %q: %#v", reqID1, labels1)
 	}
 	if labels1["cascade_id"] != labels2["cascade_id"] || labels1["trajectory_id"] != labels2["trajectory_id"] {
 		t.Fatalf("conversation UUIDs drifted across turns: %#v vs %#v", labels1, labels2)
 	}
-	if labels1["request_id"] != match[3]+"-0" || labels1["trajectory_source"] != "CORTEX_TRAJECTORY_SOURCE_CLI" || labels1["last_step_index"] != "2" {
-		t.Fatalf("unexpected CLI labels: %#v", labels1)
+	if labels1["request_id"] != match1[3]+"-0" || labels1["trajectory_source"] != "CORTEX_TRAJECTORY_SOURCE_CLI" || labels1["last_step_index"] != "0" {
+		t.Fatalf("unexpected turn 1 CLI labels: %#v", labels1)
+	}
+	if labels2["request_id"] != match2[3]+"-1" || labels2["last_step_index"] != "2" {
+		t.Fatalf("multi-turn labels did not advance: %#v", labels2)
 	}
 	if labels1["used_claude"] != "false" || labels1["used_claude_conservative"] != "false" || labels1["used_non_gemini_model"] != "false" {
 		t.Fatalf("unexpected Gemini model flags: %#v", labels1)

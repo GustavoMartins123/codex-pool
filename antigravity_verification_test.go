@@ -383,3 +383,139 @@ func TestAntigravityCopyAccountFileStatePreservesVerificationFields(t *testing.T
 		t.Fatalf("reload dropped Antigravity state: %+v", existing)
 	}
 }
+
+func TestAntigravitySyncAccountIgnoresProductionPlanCheckForbidden(t *testing.T) {
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":fetchAvailableModels"):
+			return antigravityTestResponse(http.StatusOK, `{"models":{"gemini-live":{"displayName":"Gemini Live"}}}`), nil
+		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":retrieveUserQuotaSummary"):
+			return antigravityTestResponse(http.StatusOK, antigravityHealthyQuotaFixture), nil
+		case req.URL.Host == production.Host && strings.HasSuffix(req.URL.Path, ":loadCodeAssist"):
+			return antigravityTestResponse(http.StatusForbidden, antigravityVerifyFixture), nil
+		default:
+			t.Fatalf("unexpected request: %s", req.URL)
+			return nil, nil
+		}
+	})
+	account := &Account{
+		Type: AccountTypeAntigravity, ID: "ag-prod-403", vault: plainTestVault(),
+		File:        filepath.Join(t.TempDir(), "ag-prod-403.json"),
+		AccessToken: "token",
+		ExpiresAt:   time.Now().Add(2 * time.Hour),
+		google:      googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+	provider := NewAntigravityProvider(daily, production)
+	h := &proxyHandler{
+		cfg:              &config{antigravityProdBase: production},
+		pool:             newPoolState([]*Account{account}, false),
+		registry:         NewProviderRegistry(nil, nil, nil, provider),
+		transport:        transport,
+		refreshTransport: transport,
+	}
+
+	h.syncAntigravityAccount(context.Background(), account, provider)
+	if account.NeedsVerification || account.Dead || account.NeedsLogin || account.HealthError != "" {
+		t.Fatalf("production-only loadCodeAssist 403 falsely flagged healthy account: verify=%v dead=%v needsLogin=%v health=%q",
+			account.NeedsVerification, account.Dead, account.NeedsLogin, account.HealthError)
+	}
+}
+
+func TestAntigravitySyncAccountIgnoresProdOnlyPlanCheckUnauthorized(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "test-client-id")
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.URL.Host == "oauth2.googleapis.com":
+			return antigravityTestResponse(http.StatusOK, `{"access_token":"refreshed","expires_in":3600}`), nil
+		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":fetchAvailableModels"):
+			return antigravityTestResponse(http.StatusOK, `{"models":{"gemini-live":{"displayName":"Gemini Live"}}}`), nil
+		case req.URL.Host == daily.Host && strings.HasSuffix(req.URL.Path, ":retrieveUserQuotaSummary"):
+			return antigravityTestResponse(http.StatusOK, antigravityHealthyQuotaFixture), nil
+		case req.URL.Host == production.Host && strings.HasSuffix(req.URL.Path, ":loadCodeAssist"):
+			return antigravityTestResponse(http.StatusUnauthorized, `{"error":{"code":401,"status":"UNAUTHENTICATED"}}`), nil
+		default:
+			t.Fatalf("unexpected request: %s", req.URL)
+			return nil, nil
+		}
+	})
+	account := &Account{
+		Type: AccountTypeAntigravity, ID: "ag-prod-401", vault: plainTestVault(),
+		File:         filepath.Join(t.TempDir(), "ag-prod-401.json"),
+		AccessToken:  "token",
+		RefreshToken: "refresh",
+		ExpiresAt:    time.Now().Add(2 * time.Hour),
+		google:       googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+	provider := NewAntigravityProvider(daily, production)
+	h := &proxyHandler{
+		cfg:              &config{antigravityProdBase: production},
+		pool:             newPoolState([]*Account{account}, false),
+		registry:         NewProviderRegistry(nil, nil, nil, provider),
+		transport:        transport,
+		refreshTransport: transport,
+	}
+
+	h.syncAntigravityAccount(context.Background(), account, provider)
+	if account.Dead || account.NeedsLogin {
+		t.Fatalf("prod-only loadCodeAssist 401 must not kill account daily just accepted: dead=%v needsLogin=%v", account.Dead, account.NeedsLogin)
+	}
+}
+
+func TestAntigravitySyncAccountTransitionsUnauthorizedToValidationRequired(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "test-client-id")
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+	var calls []string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Host+req.URL.Path)
+		switch {
+		case req.URL.Host == "oauth2.googleapis.com":
+			return antigravityTestResponse(http.StatusOK, `{"access_token":"fresh-token","expires_in":3600}`), nil
+		case strings.HasSuffix(req.URL.Path, ":fetchAvailableModels"):
+			if req.Header.Get("Authorization") == "Bearer stale-token" {
+				return antigravityTestResponse(http.StatusUnauthorized, `{"error":{"code":401,"status":"UNAUTHENTICATED"}}`), nil
+			}
+			return antigravityTestResponse(http.StatusOK, `{"models":{"gemini-live":{"displayName":"Gemini Live"}}}`), nil
+		case strings.HasSuffix(req.URL.Path, ":retrieveUserQuotaSummary"):
+			return antigravityTestResponse(http.StatusForbidden, antigravityVerifyFixture), nil
+		default:
+			t.Fatalf("unexpected request: %s", req.URL)
+			return nil, nil
+		}
+	})
+	account := &Account{
+		Type: AccountTypeAntigravity, ID: "ag-401-to-403", vault: plainTestVault(),
+		File:         filepath.Join(t.TempDir(), "ag-401-to-403.json"),
+		AccessToken:  "stale-token",
+		RefreshToken: "refresh",
+		ExpiresAt:    time.Now().Add(2 * time.Hour),
+		google:       googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+	}
+	provider := NewAntigravityProvider(daily, production)
+	h := &proxyHandler{
+		cfg:              &config{antigravityProdBase: production},
+		pool:             newPoolState([]*Account{account}, false),
+		registry:         NewProviderRegistry(nil, nil, nil, provider),
+		transport:        transport,
+		refreshTransport: transport,
+	}
+
+	h.syncAntigravityAccount(context.Background(), account, provider)
+	if !account.NeedsVerification || account.Dead || account.NeedsLogin {
+		t.Fatalf("expected NeedsVerification only after refresh->403, got verify=%v dead=%v needsLogin=%v",
+			account.NeedsVerification, account.Dead, account.NeedsLogin)
+	}
+	firstTickCalls := len(calls)
+	if firstTickCalls != 4 {
+		t.Fatalf("expected 4 calls (401 -> refresh -> models -> 403 quota), got %v", calls)
+	}
+
+	h.syncAntigravityAccount(context.Background(), account, provider)
+	if len(calls) != firstTickCalls {
+		t.Fatalf("paused account still called upstream on next tick: %v", calls)
+	}
+}

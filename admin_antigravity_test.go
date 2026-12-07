@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/transport"
+	"codex-pool-proxy/internal/wire"
 )
 
 func TestNewAntigravityOAuthSessionUsesPKCESafeValues(t *testing.T) {
@@ -139,6 +140,65 @@ func TestAntigravitySetAuthHeadersUsesGzipWithoutConnectionClose(t *testing.T) {
 	}
 	if !strings.Contains(gotUA, "(aidev_client; os_type=linux; arch=amd64;") {
 		t.Fatalf("upstream User-Agent = %q", gotUA)
+	}
+}
+
+func TestAntigravityGzippedSSEStreamsWithoutForwardingClientRequestID(t *testing.T) {
+	var gotRequestID, gotAcceptEncoding, gotConnection string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRequestID = r.Header.Get("X-Request-ID")
+		gotAcceptEncoding = r.Header.Get("Accept-Encoding")
+		gotConnection = r.Header.Get("Connection")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hello\"}]}}]}}\n\n"))
+		_ = gz.Flush()
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		_, _ = gz.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" world\"}]},\"finishReason\":\"STOP\"}]}}\n\n"))
+		_ = gz.Close()
+	}))
+	defer upstream.Close()
+
+	base, _ := url.Parse(upstream.URL)
+	provider := NewAntigravityProvider(base, base)
+	tr := transport.CloneAntigravityHTTP11(http.DefaultTransport.(*http.Transport))
+	defer tr.CloseIdleConnections()
+	h := &proxyHandler{
+		cfg:                  &config{},
+		pool:                 newPoolState(nil, false),
+		transport:            tr,
+		antigravityTransport: tr,
+	}
+	incoming := http.Header{"X-Request-ID": []string{"third-party-client-req-1"}}
+	prepared := antigravityPreparedRequest{
+		Body:          []byte(`{"model":"gemini-4-hydrogen-high","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`),
+		Format:        wire.FormatGemini,
+		ClientStream:  true,
+		PublicModel:   "gemini-4-hydrogen-high",
+		UpstreamModel: "gemini-4-hydrogen-high",
+		Operation:     "streamGenerateContent",
+	}
+	resp, err := h.doAntigravityRequest(context.Background(), incoming, &Account{AccessToken: "token"}, provider, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.writeAntigravityResponse(rec, resp, prepared, antigravityReplayScope{}, &Account{ID: "ag"}, "", "user", "origin", "req")
+	if gotRequestID != "" {
+		t.Fatalf("client X-Request-ID leaked upstream: %q", gotRequestID)
+	}
+	if gotAcceptEncoding != "gzip" {
+		t.Fatalf("upstream Accept-Encoding = %q, want gzip", gotAcceptEncoding)
+	}
+	if strings.EqualFold(gotConnection, "close") {
+		t.Fatalf("upstream Connection = %q, must not be close", gotConnection)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "hello") || !strings.Contains(body, " world") {
+		t.Fatalf("gzipped SSE chunks were not streamed cleanly: %q", body)
 	}
 }
 
