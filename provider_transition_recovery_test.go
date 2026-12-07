@@ -37,6 +37,9 @@ func TestAntigravityTransitionRecoveryRetriesOnce(t *testing.T) {
 				pool:           newPoolState([]*Account{account}, false),
 				registry:       NewProviderRegistry(nil, nil, nil, NewAntigravityProvider(daily, prod)),
 				transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
+						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
+					}
 					body, _ := io.ReadAll(req.Body)
 					var root map[string]any
 					if err := json.Unmarshal(body, &root); err != nil {

@@ -144,9 +144,10 @@ func TestAntigravitySetAuthHeadersUsesGzipWithoutConnectionClose(t *testing.T) {
 }
 
 func TestAntigravityGzippedSSEStreamsWithoutForwardingClientRequestID(t *testing.T) {
-	var gotRequestID, gotAcceptEncoding, gotConnection string
+	var gotRequestID, gotAccept, gotAcceptEncoding, gotConnection string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotRequestID = r.Header.Get("X-Request-ID")
+		gotAccept = r.Header.Get("Accept")
 		gotAcceptEncoding = r.Header.Get("Accept-Encoding")
 		gotConnection = r.Header.Get("Connection")
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -189,6 +190,9 @@ func TestAntigravityGzippedSSEStreamsWithoutForwardingClientRequestID(t *testing
 	h.writeAntigravityResponse(rec, resp, prepared, antigravityReplayScope{}, &Account{ID: "ag"}, "", "user", "origin", "req")
 	if gotRequestID != "" {
 		t.Fatalf("client X-Request-ID leaked upstream: %q", gotRequestID)
+	}
+	if gotAccept != "" {
+		t.Fatalf("unexpected Accept header sent upstream: %q", gotAccept)
 	}
 	if gotAcceptEncoding != "gzip" {
 		t.Fatalf("upstream Accept-Encoding = %q, want gzip", gotAcceptEncoding)
@@ -428,4 +432,151 @@ func TestAntigravityAccountBoundVerificationURL(t *testing.T) {
 	if got := antigravityAccountBoundVerificationURL(foreign, "target@example.com"); got != foreign {
 		t.Fatalf("non-Google url must be preserved: %q", got)
 	}
+}
+
+func TestAntigravityPlanCheckPrefersDailyHostOverProduction(t *testing.T) {
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+	var hosts []string
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		hosts = append(hosts, req.URL.Host+req.URL.Path)
+		if req.URL.Host == production.Host {
+			t.Fatalf("unexpected production loadCodeAssist call when daily succeeded: %s", req.URL)
+		}
+		return antigravityTestResponse(http.StatusOK, `{"paidTier":{"id":"g1-pro-tier"}}`), nil
+	})
+	account := &Account{
+		Type:        AccountTypeAntigravity,
+		ID:          "ag-daily-plan",
+		vault:       plainTestVault(),
+		File:        filepath.Join(t.TempDir(), "ag-daily-plan.json"),
+		AccessToken: "token",
+		PlanType:    "free-tier",
+		google:      googleAccountState{ProjectID: "project"},
+	}
+	provider := NewAntigravityProvider(daily, production)
+	h := &proxyHandler{
+		cfg:       &config{antigravityProdBase: production},
+		pool:      newPoolState([]*Account{account}, false),
+		registry:  NewProviderRegistry(nil, nil, nil, provider),
+		transport: transport,
+	}
+
+	if err := h.checkAntigravityPlan(context.Background(), account); err != nil {
+		t.Fatalf("checkAntigravityPlan failed: %v", err)
+	}
+	if account.PlanType != "g1-pro-tier" {
+		t.Fatalf("plan = %q, want g1-pro-tier", account.PlanType)
+	}
+	if strings.Join(hosts, ",") != "daily.example.test/v1internal:loadCodeAssist" {
+		t.Fatalf("hosts = %v, want daily loadCodeAssist only", hosts)
+	}
+}
+
+func TestAntigravityTrajectoryACLRunsOncePerAccountAndNeverBlocks(t *testing.T) {
+	daily, _ := url.Parse("https://daily.example.test")
+	production, _ := url.Parse("https://prod.example.test")
+
+	t.Run("once_per_trajectory_matching_labels", func(t *testing.T) {
+		var aclTrajectoryIDs []string
+		var aclUAs []string
+		var genTrajectoryIDs []string
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(req.Body)
+			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
+				var body struct {
+					TrajectoryID string `json:"trajectoryId"`
+				}
+				if err := json.Unmarshal(raw, &body); err != nil || body.TrajectoryID == "" {
+					t.Fatalf("invalid writeTrajectoryAcls payload: %s", raw)
+				}
+				aclTrajectoryIDs = append(aclTrajectoryIDs, body.TrajectoryID)
+				aclUAs = append(aclUAs, req.Header.Get("User-Agent"))
+				return antigravityTestResponse(http.StatusOK, `{}`), nil
+			}
+			var env struct {
+				Request struct {
+					Labels map[string]string `json:"labels"`
+				} `json:"request"`
+			}
+			_ = json.Unmarshal(raw, &env)
+			genTrajectoryIDs = append(genTrajectoryIDs, env.Request.Labels["trajectory_id"])
+			sse := "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+				Request:    req,
+			}, nil
+		})
+		account := &Account{
+			Type: AccountTypeAntigravity, ID: "ag-acl", AccessToken: "token",
+			ExpiresAt: time.Now().Add(time.Hour), PlanType: "g1-pro-tier",
+			google: googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+		}
+		pool := newPoolState([]*Account{account}, false)
+		registerTestAntigravityModels(pool.antigravity, account.ID, "gemini-3.8-flash-high")
+		h := &proxyHandler{
+			cfg:       &config{maxAttempts: 1, requestTimeout: time.Second, streamTimeout: time.Second, disableRefresh: true},
+			pool:      pool,
+			registry:  NewProviderRegistry(nil, nil, nil, NewAntigravityProvider(daily, production)),
+			transport: transport,
+		}
+		for i := 0; i < 2; i++ {
+			body := `{"model":"antigravity/gemini-3.8-flash-high","input":"hello","stream":false}`
+			r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+			w := httptest.NewRecorder()
+			if !h.handleAntigravityProxy(w, r, []byte(body), "antigravity/gemini-3.8-flash-high", "conv-acl", "user", "origin", "127.0.0.1", "req", "") || w.Code != http.StatusOK {
+				t.Fatalf("turn %d failed: status=%d body=%s", i, w.Code, w.Body.String())
+			}
+		}
+		if len(aclTrajectoryIDs) != 1 {
+			t.Fatalf("writeTrajectoryAcls calls = %d, want 1 across 2 turns", len(aclTrajectoryIDs))
+		}
+		if len(genTrajectoryIDs) != 2 || aclTrajectoryIDs[0] != genTrajectoryIDs[0] || genTrajectoryIDs[0] != genTrajectoryIDs[1] {
+			t.Fatalf("trajectory mismatch: acl=%v gen=%v", aclTrajectoryIDs, genTrajectoryIDs)
+		}
+		if !strings.Contains(aclUAs[0], "(aidev_client; os_type=linux; arch=amd64;") {
+			t.Fatalf("writeTrajectoryAcls User-Agent = %q", aclUAs[0])
+		}
+	})
+
+	t.Run("acl_failure_does_not_block_generation", func(t *testing.T) {
+		aclCalls := 0
+		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
+				aclCalls++
+				return antigravityTestResponse(http.StatusInternalServerError, `{"error":"boom"}`), nil
+			}
+			sse := "data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"still-ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+				Request:    req,
+			}, nil
+		})
+		account := &Account{
+			Type: AccountTypeAntigravity, ID: "ag-acl-err", AccessToken: "token",
+			ExpiresAt: time.Now().Add(time.Hour), PlanType: "g1-pro-tier",
+			google: googleAccountState{ProjectID: "project", ModelRateLimits: map[string]time.Time{}},
+		}
+		pool := newPoolState([]*Account{account}, false)
+		registerTestAntigravityModels(pool.antigravity, account.ID, "gemini-3.8-flash-high")
+		h := &proxyHandler{
+			cfg:       &config{maxAttempts: 1, requestTimeout: time.Second, streamTimeout: time.Second, disableRefresh: true},
+			pool:      pool,
+			registry:  NewProviderRegistry(nil, nil, nil, NewAntigravityProvider(daily, production)),
+			transport: transport,
+		}
+		body := `{"model":"antigravity/gemini-3.8-flash-high","input":"hello","stream":false}`
+		r := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		if !h.handleAntigravityProxy(w, r, []byte(body), "antigravity/gemini-3.8-flash-high", "conv-acl-err", "user", "origin", "127.0.0.1", "req", "") || w.Code != http.StatusOK {
+			t.Fatalf("generation failed after ACL error: status=%d body=%s", w.Code, w.Body.String())
+		}
+		if aclCalls != 1 {
+			t.Fatalf("aclCalls = %d, want 1", aclCalls)
+		}
+	})
 }
