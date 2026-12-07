@@ -42,6 +42,7 @@ type antigravityPreparedRequest struct {
 	PublicModel          string
 	UpstreamModel        string
 	Operation            string
+	TrajectoryID         string
 	Tools                wire.ResponsesToolContext
 	EstimatedInputTokens int
 	Provider             AccountType // upstream account type; empty means Antigravity
@@ -158,7 +159,8 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 	if strings.TrimSpace(projectID) == "" {
 		return antigravityPreparedRequest{}, errors.New("Antigravity project ID is required")
 	}
-	return prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
+	var trajectoryID string
+	prepared, err := prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
 		lowerModel := strings.ToLower(upstreamModel)
 		if !strings.Contains(lowerModel, "claude") {
 			if generationConfig := jsonvalue.Map(gemini["generationConfig"]); generationConfig != nil {
@@ -176,7 +178,7 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 		} else {
 			sessionID := strings.TrimSpace(jsonvalue.String(gemini["sessionId"]))
 			cascadeID := antigravityDerivedUUID("cascade", sessionID)
-			trajectoryID := antigravityDerivedUUID("trajectory", sessionID)
+			trajectoryID = antigravityDerivedUUID("trajectory", sessionID)
 			contents := jsonvalue.Slice(gemini["contents"])
 			lastStepIndex := 0
 			if len(contents) > 1 {
@@ -216,6 +218,11 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 			"project": projectID, "requestId": requestID, "request": gemini,
 		}
 	})
+	if err != nil {
+		return antigravityPreparedRequest{}, err
+	}
+	prepared.TrajectoryID = trajectoryID
+	return prepared, nil
 }
 
 // Code Assist counts the supplied contents verbatim. Generation adds a
@@ -513,6 +520,9 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			lastError = err
 			continue
 		}
+		if prepared.Operation != "countTokens" && prepared.TrajectoryID != "" {
+			h.ensureAntigravityTrajectoryACL(attemptCtx, account, provider, prepared.TrajectoryID)
+		}
 		attemptStarted := time.Now()
 		atomic.AddInt64(&account.Inflight, 1)
 		resp, err := h.doAntigravityRequestWithTransientRetry(attemptCtx, r.Header, account, provider, prepared)
@@ -570,6 +580,9 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 						h.contextHandoff.BindNativeSession(conversationScopedKey(userID, conversationID), AccountTypeAntigravity, jsonvalue.String(request["sessionId"]))
 					}
 					log.Printf("conversation=%s transition=%s->antigravity epoch=%d recovery_retry=true error_class=%s", conversationID, transition.From, transition.Epoch, providerErr.Class)
+					if prepared.Operation != "countTokens" && prepared.TrajectoryID != "" {
+						h.ensureAntigravityTrajectoryACL(r.Context(), account, provider, prepared.TrajectoryID)
+					}
 					atomic.AddInt64(&account.Inflight, 1)
 					resp, err = h.doAntigravityRequestWithTransientRetry(r.Context(), r.Header, account, provider, prepared)
 					atomic.AddInt64(&account.Inflight, -1)
@@ -933,11 +946,6 @@ func (h *proxyHandler) doAntigravityRequest(ctx context.Context, incoming http.H
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(prepared.Body))
 		provider.SetAuthHeaders(req, account)
-		if operation == "streamGenerateContent" {
-			req.Header.Set("Accept", "text/event-stream")
-		} else {
-			req.Header.Set("Accept", "application/json")
-		}
 		transport := h.antigravityRoundTripper(account)
 		return transport.RoundTrip(req)
 	}
@@ -976,6 +984,55 @@ func (h *proxyHandler) doAntigravityRequest(ctx context.Context, incoming http.H
 	// this account's state, so a production 403 must not replace it.
 	_ = fallback.Body.Close()
 	return daily, nil
+}
+
+const antigravityTrajectoryACLTimeout = 3 * time.Second
+
+// ensureAntigravityTrajectoryACL mirrors the official Antigravity CLI's
+// best-effort writeTrajectoryAcls call once per (account, trajectoryId) before
+// the first generate request on that trajectory. Failures never block generation.
+func (h *proxyHandler) ensureAntigravityTrajectoryACL(ctx context.Context, account *Account, provider *AntigravityProvider, trajectoryID string) {
+	if account == nil || provider == nil || provider.dailyBase == nil {
+		return
+	}
+	trajectoryID = strings.TrimSpace(trajectoryID)
+	if trajectoryID == "" {
+		return
+	}
+	var rt *antigravityRuntime
+	if h.pool != nil {
+		rt = h.pool.antigravity
+	}
+	now := time.Now()
+	if rt != nil && account.ID != "" && rt.hasTrajectoryACL(account.ID, trajectoryID, now) {
+		return
+	}
+	transport := h.antigravityRoundTripper(account)
+	if transport == nil {
+		return
+	}
+	payload, err := json.Marshal(map[string]string{"trajectoryId": trajectoryID})
+	if err != nil {
+		return
+	}
+	u := *provider.dailyBase
+	u.Path = singleJoin(u.Path, "/v1internal:writeTrajectoryAcls")
+	aclCtx, cancel := context.WithTimeout(ctx, antigravityTrajectoryACLTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(aclCtx, http.MethodPost, u.String(), bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	provider.SetAuthHeaders(req, account)
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && rt != nil && account.ID != "" {
+		rt.markTrajectoryACL(account.ID, trajectoryID, time.Now())
+	}
 }
 
 func (h *proxyHandler) doAntigravityRequestWithTransientRetry(ctx context.Context, incoming http.Header, account *Account, provider *AntigravityProvider, prepared antigravityPreparedRequest) (*http.Response, error) {

@@ -743,11 +743,49 @@ func (h *proxyHandler) fetchAntigravityEmail(ctx context.Context, accessToken st
 	return profile.Email, nil
 }
 
+func (h *proxyHandler) antigravityPlanBases() []*url.URL {
+	var bases []*url.URL
+	appendUnique := func(u *url.URL) {
+		if u == nil {
+			return
+		}
+		for _, existing := range bases {
+			if existing.String() == u.String() {
+				return
+			}
+		}
+		bases = append(bases, u)
+	}
+	if h.registry != nil {
+		if provider, ok := h.registry.ForType(AccountTypeAntigravity).(*AntigravityProvider); ok && provider != nil {
+			appendUnique(provider.DailyURL())
+		}
+	}
+	if h.cfg != nil {
+		appendUnique(h.cfg.antigravityProdBase)
+	}
+	return bases
+}
+
 func (h *proxyHandler) discoverAntigravityProject(ctx context.Context, accessToken string) (string, string, error) {
 	payload := map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}}
-	root, err := h.callAntigravityInternal(ctx, accessToken, h.cfg.antigravityProdBase, "/v1internal:loadCodeAssist", payload)
+	var root map[string]any
+	var err error
+	for _, base := range h.antigravityPlanBases() {
+		root, err = h.callAntigravityInternal(ctx, accessToken, base, "/v1internal:loadCodeAssist", payload)
+		if err == nil {
+			break
+		}
+		var unauthorized *antigravityUnauthorizedError
+		if errors.As(err, &unauthorized) {
+			return "", "", err
+		}
+	}
 	if err != nil {
 		return "", "", err
+	}
+	if root == nil {
+		return "", "", errors.New("loadCodeAssist has no configured upstream")
 	}
 	projectID := antigravityLoadProjectID(root)
 	plan := findAntigravityTierID(root)
@@ -872,16 +910,32 @@ func (h *proxyHandler) checkAntigravityPlan(ctx context.Context, account *Accoun
 	account.mu.Lock()
 	accessToken := account.AccessToken
 	account.mu.Unlock()
-	root, err := h.callAntigravityInternalWithTransport(ctx, accessToken, h.cfg.antigravityProdBase, "/v1internal:loadCodeAssist", map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}}, h.antigravityRoundTripper(account))
-	if err != nil {
-		return err
+	bases := h.antigravityPlanBases()
+	if len(bases) == 0 {
+		return errors.New("loadCodeAssist has no configured upstream")
 	}
-	plan := findAntigravityTierID(root)
-	if plan == "" {
-		return errors.New("loadCodeAssist returned no tier")
+	payload := map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}}
+	roundTripper := h.antigravityRoundTripper(account)
+	var lastErr error
+	for _, base := range bases {
+		root, err := h.callAntigravityInternalWithTransport(ctx, accessToken, base, "/v1internal:loadCodeAssist", payload, roundTripper)
+		if err != nil {
+			lastErr = err
+			var unauthorized *antigravityUnauthorizedError
+			if errors.As(err, &unauthorized) {
+				return err
+			}
+			continue
+		}
+		plan := findAntigravityTierID(root)
+		if plan == "" {
+			lastErr = errors.New("loadCodeAssist returned no tier")
+			continue
+		}
+		updateAccountPlan(h.pool.antigravity, account, plan)
+		return nil
 	}
-	updateAccountPlan(h.pool.antigravity, account, plan)
-	return nil
+	return lastErr
 }
 
 var antigravityAccountIDPattern = regexp.MustCompile(`[^a-z0-9._-]+`)

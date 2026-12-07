@@ -100,13 +100,20 @@ type antigravityTransportKey struct {
 	base      *http.Transport
 }
 
+const (
+	antigravityTrajectoryACLTTL        = 24 * time.Hour
+	antigravityTrajectoryACLMaxEntries = 2048
+)
+
 // antigravityRuntime is the per-server Antigravity state shared by pool, provider and handler.
 type antigravityRuntime struct {
-	models      *antigravityModelRegistry
-	versions    *antigravityversion.State
-	saveLocks   sync.Map
-	transportMu sync.Mutex
-	transports  map[antigravityTransportKey]*http.Transport
+	models         *antigravityModelRegistry
+	versions       *antigravityversion.State
+	saveLocks      sync.Map
+	transportMu    sync.Mutex
+	transports     map[antigravityTransportKey]*http.Transport
+	aclMu          sync.Mutex
+	trajectoryACLs map[string]time.Time
 }
 
 func newAntigravityRuntime() *antigravityRuntime {
@@ -144,6 +151,60 @@ func (rt *antigravityRuntime) transportForAccount(accountID string, base http.Ro
 	tr := transport.CloneAntigravityHTTP2(baseHTTP)
 	rt.transports[key] = tr
 	return tr
+}
+
+func antigravityTrajectoryACLKey(accountID, trajectoryID string) string {
+	return strings.TrimSpace(accountID) + "\x00" + strings.TrimSpace(trajectoryID)
+}
+
+func (rt *antigravityRuntime) hasTrajectoryACL(accountID, trajectoryID string, now time.Time) bool {
+	if rt == nil || strings.TrimSpace(accountID) == "" || strings.TrimSpace(trajectoryID) == "" {
+		return false
+	}
+	key := antigravityTrajectoryACLKey(accountID, trajectoryID)
+	rt.aclMu.Lock()
+	defer rt.aclMu.Unlock()
+	recorded, ok := rt.trajectoryACLs[key]
+	if !ok {
+		return false
+	}
+	if now.Sub(recorded) >= antigravityTrajectoryACLTTL {
+		delete(rt.trajectoryACLs, key)
+		return false
+	}
+	return true
+}
+
+func (rt *antigravityRuntime) markTrajectoryACL(accountID, trajectoryID string, now time.Time) {
+	if rt == nil || strings.TrimSpace(accountID) == "" || strings.TrimSpace(trajectoryID) == "" {
+		return
+	}
+	key := antigravityTrajectoryACLKey(accountID, trajectoryID)
+	rt.aclMu.Lock()
+	defer rt.aclMu.Unlock()
+	if rt.trajectoryACLs == nil {
+		rt.trajectoryACLs = make(map[string]time.Time)
+	}
+	if len(rt.trajectoryACLs) >= antigravityTrajectoryACLMaxEntries {
+		for k, ts := range rt.trajectoryACLs {
+			if now.Sub(ts) >= antigravityTrajectoryACLTTL {
+				delete(rt.trajectoryACLs, k)
+			}
+		}
+		if len(rt.trajectoryACLs) >= antigravityTrajectoryACLMaxEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, ts := range rt.trajectoryACLs {
+				if oldestKey == "" || ts.Before(oldestTime) {
+					oldestKey, oldestTime = k, ts
+				}
+			}
+			if oldestKey != "" {
+				delete(rt.trajectoryACLs, oldestKey)
+			}
+		}
+	}
+	rt.trajectoryACLs[key] = now
 }
 
 func (h *proxyHandler) antigravityRoundTripper(account *Account) http.RoundTripper {
@@ -642,10 +703,16 @@ func fetchAntigravityModels(ctx context.Context, rt *antigravityRuntime, transpo
 // fetchAntigravityModelsWithQuota also reports why the quota summary is
 // missing, so callers can act on a daily-host verification demand.
 func fetchAntigravityModelsWithQuota(ctx context.Context, rt *antigravityRuntime, transport http.RoundTripper, account *Account, bases ...*url.URL) (AntigravityAccountSnapshot, error, error) {
-	body := []byte(`{}`)
 	account.mu.Lock()
 	accessToken := account.AccessToken
+	projectID := strings.TrimSpace(account.google.ProjectID)
 	account.mu.Unlock()
+	body := []byte(`{}`)
+	if projectID != "" {
+		if encoded, err := json.Marshal(map[string]string{"project": projectID}); err == nil {
+			body = encoded
+		}
+	}
 	var lastErr error
 	for _, base := range bases {
 		if base == nil {
