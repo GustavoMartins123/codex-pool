@@ -787,12 +787,7 @@ func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
-	if strings.HasSuffix(path, ":onboardUser") {
-		req.Header.Set("User-Agent", antigravityOnboardUserAgent(h.pool.antigravity))
-		req.Header.Set("X-Goog-Api-Client", "gl-node/22.21.1")
-	} else {
-		req.Header.Set("User-Agent", antigravityUserAgent(h.pool.antigravity))
-	}
+	req.Header.Set("User-Agent", antigravityUserAgent(h.pool.antigravity))
 	resp, err := h.transport.RoundTrip(req)
 	if err != nil {
 		return nil, err

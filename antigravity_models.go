@@ -315,6 +315,43 @@ func (r *antigravityModelRegistry) Canonical(model string) (string, bool) {
 	return model, false
 }
 
+// ModelEnum returns the upstream model enum identifier (such as
+// MODEL_PLACEHOLDER_M525) recorded in fetchAvailableModels metadata for model,
+// or "" when no snapshot reports one.
+func (r *antigravityModelRegistry) ModelEnum(model string) string {
+	canonical, _ := r.Canonical(model)
+	if canonical == "" {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	accountIDs := make([]string, 0, len(r.accounts))
+	for id := range r.accounts {
+		accountIDs = append(accountIDs, id)
+	}
+	sort.Strings(accountIDs)
+	for _, id := range accountIDs {
+		info, ok := r.accounts[id].Models[canonical]
+		if !ok {
+			continue
+		}
+		var enumName string
+		decodeRaw(info.Raw, "model", &enumName)
+		enumName = strings.TrimSpace(enumName)
+		if strings.HasPrefix(enumName, "MODEL_") {
+			return enumName
+		}
+	}
+	return ""
+}
+
+func (rt *antigravityRuntime) modelEnum(model string) string {
+	if rt == nil || rt.models == nil {
+		return ""
+	}
+	return rt.models.ModelEnum(model)
+}
+
 func (r *antigravityModelRegistry) Models(pool *poolState) []AntigravityCatalogModel {
 	r.mu.RLock()
 	snapshots := make(map[string]AntigravityAccountSnapshot, len(r.accounts))
