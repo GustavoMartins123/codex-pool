@@ -160,6 +160,50 @@ func TestAntigravityVerifyRevokedRefreshToken(t *testing.T) {
 	if !account.Dead {
 		t.Fatal("a revoked refresh token must mark the account dead")
 	}
+	if !account.NeedsLogin || account.AuthError == "" {
+		t.Fatalf("a revoked refresh token must mark needs_login and auth_error, got %v %q", account.NeedsLogin, account.AuthError)
+	}
+}
+
+func TestAntigravityVerifyMarksPersistentUnauthorizedAsRevoked(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "test-client-id")
+	account := antigravityVerifyTestAccount(t, "ag-401")
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "oauth2.googleapis.com" {
+			return antigravityTestResponse(http.StatusOK, `{"access_token":"fresh-token","expires_in":3600}`), nil
+		}
+		return antigravityTestResponse(http.StatusUnauthorized, `{"error":{"code":401,"status":"UNAUTHENTICATED","message":"invalid credentials"}}`), nil
+	})
+	h, daily, production := antigravityVerifyFixtureHandler(t, []*Account{account}, transport)
+
+	result := h.verifyAntigravityAccount(context.Background(), account, daily, production)
+
+	if result.Status != "revoked" {
+		t.Fatalf("status = %q, want revoked (detail %q)", result.Status, result.Detail)
+	}
+	if !account.Dead || !account.NeedsLogin || account.AuthError == "" {
+		t.Fatalf("persistent 401 must mark Dead + NeedsLogin + AuthError, got dead=%v needsLogin=%v authError=%q", account.Dead, account.NeedsLogin, account.AuthError)
+	}
+}
+
+func TestAntigravityVerifyHealthyClearsAuthFailureMarkers(t *testing.T) {
+	account := antigravityVerifyTestAccount(t, "ag-recovered")
+	account.Dead = true
+	account.NeedsLogin = true
+	account.AuthError = "stale 401"
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return antigravityTestResponse(http.StatusOK, antigravityHealthyQuotaFixture), nil
+	})
+	h, daily, production := antigravityVerifyFixtureHandler(t, []*Account{account}, transport)
+
+	result := h.verifyAntigravityAccount(context.Background(), account, daily, production)
+
+	if result.Status != "healthy" {
+		t.Fatalf("status = %q, want healthy", result.Status)
+	}
+	if account.Dead || account.NeedsLogin || account.AuthError != "" {
+		t.Fatalf("manual verify success must clear auth failure markers: dead=%v needsLogin=%v authError=%q", account.Dead, account.NeedsLogin, account.AuthError)
+	}
 }
 
 func TestAntigravityVerifyUnclassifiedForbiddenIsError(t *testing.T) {
