@@ -580,7 +580,7 @@ func serveUntilShutdown(srv *http.Server, h *proxyHandler, shutdown <-chan struc
 
 	registry := h.webSocketRegistry()
 	registry.BeginDrain()
-	log.Printf("shutdown requested: draining %d websocket sessions for up to %s", registry.Count(), grace)
+	log.Printf("shutdown requested: draining HTTP requests and %d websocket sessions for up to %s", registry.Count(), grace)
 
 	drainCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
@@ -588,21 +588,25 @@ func serveUntilShutdown(srv *http.Server, h *proxyHandler, shutdown <-chan struc
 	go func() {
 		shutdownDone <- srv.Shutdown(drainCtx)
 	}()
+	wsDrained := make(chan bool, 1)
+	go func() {
+		wsDrained <- registry.Wait(drainCtx)
+	}()
 
-	drained := registry.Wait(drainCtx)
+	httpErr := <-shutdownDone
+	drained := <-wsDrained
 	if !drained {
 		remaining := registry.Count()
 		log.Printf("shutdown grace expired with %d websocket sessions; sending service-restart closes", remaining)
 		registry.ForceCloseAll()
 	}
+	if errors.Is(httpErr, context.DeadlineExceeded) {
+		log.Printf("shutdown grace expired with active HTTP requests; closing server")
+	}
 	_ = srv.Close()
 
-	select {
-	case err := <-shutdownDone:
-		if err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-	case <-time.After(time.Second):
+	if httpErr != nil && !errors.Is(httpErr, context.DeadlineExceeded) && !errors.Is(httpErr, http.ErrServerClosed) {
+		return httpErr
 	}
 	select {
 	case err := <-serveErr:

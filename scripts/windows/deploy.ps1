@@ -14,7 +14,7 @@ try {
     }
     & docker compose @composeArgs build codex-pool
     if ($LASTEXITCODE -ne 0) { throw "docker compose build failed with exit code $LASTEXITCODE" }
-    & docker compose @composeArgs up -d @services
+    & docker compose @composeArgs up -d --wait --wait-timeout 90 @services
     if ($LASTEXITCODE -ne 0) { throw "docker compose up failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
