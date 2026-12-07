@@ -208,3 +208,30 @@ func TestAntigravityPlanRecheckFollowsQuotaShape(t *testing.T) {
 		t.Fatal("downgrade did not trigger a plan check")
 	}
 }
+
+func TestAntigravityPlanCheckUsesTwelveHourCadenceAndFiveMinuteRetry(t *testing.T) {
+	account := &Account{ID: "antigravity-cadence", Type: AccountTypeAntigravity, PlanType: "g1-pro-tier"}
+	now := time.Now()
+	shape := "5h+weekly"
+
+	if !antigravityPlanCheckDue(account, shape, now) {
+		t.Fatal("first plan check should be due")
+	}
+	antigravityPlanChecked(account, shape, now)
+
+	if antigravityPlanCheckDue(account, shape, now.Add(antigravityPlanCheckInterval-time.Minute)) {
+		t.Fatal("steady Antigravity plan rechecked before 12 hours")
+	}
+	if !antigravityPlanCheckDue(account, shape, now.Add(antigravityPlanCheckInterval)) {
+		t.Fatal("steady Antigravity plan not due after 12 hours")
+	}
+
+	retryBase := now.Add(antigravityPlanCheckInterval)
+	antigravityPlanCheckFailed(account, retryBase)
+	if antigravityPlanCheckDue(account, shape, retryBase.Add(accountPlanCheckRetry-time.Second)) {
+		t.Fatal("failed Antigravity plan check retried before retry delay")
+	}
+	if !antigravityPlanCheckDue(account, shape, retryBase.Add(accountPlanCheckRetry)) {
+		t.Fatal("failed Antigravity plan check did not retry after retry delay")
+	}
+}
