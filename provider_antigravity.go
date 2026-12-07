@@ -79,6 +79,8 @@ func (p *AntigravityProvider) LoadAccount(name, path string, data []byte) (*Acco
 		google:            googleAccountState{ProjectID: auth.ProjectID, ModelRateLimits: make(map[string]time.Time)},
 		Disabled:          auth.Disabled,
 		Dead:              auth.Dead,
+		NeedsLogin:        auth.NeedsLogin,
+		AuthError:         auth.AuthError,
 		NeedsVerification: auth.NeedsVerification,
 		VerificationURL:   auth.VerificationURL,
 		HealthError:       auth.HealthError,
@@ -284,6 +286,15 @@ func saveAntigravityAccount(rt *antigravityRuntime, acc *Account) error {
 	persistAccountAddedAt(root, acc)
 	if strings.TrimSpace(acc.AccessToken) != "" {
 		delete(root, placeholderAccountMarker)
+	}
+	if acc.NeedsLogin {
+		root["needs_login"] = true
+		if msg := strings.TrimSpace(acc.AuthError); msg != "" {
+			root["auth_error"] = msg
+		} else {
+			delete(root, "auth_error")
+		}
+	} else {
 		delete(root, "needs_login")
 		delete(root, "auth_error")
 	}

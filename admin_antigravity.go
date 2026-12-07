@@ -799,6 +799,12 @@ func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken 
 	}
 	defer resp.Body.Close()
 	responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, &antigravityUnauthorizedError{endpoint: path, body: responseBody}
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, &antigravityForbiddenError{endpoint: path, body: responseBody}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s failed: %s: %s", path, resp.Status, logredact.SafeText(responseBody))
 	}
@@ -921,6 +927,10 @@ func (h *proxyHandler) handleAntigravityModelSync(w http.ResponseWriter, r *http
 	results := make([]result, 0)
 	for _, account := range h.pool.allAccounts() {
 		if account.Type != AccountTypeAntigravity {
+			continue
+		}
+		if antigravitySyncPaused(account) {
+			results = append(results, result{AccountID: account.ID, Error: "paused: manual revalidation required"})
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)

@@ -348,6 +348,8 @@ func copyAccountFileState(existing, loaded *Account) {
 	existing.Dead = loaded.Dead
 	existing.NeedsLogin = loaded.NeedsLogin
 	existing.AuthError = loaded.AuthError
+	existing.NeedsVerification = loaded.NeedsVerification
+	existing.VerificationURL = loaded.VerificationURL
 	existing.placeholder = loaded.placeholder
 	existing.AllowedSourceIPs = loaded.AllowedSourceIPs
 	existing.claude.UUID = loaded.claude.UUID
@@ -360,6 +362,9 @@ func copyAccountFileState(existing, loaded *Account) {
 	existing.qwen.TokenPlan = loaded.qwen.TokenPlan
 	existing.qwen.Credits = loaded.qwen.Credits
 	existing.qwen.CreditsError = loaded.qwen.CreditsError
+	if existing.Type == AccountTypeAntigravity {
+		existing.HealthError = loaded.HealthError
+	}
 	if providerRequiresModelDiscovery(existing.Type) {
 		existing.HealthError = loaded.HealthError
 		existing.Usage = loaded.Usage

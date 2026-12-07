@@ -199,6 +199,9 @@ func (u *usagePoller) poll() {
 
 		// Gemini accounts don't have WHAM usage endpoint, but still need refresh
 		if accType == AccountTypeGemini || accType == AccountTypeAntigravity {
+			if accType == AccountTypeAntigravity && antigravitySyncPaused(a) {
+				continue
+			}
 			if !u.cfg.disableRefresh && accountNeedsRefresh(a) {
 				if err := u.refresher.refresh(context.Background(), a); err != nil {
 					if errclass.IsRateLimit(err) {
@@ -206,7 +209,11 @@ func (u *usagePoller) poll() {
 						continue
 					}
 					if isPermanentRefreshTokenError(err) {
-						markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
+						if accType == AccountTypeAntigravity {
+							markAntigravityAuthFailure(u.pool.antigravity, a, err.Error())
+						} else {
+							markAccountNeedsLogin(u.pool.antigravity, a, err.Error())
+						}
 					}
 					logger.Warn("proactive refresh failed", "account", a.ID, "error", err)
 				} else {

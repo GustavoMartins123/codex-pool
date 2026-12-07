@@ -98,7 +98,7 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 		}
 		if err := h.refresher().refresh(ctx, acc); err != nil {
 			if isPermanentRefreshTokenError(err) {
-				persistDeadAccount(h.pool.antigravity, acc, "refresh token revoked/invalid")
+				markAntigravityAuthFailure(h.pool.antigravity, acc, err.Error())
 				return fail("revoked", err.Error())
 			}
 			return fail("error", err.Error())
@@ -106,6 +106,25 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 	}
 
 	summary, err := fetchAntigravityQuotaSummary(ctx, h.pool.antigravity, h.transport, acc, daily, production)
+	var unauthorized *antigravityUnauthorizedError
+	if errors.As(err, &unauthorized) {
+		if !hasRefreshToken {
+			markAntigravityAuthFailure(h.pool.antigravity, acc, err.Error())
+			return fail("revoked", err.Error())
+		}
+		if refreshErr := h.refresher().refreshAfterAuthFailure(ctx, acc); refreshErr != nil {
+			if isPermanentRefreshTokenError(refreshErr) {
+				markAntigravityAuthFailure(h.pool.antigravity, acc, refreshErr.Error())
+				return fail("revoked", refreshErr.Error())
+			}
+			return fail("error", refreshErr.Error())
+		}
+		summary, err = fetchAntigravityQuotaSummary(ctx, h.pool.antigravity, h.transport, acc, daily, production)
+		if errors.As(err, &unauthorized) {
+			markAntigravityAuthFailure(h.pool.antigravity, acc, err.Error())
+			return fail("revoked", err.Error())
+		}
+	}
 	var forbidden *antigravityForbiddenError
 	if errors.As(err, &forbidden) {
 		recordAntigravityForbidden(h.pool.antigravity, acc, forbidden.body)
@@ -127,6 +146,7 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 	}
 
 	clearAntigravityHealth(h.pool.antigravity, acc)
+	clearAntigravityAuthFailure(h.pool.antigravity, acc)
 	if antigravityQuotaExhausted(summary) {
 		return fail("quota_exhausted", "all enabled quota buckets are exhausted")
 	}

@@ -556,6 +556,9 @@ func fetchAntigravityModels(ctx context.Context, rt *antigravityRuntime, transpo
 // missing, so callers can act on a daily-host verification demand.
 func fetchAntigravityModelsWithQuota(ctx context.Context, rt *antigravityRuntime, transport http.RoundTripper, account *Account, bases ...*url.URL) (AntigravityAccountSnapshot, error, error) {
 	body := []byte(`{}`)
+	account.mu.Lock()
+	accessToken := account.AccessToken
+	account.mu.Unlock()
 	var lastErr error
 	for _, base := range bases {
 		if base == nil {
@@ -567,7 +570,7 @@ func fetchAntigravityModelsWithQuota(ctx context.Context, rt *antigravityRuntime
 		if err != nil {
 			return AntigravityAccountSnapshot{}, nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+account.AccessToken)
+		req.Header.Set("Authorization", "Bearer "+accessToken)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", antigravityUserAgent(rt))
 		resp, err := transport.RoundTrip(req)
@@ -580,6 +583,9 @@ func fetchAntigravityModelsWithQuota(ctx context.Context, rt *antigravityRuntime
 		if readErr != nil {
 			lastErr = readErr
 			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			return AntigravityAccountSnapshot{}, nil, &antigravityUnauthorizedError{endpoint: "fetchAvailableModels", body: responseBody}
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			lastErr = fmt.Errorf("fetchAvailableModels failed: %s: %s", resp.Status, logredact.SafeText(responseBody))
@@ -601,15 +607,33 @@ func fetchAntigravityModelsWithQuota(ctx context.Context, rt *antigravityRuntime
 	return AntigravityAccountSnapshot{}, nil, lastErr
 }
 
-// antigravityForbiddenError is a daily-host 403 from the quota summary. That
-// endpoint enforces Google's account verification for the host that serves
-// generation, so its answer describes the account state.
+// antigravityForbiddenError is a daily-host 403 from an Antigravity internal
+// endpoint. That answer describes Google's account verification or ban state.
 type antigravityForbiddenError struct {
-	body []byte
+	endpoint string
+	body     []byte
 }
 
 func (e *antigravityForbiddenError) Error() string {
-	return "retrieveUserQuotaSummary forbidden: " + logredact.SafeText(e.body)
+	endpoint := e.endpoint
+	if endpoint == "" {
+		endpoint = "retrieveUserQuotaSummary"
+	}
+	return endpoint + " forbidden: " + logredact.SafeText(e.body)
+}
+
+// antigravityUnauthorizedError is a 401 from an Antigravity internal endpoint.
+type antigravityUnauthorizedError struct {
+	endpoint string
+	body     []byte
+}
+
+func (e *antigravityUnauthorizedError) Error() string {
+	endpoint := e.endpoint
+	if endpoint == "" {
+		endpoint = "antigravity"
+	}
+	return endpoint + " failed: 401 Unauthorized: " + logredact.SafeText(e.body)
 }
 
 func parseAntigravityQuotaSummary(body []byte, fetchedAt time.Time) (AntigravityQuotaSummary, error) {
@@ -675,7 +699,11 @@ func parseAntigravityQuotaSummary(body []byte, fetchedAt time.Time) (Antigravity
 }
 
 func fetchAntigravityQuotaSummary(ctx context.Context, rt *antigravityRuntime, transport http.RoundTripper, account *Account, bases ...*url.URL) (AntigravityQuotaSummary, error) {
-	requestBody, err := json.Marshal(map[string]string{"project": account.google.ProjectID})
+	account.mu.Lock()
+	accessToken := account.AccessToken
+	projectID := account.google.ProjectID
+	account.mu.Unlock()
+	requestBody, err := json.Marshal(map[string]string{"project": projectID})
 	if err != nil {
 		return AntigravityQuotaSummary{}, err
 	}
@@ -690,7 +718,7 @@ func fetchAntigravityQuotaSummary(ctx context.Context, rt *antigravityRuntime, t
 		if err != nil {
 			return AntigravityQuotaSummary{}, err
 		}
-		req.Header.Set("Authorization", "Bearer "+account.AccessToken)
+		req.Header.Set("Authorization", "Bearer "+accessToken)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", antigravityUserAgent(rt))
 		resp, err := transport.RoundTrip(req)
@@ -707,7 +735,10 @@ func fetchAntigravityQuotaSummary(ctx context.Context, rt *antigravityRuntime, t
 		// Production can demand verification for an account the daily host
 		// still serves; only the daily host's 403 describes the account.
 		if resp.StatusCode == http.StatusForbidden && index == 0 {
-			return AntigravityQuotaSummary{}, &antigravityForbiddenError{body: responseBody}
+			return AntigravityQuotaSummary{}, &antigravityForbiddenError{endpoint: "retrieveUserQuotaSummary", body: responseBody}
+		}
+		if resp.StatusCode == http.StatusUnauthorized && index == 0 {
+			return AntigravityQuotaSummary{}, &antigravityUnauthorizedError{endpoint: "retrieveUserQuotaSummary", body: responseBody}
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			lastErr = fmt.Errorf("retrieveUserQuotaSummary failed: %s: %s", resp.Status, logredact.SafeText(responseBody))
@@ -845,6 +876,7 @@ func syncAntigravityModels(ctx context.Context, rt *antigravityRuntime, transpor
 		return err
 	}
 	var forbidden *antigravityForbiddenError
+	var unauthorized *antigravityUnauthorizedError
 	switch {
 	case quotaErr == nil:
 		clearAntigravityHealth(rt, account)
@@ -852,6 +884,9 @@ func syncAntigravityModels(ctx context.Context, rt *antigravityRuntime, transpor
 		if needsVerification, banned, _ := classifyAntigravityForbidden(forbidden.body); needsVerification || banned {
 			recordAntigravityForbidden(rt, account, forbidden.body)
 		}
+	case errors.As(quotaErr, &unauthorized):
+		// Handled by caller so it can attempt a single refresh-and-retry
+		// before marking the account for manual relogin.
 	default:
 		log.Printf("antigravity quota summary %s failed: %v", account.ID, quotaErr)
 	}
@@ -870,6 +905,9 @@ func syncAntigravityModels(ctx context.Context, rt *antigravityRuntime, transpor
 		}
 	}
 	if forbidden != nil {
+		return fmt.Errorf("quota summary: %w", quotaErr)
+	}
+	if unauthorized != nil {
 		return fmt.Errorf("quota summary: %w", quotaErr)
 	}
 	return nil
@@ -1167,6 +1205,166 @@ func antigravityPlanChecked(a *Account, shape string, now time.Time) {
 	}
 }
 
+// antigravitySyncPaused reports whether background refresh and sync must leave
+// the account untouched until the operator manually verifies or relogins it.
+func antigravitySyncPaused(account *Account) bool {
+	if account == nil {
+		return true
+	}
+	account.mu.Lock()
+	defer account.mu.Unlock()
+	return account.placeholder || account.Disabled || account.Dead ||
+		account.NeedsVerification || strings.TrimSpace(account.VerificationURL) != "" ||
+		account.NeedsLogin
+}
+
+func antigravityAccountHasRefreshToken(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	account.mu.Lock()
+	defer account.mu.Unlock()
+	return strings.TrimSpace(account.RefreshToken) != ""
+}
+
+// markAntigravityAuthFailure retires an Antigravity account whose credentials
+// were rejected after refresh (or cannot be refreshed) so routing and
+// background sync stop hammering Google until the operator manually relogins.
+func markAntigravityAuthFailure(rt *antigravityRuntime, account *Account, reason string) {
+	if account == nil {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "upstream rejected credentials (401 Unauthorized)"
+	}
+	if len(reason) > maxAuthErrorLength {
+		reason = reason[:maxAuthErrorLength]
+	}
+
+	account.mu.Lock()
+	alreadyMarked := account.Dead && account.NeedsLogin && account.AuthError == reason
+	if !account.Dead {
+		account.Penalty += 100.0
+	}
+	account.Dead = true
+	account.NeedsLogin = true
+	account.AuthError = reason
+	accountID := account.ID
+	file := strings.TrimSpace(account.File)
+	account.mu.Unlock()
+
+	if alreadyMarked {
+		return
+	}
+	logger.Info("pausing antigravity account pending manual relogin", "account", accountID, "reason", reason)
+	if file == "" {
+		return
+	}
+	if err := saveAccount(rt, account); err != nil {
+		logger.Warn("failed to persist antigravity auth failure", "account", accountID, "error", err)
+	}
+}
+
+// clearAntigravityAuthFailure restores an Antigravity account after an
+// explicit operator verification proves Google accepts its credentials again.
+func clearAntigravityAuthFailure(rt *antigravityRuntime, account *Account) {
+	if account == nil {
+		return
+	}
+	account.mu.Lock()
+	hadFailure := account.Dead || account.NeedsLogin || account.AuthError != ""
+	if hadFailure {
+		account.Dead = false
+		account.NeedsLogin = false
+		account.AuthError = ""
+		account.Penalty = 0
+	}
+	file := strings.TrimSpace(account.File)
+	account.mu.Unlock()
+	if hadFailure && file != "" {
+		_ = saveAccount(rt, account)
+	}
+}
+
+// retryAntigravityAfterUnauthorized refreshes credentials once and retries fn.
+// If the account cannot be refreshed, refresh fails permanently, or the retry
+// still returns 401, the account is paused for manual relogin.
+func (h *proxyHandler) retryAntigravityAfterUnauthorized(ctx context.Context, account *Account, origErr error, fn func() error) error {
+	if !antigravityAccountHasRefreshToken(account) {
+		markAntigravityAuthFailure(h.pool.antigravity, account, origErr.Error())
+		return origErr
+	}
+	if refreshErr := h.refresher().refreshAfterAuthFailure(ctx, account); refreshErr != nil {
+		if isPermanentRefreshTokenError(refreshErr) {
+			markAntigravityAuthFailure(h.pool.antigravity, account, refreshErr.Error())
+		}
+		return refreshErr
+	}
+	retryErr := fn()
+	var unauthorized *antigravityUnauthorizedError
+	if errors.As(retryErr, &unauthorized) {
+		markAntigravityAuthFailure(h.pool.antigravity, account, retryErr.Error())
+	}
+	return retryErr
+}
+
+func (h *proxyHandler) syncAntigravityAccount(ctx context.Context, account *Account, provider *AntigravityProvider) {
+	if account == nil || provider == nil || account.Type != AccountTypeAntigravity || antigravitySyncPaused(account) {
+		return
+	}
+	if accountNeedsRefresh(account) {
+		if err := h.refresher().refresh(ctx, account); err != nil {
+			log.Printf("antigravity refresh %s failed: %v", account.ID, err)
+			if isPermanentRefreshTokenError(err) {
+				markAntigravityAuthFailure(h.pool.antigravity, account, err.Error())
+				return
+			}
+		}
+	}
+	runSync := func() error {
+		return syncAntigravityModels(ctx, h.pool.antigravity, h.transport, account, provider.DailyURL(), provider.ProductionURL())
+	}
+	if err := runSync(); err != nil {
+		var unauthorized *antigravityUnauthorizedError
+		if errors.As(err, &unauthorized) {
+			if retryErr := h.retryAntigravityAfterUnauthorized(ctx, account, err, runSync); retryErr != nil {
+				log.Printf("antigravity sync %s failed: %v", account.ID, retryErr)
+				return
+			}
+		} else {
+			log.Printf("antigravity sync %s failed: %v", account.ID, err)
+		}
+	}
+	if antigravitySyncPaused(account) {
+		return
+	}
+	now := time.Now()
+	shape := antigravityPlanQuotaShape(h.pool.antigravity, account)
+	if antigravityPlanCheckDue(account, shape, now) {
+		runPlanCheck := func() error {
+			return h.checkAntigravityPlan(ctx, account)
+		}
+		err := runPlanCheck()
+		var unauthorized *antigravityUnauthorizedError
+		if errors.As(err, &unauthorized) {
+			err = h.retryAntigravityAfterUnauthorized(ctx, account, err, runPlanCheck)
+		}
+		var forbidden *antigravityForbiddenError
+		if errors.As(err, &forbidden) {
+			if needsVerification, banned, _ := classifyAntigravityForbidden(forbidden.body); needsVerification || banned {
+				recordAntigravityForbidden(h.pool.antigravity, account, forbidden.body)
+			}
+		}
+		if err != nil {
+			accountPlanCheckFailed(account, now)
+			log.Printf("antigravity plan check %s failed: %v", account.ID, err)
+		} else {
+			antigravityPlanChecked(account, shape, now)
+		}
+	}
+}
+
 func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
 	syncAll := func() {
 		provider, _ := h.registry.ForType(AccountTypeAntigravity).(*AntigravityProvider)
@@ -1174,28 +1372,11 @@ func (h *proxyHandler) startAntigravityModelPoller(ctx context.Context) {
 			return
 		}
 		for _, account := range h.pool.allAccounts() {
-			if account.Type != AccountTypeAntigravity || isPlaceholderAccount(account) {
+			if account.Type != AccountTypeAntigravity || antigravitySyncPaused(account) {
 				continue
 			}
 			checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			if accountNeedsRefresh(account) {
-				if err := h.refresher().refresh(checkCtx, account); err != nil {
-					log.Printf("antigravity refresh %s failed: %v", account.ID, err)
-				}
-			}
-			if err := syncAntigravityModels(checkCtx, h.pool.antigravity, h.transport, account, provider.DailyURL(), provider.ProductionURL()); err != nil {
-				log.Printf("antigravity sync %s failed: %v", account.ID, err)
-			}
-			now := time.Now()
-			shape := antigravityPlanQuotaShape(h.pool.antigravity, account)
-			if antigravityPlanCheckDue(account, shape, now) {
-				if err := h.checkAntigravityPlan(checkCtx, account); err != nil {
-					accountPlanCheckFailed(account, now)
-					log.Printf("antigravity plan check %s failed: %v", account.ID, err)
-				} else {
-					antigravityPlanChecked(account, shape, now)
-				}
-			}
+			h.syncAntigravityAccount(checkCtx, account, provider)
 			cancel()
 		}
 	}

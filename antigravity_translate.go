@@ -536,6 +536,9 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			_ = resp.Body.Close()
 			if err := h.refresher().refreshAfterAuthFailure(r.Context(), account); err != nil {
 				// This credential cannot serve the request; another account may.
+				if isPermanentRefreshTokenError(err) || !antigravityAccountHasRefreshToken(account) {
+					markAntigravityAuthFailure(h.pool.antigravity, account, err.Error())
+				}
 				lastFailureStatus, lastFailureBody = http.StatusUnauthorized, errBody
 				lastError = fmt.Errorf("Antigravity account %s rejected its credentials: %v", account.ID, err)
 				continue
@@ -550,6 +553,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			if resp.StatusCode == http.StatusUnauthorized {
 				errBody, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 				_ = resp.Body.Close()
+				markAntigravityAuthFailure(h.pool.antigravity, account, antigravityErrorSummary(errBody))
 				lastFailureStatus, lastFailureBody = http.StatusUnauthorized, errBody
 				lastError = fmt.Errorf("Antigravity account %s rejected refreshed credentials", account.ID)
 				continue
