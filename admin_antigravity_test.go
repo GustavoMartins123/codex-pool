@@ -65,7 +65,7 @@ func TestAntigravityUserAgentMatchesOfficialCLI(t *testing.T) {
 		t.Fatalf("default UA = %q", got)
 	}
 
-	// Auto-updated version with unknown CL must omit a stale CL number.
+	// An unpaired manifest bump must not drop the verified (version, cl) pair.
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"version":"1.5.26"}`))
 	}))
@@ -73,14 +73,21 @@ func TestAntigravityUserAgentMatchesOfficialCLI(t *testing.T) {
 	if err := rt.versions.Refresh(context.Background(), manifest.Client(), manifest.URL, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.26 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)" {
-		t.Fatalf("updated UA = %q", got)
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.25 (aidev_client; os_type=linux; arch=amd64; cl=1036773067; auth_method=consumer)" {
+		t.Fatalf("pinned UA drifted after unpaired manifest refresh: %q", got)
 	}
 
+	// Explicit env override with both version and CL updates the pair cleanly.
 	t.Setenv("ANTIGRAVITY_CLIENT_VERSION", "1.6.0")
 	t.Setenv("ANTIGRAVITY_CLIENT_CL", "1040000000")
 	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1040000000; auth_method=consumer)" {
 		t.Fatalf("override UA = %q", got)
+	}
+
+	// Explicit version override without CL must omit a stale CL number.
+	t.Setenv("ANTIGRAVITY_CLIENT_CL", "")
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)" {
+		t.Fatalf("version-only override UA = %q", got)
 	}
 }
 
