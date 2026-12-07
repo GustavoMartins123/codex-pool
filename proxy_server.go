@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"codex-pool-proxy/internal/antigravityversion"
 	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/credstore"
 	"codex-pool-proxy/internal/ctxstore"
@@ -509,7 +508,6 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	} else {
 		log.Printf("quota intelligence disabled by PROXY_ENABLE_QUOTA_INTELLIGENCE")
 	}
-	antigravityversion.StartUpdater(shutdownCtx, antigravityRT.versions)
 	h.startAntigravityModelPoller(shutdownCtx)
 	h.startProviderModelPoller(shutdownCtx)
 	h.startGenericProviderHealthPoller(shutdownCtx)

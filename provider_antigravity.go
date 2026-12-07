@@ -143,32 +143,33 @@ func decodeAntigravityPublicOAuthValue(encoded []byte) string {
 }
 
 func antigravityUserAgent(rt *antigravityRuntime) string {
-	version := antigravityClientVersion(rt)
-	if cl := antigravityClientCL(version); cl != "" {
+	version, cl := antigravityClientIdentity(rt)
+	if cl != "" {
 		return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; cl=%s; auth_method=consumer)", version, cl)
 	}
 	return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)", version)
 }
 
-func antigravityClientCL(version string) string {
-	if cl := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLIENT_CL")); cl != "" {
-		return cl
+// antigravityClientIdentity returns a consistent (version, cl) pair. The CLI
+// auto-updater manifest publishes version numbers without the matching internal
+// CL number, so by default requests stay pinned to the verified FallbackClient*
+// pair rather than drifting to an unpaired version. Operators can still update
+// both via ANTIGRAVITY_CLIENT_VERSION and ANTIGRAVITY_CLIENT_CL.
+func antigravityClientIdentity(_ *antigravityRuntime) (string, string) {
+	version := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLIENT_VERSION"))
+	cl := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLIENT_CL"))
+	if version == "" {
+		version = antigravityversion.FallbackClientVersion
 	}
-	if version == antigravityversion.FallbackClientVersion {
-		return antigravityversion.FallbackClientCL
+	if cl == "" && version == antigravityversion.FallbackClientVersion {
+		cl = antigravityversion.FallbackClientCL
 	}
-	return ""
+	return version, cl
 }
 
 func antigravityClientVersion(rt *antigravityRuntime) string {
-	version := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLIENT_VERSION"))
-	if version != "" {
-		return version
-	}
-	if rt == nil || rt.versions == nil {
-		return antigravityversion.FallbackClientVersion
-	}
-	return rt.versions.Current(time.Now())
+	version, _ := antigravityClientIdentity(rt)
+	return version
 }
 
 func (p *AntigravityProvider) RefreshToken(ctx context.Context, acc *Account, transport http.RoundTripper) error {
