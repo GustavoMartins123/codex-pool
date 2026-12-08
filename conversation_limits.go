@@ -54,14 +54,18 @@ func (p *poolState) checkPinLocked(owner, key, account string, now time.Time) er
 		return accountControlError("conversation_pin_too_large", 413)
 	}
 	principal := conversationQuotaOwner(pinIdentity(owner, key))
+	riders := p.pinRidersLocked(owner, key)
 	count, ownedBytes, totalBytes := 1, size, size
+	if riders[key] {
+		count, ownedBytes = 0, 0
+	}
 	for id, acc := range p.convPin {
 		if id == key {
 			continue
 		}
 		bytes := pinSize(p.convOwner[id], id, acc)
 		totalBytes += bytes
-		if conversationQuotaOwner(pinIdentity(p.convOwner[id], id)) == principal {
+		if !riders[id] && conversationQuotaOwner(pinIdentity(p.convOwner[id], id)) == principal {
 			count++
 			ownedBytes += bytes
 		}
@@ -76,14 +80,69 @@ func (p *poolState) checkPinLocked(owner, key, account string, now time.Time) er
 	return nil
 }
 
+// antigravityModelPinBase returns the conversation key that a per-model
+// Antigravity pin (antigravity:<model>:<conversation>) belongs to.
+func antigravityModelPinBase(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "antigravity:")
+	if !ok {
+		return "", false
+	}
+	_, base, ok := strings.Cut(rest, ":")
+	return base, ok && base != ""
+}
+
+// pinRidersLocked returns the per-model Antigravity pins that ride on their
+// conversation's pin, as if key were pinned for owner. An Antigravity
+// conversation holds a conversation pin plus one pin per model, so the model
+// pin still sends a conversation back to its account when it returns to a
+// model after using another. Counting both made a conversation cost two of
+// the principal's slots and bytes. One model pin per conversation, the
+// lexically first, rides free of the principal's count and bytes while its
+// conversation is pinned for the same principal; further models count as
+// before, so switching models cannot grow a principal's share without bound.
+// Riders still count toward the pool's total capacity.
+func (p *poolState) pinRidersLocked(owner, key string) map[string]bool {
+	chosen := make(map[string]string)
+	consider := func(id, idOwner string) {
+		base, ok := antigravityModelPinBase(id)
+		if !ok {
+			return
+		}
+		baseOwner := owner
+		if base != key {
+			if _, pinned := p.convPin[base]; !pinned {
+				return
+			}
+			baseOwner = p.convOwner[base]
+		}
+		if conversationQuotaOwner(pinIdentity(idOwner, id)) != conversationQuotaOwner(pinIdentity(baseOwner, base)) {
+			return
+		}
+		if current, ok := chosen[base]; !ok || id < current {
+			chosen[base] = id
+		}
+	}
+	for id := range p.convPin {
+		if id != key {
+			consider(id, p.convOwner[id])
+		}
+	}
+	consider(key, owner)
+	riders := make(map[string]bool, len(chosen))
+	for _, id := range chosen {
+		riders[id] = true
+	}
+	return riders
+}
+
 // makePinRoomLocked admits a pin that only the principal's own quota blocks by
-// unpinning that principal's least recently updated pins. A pin just keeps a
-// conversation on one account, so dropping the oldest costs at most a later
-// account switch, whereas refusing the new pin failed the request itself: agy
-// opens a conversation for every title, monitor and subagent call, so a busy
-// principal filled its quota within hours and every new conversation got 429
-// until old pins expired. Pins of other principals are never evicted, and the
-// size and total-capacity limits still refuse.
+// unpinning that principal's least recently updated conversations. A pin just
+// keeps a conversation on one account, so dropping the oldest costs at most a
+// later account switch, whereas refusing the new pin failed the request
+// itself: agy opens a conversation for every monitor and subagent call, so a
+// busy principal filled its quota within hours and every new conversation got
+// 429 until old pins expired. Pins of other principals are never evicted, and
+// the size and total-capacity limits still refuse.
 func (p *poolState) makePinRoomLocked(owner, key, account string, now time.Time) error {
 	for {
 		err := p.checkPinLocked(owner, key, account, now)
@@ -91,19 +150,25 @@ func (p *poolState) makePinRoomLocked(owner, key, account string, now time.Time)
 		if err == nil || !errors.As(err, &policy) || policy.Code != "conversation_pin_quota_exceeded" {
 			return err
 		}
-		victim := p.oldestPrincipalPinLocked(conversationQuotaOwner(pinIdentity(owner, key)), key)
+		victim := p.oldestPrincipalPinLocked(owner, key)
 		if victim == "" {
 			return err
 		}
-		p.unpinLocked(victim)
+		p.unpinConversationLocked(victim)
 	}
 }
 
-func (p *poolState) oldestPrincipalPinLocked(principal, except string) string {
+// oldestPrincipalPinLocked picks the least recently updated pin that takes a
+// slot of the principal pinning key for owner. Riders leave with their
+// conversation, and neither key nor the conversation it belongs to is picked.
+func (p *poolState) oldestPrincipalPinLocked(owner, key string) string {
+	principal := conversationQuotaOwner(pinIdentity(owner, key))
+	keyBase, _ := antigravityModelPinBase(key)
+	riders := p.pinRidersLocked(owner, key)
 	var victim string
 	var victimAt time.Time
 	for id := range p.convPin {
-		if id == except || conversationQuotaOwner(pinIdentity(p.convOwner[id], id)) != principal {
+		if id == key || id == keyBase || riders[id] || conversationQuotaOwner(pinIdentity(p.convOwner[id], id)) != principal {
 			continue
 		}
 		at := p.convUpdatedAt[id]
@@ -112,6 +177,21 @@ func (p *poolState) oldestPrincipalPinLocked(principal, except string) string {
 		}
 	}
 	return victim
+}
+
+// unpinConversationLocked drops a pin and, when it is a conversation pin, the
+// per-model Antigravity pins that belong to it, so evicting a conversation
+// frees all of its slots and leaves none of its model pins behind.
+func (p *poolState) unpinConversationLocked(id string) {
+	p.unpinLocked(id)
+	if _, isModelPin := antigravityModelPinBase(id); isModelPin {
+		return
+	}
+	for other := range p.convPin {
+		if base, ok := antigravityModelPinBase(other); ok && base == id {
+			p.unpinLocked(other)
+		}
+	}
 }
 
 func cloneHandoffRecord(record conversationHandoffRecord) (conversationHandoffRecord, error) {
