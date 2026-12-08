@@ -206,7 +206,16 @@ export interface PoolStats {
     cyber_candidates_available: number;
     counters: Record<string, number>;
   };
+  antigravity_client?: AntigravityClientStatus;
   generated_at: string;
+}
+
+export interface AntigravityClientStatus {
+  pinned_version: string;
+  pinned_cl?: string;
+  latest_version?: string;
+  update_available: boolean;
+  checked_at?: string;
 }
 
 export interface ModelDescriptor {
