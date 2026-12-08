@@ -506,6 +506,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			continue
 		}
 		if prepared.Operation != "countTokens" && prepared.TrajectoryID != "" {
+			h.ensureAntigravitySessionBoot(attemptCtx, account, provider, projectID)
 			h.ensureAntigravityTrajectoryACL(attemptCtx, account, provider, prepared.TrajectoryID)
 		}
 		attemptStarted := time.Now()

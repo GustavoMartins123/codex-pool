@@ -114,6 +114,8 @@ type antigravityRuntime struct {
 	transports     map[antigravityTransportKey]*http.Transport
 	aclMu          sync.Mutex
 	trajectoryACLs map[string]time.Time
+	bootMu         sync.Mutex
+	sessionBoots   map[string]*antigravitySessionBootState
 }
 
 func newAntigravityRuntime() *antigravityRuntime {
