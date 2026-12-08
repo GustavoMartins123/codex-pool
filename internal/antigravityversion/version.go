@@ -1,5 +1,8 @@
-// Package antigravityversion tracks the Antigravity CLI client version that
-// requests advertise, refreshed from the CLI auto-updater manifest.
+// Package antigravityversion holds the Antigravity CLI version and changelist
+// that upstream requests advertise, and tracks the latest version the CLI
+// auto-updater manifest publishes. The manifest carries no changelist, so the
+// latest version is only reported, never advertised: an operator moves the
+// pinned pair (see docs/antigravity-client-parity.md).
 package antigravityversion
 
 import (
@@ -10,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,11 +53,12 @@ func parseManifestVersion(body []byte) (string, bool) {
 }
 
 type State struct {
-	mu       sync.RWMutex
-	fallback string
-	ttl      time.Duration
-	version  string
-	expires  time.Time
+	mu        sync.RWMutex
+	fallback  string
+	ttl       time.Duration
+	version   string
+	expires   time.Time
+	checkedAt time.Time
 }
 
 func NewState(fallback string, ttl time.Duration) *State {
@@ -97,17 +102,81 @@ func (s *State) Refresh(ctx context.Context, client *http.Client, manifestURL st
 	s.mu.Lock()
 	s.version = version
 	s.expires = now.Add(s.ttl)
+	s.checkedAt = now
 	s.mu.Unlock()
 	return nil
 }
 
-// StartUpdater refreshes the CLI version independently from
-// requests. The last valid value remains available until its six-hour TTL.
-func StartUpdater(ctx context.Context, state *State) {
+// Latest returns the version the updater manifest published at the last
+// successful refresh and when that refresh ran, while it is younger than the
+// TTL.
+func (s *State) Latest(now time.Time) (string, time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.version == "" || !now.Before(s.expires) {
+		return "", time.Time{}, false
+	}
+	return s.version, s.checkedAt, true
+}
+
+// Compare orders two CLI versions (1.5.26, 1.5.26-rc.1, 1.5.26+build). Dotted
+// numbers compare numerically, a pre-release sorts before its release, and
+// build metadata is ignored. ok is false when either value is not a version.
+func Compare(a, b string) (result int, ok bool) {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if !versionValuePattern.MatchString(a) || !versionValuePattern.MatchString(b) {
+		return 0, false
+	}
+	split := func(v string) ([]string, string) {
+		v, _, _ = strings.Cut(v, "+")
+		core, pre, _ := strings.Cut(v, "-")
+		return strings.Split(core, "."), pre
+	}
+	aCore, aPre := split(a)
+	bCore, bPre := split(b)
+	for i := 0; i < max(len(aCore), len(bCore)); i++ {
+		var x, y int
+		if i < len(aCore) {
+			x, _ = strconv.Atoi(aCore[i])
+		}
+		if i < len(bCore) {
+			y, _ = strconv.Atoi(bCore[i])
+		}
+		if x != y {
+			if x < y {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	switch {
+	case aPre == bPre:
+		return 0, true
+	case aPre == "":
+		return 1, true
+	case bPre == "":
+		return -1, true
+	case aPre < bPre:
+		return -1, true
+	default:
+		return 1, true
+	}
+}
+
+// StartUpdater reads the updater manifest now and every half TTL until ctx
+// ends. onVersion, when set, receives the published version after each
+// successful read.
+func StartUpdater(ctx context.Context, state *State, onVersion func(string)) {
 	client := &http.Client{Timeout: fetchTimeout}
 	go func() {
 		refresh := func() {
-			_ = state.Refresh(ctx, client, cliManifestURL, time.Now())
+			now := time.Now()
+			if state.Refresh(ctx, client, cliManifestURL, now) != nil || onVersion == nil {
+				return
+			}
+			if version, _, ok := state.Latest(now); ok {
+				onVersion(version)
+			}
 		}
 		refresh()
 		ticker := time.NewTicker(CacheTTL / 2)
