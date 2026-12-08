@@ -65,3 +65,51 @@ func TestAntigravityVersionRefreshRejectsInvalidManifest(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareOrdersCLIVersions(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+		ok   bool
+	}{
+		{"1.5.26", "1.5.26", 0, true},
+		{"1.5.27", "1.5.26", 1, true},
+		{"1.5.26", "1.5.27", -1, true},
+		{"1.10.0", "1.9.9", 1, true},
+		{"2.0", "1.99.99", 1, true},
+		{"1.5", "1.5.0", 0, true},
+		{"1.5.27-rc.1", "1.5.27", -1, true},
+		{"1.5.27", "1.5.27-rc.1", 1, true},
+		{"1.5.27-rc.2", "1.5.27-rc.1", 1, true},
+		{"1.5.26+build.7", "1.5.26", 0, true},
+		{"latest", "1.5.26", 0, false},
+		{"1.5.26", "", 0, false},
+	} {
+		got, ok := Compare(tc.a, tc.b)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("Compare(%q, %q) = %d %v, want %d %v", tc.a, tc.b, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestLatestReportsTheManifestVersionUntilItExpires(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"1.5.27"}`))
+	}))
+	defer server.Close()
+	state := NewState(FallbackClientVersion, time.Hour)
+	now := time.Now()
+	if _, _, ok := state.Latest(now); ok {
+		t.Fatal("Latest reported a version before any refresh")
+	}
+	if err := state.Refresh(context.Background(), server.Client(), server.URL, now); err != nil {
+		t.Fatal(err)
+	}
+	version, checkedAt, ok := state.Latest(now.Add(time.Minute))
+	if !ok || version != "1.5.27" || !checkedAt.Equal(now) {
+		t.Fatalf("Latest = %q %v %v", version, checkedAt, ok)
+	}
+	if _, _, ok := state.Latest(now.Add(time.Hour)); ok {
+		t.Fatal("Latest outlived its TTL")
+	}
+}
