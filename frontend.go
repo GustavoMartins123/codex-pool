@@ -2146,7 +2146,10 @@ type PoolStats struct {
 	Last24hTokens    int64             `json:"last_24h_tokens"`
 	DailyCosts       []DailyCostEntry  `json:"daily_costs,omitempty"`
 	CyberPolicy      CyberPolicyStats  `json:"cyber_policy"`
-	GeneratedAt      time.Time         `json:"generated_at"`
+	// AntigravityClient is set for the pool-wide view when the pool holds
+	// Antigravity accounts.
+	AntigravityClient *AntigravityClientStatus `json:"antigravity_client,omitempty"`
+	GeneratedAt       time.Time                `json:"generated_at"`
 }
 
 // CyberPolicyStats summarizes how often the cyber_policy safety net
@@ -2679,6 +2682,15 @@ func (h *proxyHandler) writePoolStats(w http.ResponseWriter, accounts []*Account
 
 	if global {
 		stats.CyberPolicy = h.computeCyberPolicyStats(accounts)
+		if h.pool != nil && h.pool.antigravity != nil {
+			for _, account := range accounts {
+				if account != nil && account.Type == AccountTypeAntigravity {
+					status := antigravityClientStatus(h.pool.antigravity, time.Now())
+					stats.AntigravityClient = &status
+					break
+				}
+			}
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
