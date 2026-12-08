@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -162,11 +163,7 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 	var trajectoryID string
 	prepared, err := prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
 		lowerModel := strings.ToLower(upstreamModel)
-		if !strings.Contains(lowerModel, "claude") {
-			if generationConfig := jsonvalue.Map(gemini["generationConfig"]); generationConfig != nil {
-				delete(generationConfig, "maxOutputTokens")
-			}
-		}
+		normalizeAntigravityMaxOutputTokens(rt, upstreamModel, gemini)
 		requestType := "agent"
 		if strings.Contains(lowerModel, "image") {
 			requestType = "image_gen"
@@ -223,6 +220,63 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 	}
 	prepared.TrajectoryID = trajectoryID
 	return prepared, nil
+}
+
+func antigravityIntValue(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < -1e15 || v > 1e15 {
+			return 0, false
+		}
+		return int(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+// normalizeAntigravityMaxOutputTokens keeps generationConfig.maxOutputTokens
+// aligned with the official Antigravity CLI, while clamping to the catalog
+// model's reported output limit and dropping non-positive or thinkingBudget-
+// conflicting values that Google's Code Assist API rejects with HTTP 400.
+func normalizeAntigravityMaxOutputTokens(rt *antigravityRuntime, upstreamModel string, gemini map[string]any) {
+	generationConfig := jsonvalue.Map(gemini["generationConfig"])
+	if generationConfig == nil {
+		return
+	}
+	rawMax, exists := generationConfig["maxOutputTokens"]
+	if !exists {
+		return
+	}
+	maxOut, ok := antigravityIntValue(rawMax)
+	if !ok || maxOut <= 0 {
+		delete(generationConfig, "maxOutputTokens")
+		return
+	}
+	if limit := rt.modelMaxOutputTokens(upstreamModel); limit > 0 && maxOut > limit {
+		maxOut = limit
+		generationConfig["maxOutputTokens"] = maxOut
+	}
+	if !strings.Contains(strings.ToLower(upstreamModel), "claude") {
+		if thinking := jsonvalue.Map(generationConfig["thinkingConfig"]); thinking != nil {
+			rawBudget, hasBudget := thinking["thinkingBudget"]
+			if !hasBudget {
+				rawBudget = thinking["thinking_budget"]
+			}
+			if budget, ok := antigravityIntValue(rawBudget); ok && budget > 0 && maxOut <= budget {
+				delete(generationConfig, "maxOutputTokens")
+			}
+		}
+	}
 }
 
 // Code Assist counts the supplied contents verbatim. Generation adds a
