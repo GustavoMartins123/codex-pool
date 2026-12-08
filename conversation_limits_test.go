@@ -8,21 +8,35 @@ import (
 	"time"
 )
 
-func TestPinQuotasSharePrincipalAcrossCredentialsAndPreserveOtherOwners(t *testing.T) {
+func TestPinQuotaEvictsPrincipalsOldestPinAndPreservesOtherOwners(t *testing.T) {
 	p := newPoolState(nil, false)
-	for i := 0; i < maxPinsPerPrincipal; i++ {
-		owner := fmt.Sprintf("alice-c-client%d", i%2)
-		if err := p.pinForUser(owner, conversationPinKey(owner, fmt.Sprint(i)), "a"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	err := p.pinForUser("alice-c-third", conversationPinKey("alice-c-third", "extra"), "a")
-	requirePolicyCode(t, err, "conversation_pin_quota_exceeded")
 	if err := p.pinForUser("bob", "bob-conversation", "a"); err != nil {
 		t.Fatal(err)
 	}
+	base := time.Now().Add(-time.Hour)
+	p.mu.Lock()
+	p.convUpdatedAt["bob-conversation"] = base.Add(-time.Minute)
+	for i := 0; i < maxPinsPerPrincipal; i++ {
+		owner := fmt.Sprintf("alice-c-client%d", i%2)
+		if err := p.pinForUserLocked(owner, conversationPinKey(owner, fmt.Sprint(i)), "a", base.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.mu.Unlock()
+	if err := p.pinForUser("alice-c-third", conversationPinKey("alice-c-third", "extra"), "a"); err != nil {
+		t.Fatalf("full principal quota refused a new conversation: %v", err)
+	}
+	if _, ok := p.convPin[conversationPinKey("alice-c-client0", "0")]; ok {
+		t.Fatal("the principal's oldest pin was kept")
+	}
+	if p.convPin[conversationPinKey("alice-c-client1", "1")] != "a" || p.convPin[conversationPinKey("alice-c-third", "extra")] != "a" {
+		t.Fatal("eviction removed more than the oldest pin")
+	}
+	if p.convPin["bob-conversation"] != "a" {
+		t.Fatal("another principal's older pin was evicted")
+	}
 	if len(p.convPin) != maxPinsPerPrincipal+1 {
-		t.Fatal("quota evicted live pins")
+		t.Fatalf("pins = %d, want %d", len(p.convPin), maxPinsPerPrincipal+1)
 	}
 	requirePolicyCode(t, p.pinForUser("bob", strings.Repeat("x", maxPinBytes), "a"), "conversation_pin_too_large")
 }
@@ -30,12 +44,20 @@ func TestPinQuotasSharePrincipalAcrossCredentialsAndPreserveOtherOwners(t *testi
 func TestPinByteQuotaAndExpiredEntries(t *testing.T) {
 	p := newPoolState(nil, false)
 	owner := "alice"
+	base := time.Now().Add(-time.Hour)
+	p.mu.Lock()
 	for i := 0; i < 18; i++ {
-		if err := p.pinForUser(owner, fmt.Sprint(i)+strings.Repeat("x", 1700), "a"); err != nil {
+		if err := p.pinForUserLocked(owner, fmt.Sprint(i)+strings.Repeat("x", 1700), "a", base.Add(time.Duration(i)*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	requirePolicyCode(t, p.pinForUser(owner, "extra"+strings.Repeat("x", 1700), "a"), "conversation_pin_quota_exceeded")
+	p.mu.Unlock()
+	if err := p.pinForUser(owner, "extra"+strings.Repeat("x", 1700), "a"); err != nil {
+		t.Fatalf("byte quota refused instead of evicting: %v", err)
+	}
+	if _, ok := p.convPin["0"+strings.Repeat("x", 1700)]; ok || len(p.convPin) != 18 {
+		t.Fatalf("byte quota did not evict exactly the oldest pin: %d pins", len(p.convPin))
+	}
 	p.mu.Lock()
 	for key := range p.convUpdatedAt {
 		p.convUpdatedAt[key] = time.Now().Add(-conversationPinTTL)

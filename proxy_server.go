@@ -249,6 +249,15 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		return nil, fmt.Errorf("open usage store: %w", err)
 	}
 	app.release = append(app.release, func() { _ = store.Close() })
+	if sessions := newPoolSessionPersister(poolSessionStatePath(cfg.storePath), pool); sessions != nil {
+		sessions.restore(time.Now())
+		sessions.start(shutdownCtx)
+		app.release = append(app.release, func() {
+			if err := sessions.save(time.Now()); err != nil {
+				log.Printf("session state: final save failed: %v", err)
+			}
+		})
+	}
 	if cfg.ipPrivacy {
 		if err := store.wipeOriginRawIPs(); err != nil {
 			log.Printf("privacy: failed to wipe stored raw IPs: %v", err)

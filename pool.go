@@ -1016,7 +1016,7 @@ func (p *poolState) pinForUserLocked(userID, conversationID, accountID string, n
 		return nil
 	}
 	userID = pinIdentity(userID, conversationID)
-	if err := p.checkPinLocked(userID, conversationID, accountID, now); err != nil {
+	if err := p.makePinRoomLocked(userID, conversationID, accountID, now); err != nil {
 		return err
 	}
 	if p.convPin == nil {

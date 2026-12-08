@@ -313,7 +313,8 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 
 	t.Run("one-shot monitors at conversation capacity", func(t *testing.T) {
 		// Leave exactly one slot: a regular turn needs both its conversation
-		// and model pin, whereas a monitor needs neither.
+		// and model pin, whereas a monitor needs neither. The new conversation
+		// then evicts the principal's oldest pin instead of failing.
 		for i := 0; ; i++ {
 			h.pool.mu.RLock()
 			size := len(h.pool.convPin)
@@ -334,16 +335,22 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 				t.Fatalf("monitor %d: %d %s", i, resp.StatusCode, got)
 			}
 		}
+		h.pool.mu.RLock()
+		oldest := h.pool.oldestPrincipalPinLocked(conversationQuotaOwner(pinIdentity(identity, "existing-0")), "")
+		h.pool.mu.RUnlock()
 		resp := post("/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent", apiKey, strings.ReplaceAll(contents, "pool-ok", "new conversation"))
 		got, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != 429 || !bytes.Contains(got, []byte("conversation_pin_quota_exceeded")) {
-			t.Fatalf("expected the conversation limit, got %d %s", resp.StatusCode, got)
+		if resp.StatusCode != 200 || !bytes.Contains(got, []byte("pool-ok")) {
+			t.Fatalf("a full pin quota refused a new conversation: %d %s", resp.StatusCode, got)
 		}
 		h.pool.mu.RLock()
 		defer h.pool.mu.RUnlock()
-		if len(h.pool.convPin) != maxPinsPerPrincipal-1 {
-			t.Fatal("failed allocation left a partial conversation pin")
+		if len(h.pool.convPin) != maxPinsPerPrincipal {
+			t.Fatalf("pins = %d, want the quota of %d after evicting the oldest", len(h.pool.convPin), maxPinsPerPrincipal)
+		}
+		if _, ok := h.pool.convPin[oldest]; ok || oldest == "" {
+			t.Fatalf("the principal's oldest pin %q was not evicted", oldest)
 		}
 	})
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -73,6 +74,44 @@ func (p *poolState) checkPinLocked(owner, key, account string, now time.Time) er
 		return accountControlError("conversation_pin_capacity_exceeded", 503)
 	}
 	return nil
+}
+
+// makePinRoomLocked admits a pin that only the principal's own quota blocks by
+// unpinning that principal's least recently updated pins. A pin just keeps a
+// conversation on one account, so dropping the oldest costs at most a later
+// account switch, whereas refusing the new pin failed the request itself: agy
+// opens a conversation for every title, monitor and subagent call, so a busy
+// principal filled its quota within hours and every new conversation got 429
+// until old pins expired. Pins of other principals are never evicted, and the
+// size and total-capacity limits still refuse.
+func (p *poolState) makePinRoomLocked(owner, key, account string, now time.Time) error {
+	for {
+		err := p.checkPinLocked(owner, key, account, now)
+		var policy *policyError
+		if err == nil || !errors.As(err, &policy) || policy.Code != "conversation_pin_quota_exceeded" {
+			return err
+		}
+		victim := p.oldestPrincipalPinLocked(conversationQuotaOwner(pinIdentity(owner, key)), key)
+		if victim == "" {
+			return err
+		}
+		p.unpinLocked(victim)
+	}
+}
+
+func (p *poolState) oldestPrincipalPinLocked(principal, except string) string {
+	var victim string
+	var victimAt time.Time
+	for id := range p.convPin {
+		if id == except || conversationQuotaOwner(pinIdentity(p.convOwner[id], id)) != principal {
+			continue
+		}
+		at := p.convUpdatedAt[id]
+		if victim == "" || at.Before(victimAt) || (at.Equal(victimAt) && id < victim) {
+			victim, victimAt = id, at
+		}
+	}
+	return victim
 }
 
 func cloneHandoffRecord(record conversationHandoffRecord) (conversationHandoffRecord, error) {
