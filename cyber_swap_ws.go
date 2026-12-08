@@ -451,7 +451,10 @@ func (s *codexRelayState) relayOnce() error {
 		upstreamErrCh <- pumpFrames(roundCtx, s.ctx, s.upstreamCh, s.clientWriter, s.opts.LogLabel, "upstream->client", debug, s.inspectUpstream, s.markUpstreamForwarded, activityCh)
 	}()
 	go func() {
-		clientErrCh <- pumpFrames(roundCtx, roundCtx, s.clientCh, upstreamWriter, s.opts.LogLabel, "client->upstream", debug, func(data []byte) ([]byte, error) {
+		// Upstream writes use the relay context too: when a swap fails with
+		// a context error the relay continues on this same upstream, and
+		// cancelling roundCtx while a write is still finishing would close it.
+		clientErrCh <- pumpFrames(roundCtx, s.ctx, s.clientCh, upstreamWriter, s.opts.LogLabel, "client->upstream", debug, func(data []byte) ([]byte, error) {
 			if err := s.h.revalidatePoolCredential(s.credentialRequest, s.opts.UserID); err != nil {
 				return nil, err
 			}
