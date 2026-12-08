@@ -841,3 +841,34 @@ func TestPrepareAntigravityMatchesOfficialCLIEnvelopeAndLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityOneShotRequestRecognizesAgyBackgroundCalls(t *testing.T) {
+	single := func(text string) []any {
+		return []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": text}}}}
+	}
+	title := map[string]any{"parts": []any{map[string]any{"text": "You are a conversation title generator. The message provided is a transcript of a USER's request."}}}
+	for _, tc := range []struct {
+		name    string
+		model   string
+		request map[string]any
+		want    bool
+	}{
+		{"title", "gemini-3.1-flash-lite-preview", map[string]any{"contents": single("fix the build"), "systemInstruction": title}, true},
+		{"title with snake_case system field and another model", "gemini-3.8-flash-low", map[string]any{"contents": single("fix the build"), "system_instruction": title}, true},
+		{"sonar monitor", "gemini-4-hydrogen-sonar", map[string]any{"contents": single("evaluate")}, true},
+		{"safety rater monitor", "gemini-3.1-flash-lite-preview", map[string]any{"contents": single("You are a safety and security rater overseeing Jetski, step 3")}, true},
+		{"title instruction with tools", "gemini-3.1-flash-lite-preview", map[string]any{"contents": single("fix the build"), "systemInstruction": title, "tools": []any{}}, false},
+		{"title instruction on a later turn", "gemini-3.1-flash-lite-preview", map[string]any{"contents": append(single("a"), single("b")...), "systemInstruction": title}, false},
+		{"agent turn", "gemini-4-neon", map[string]any{"contents": single("<USER_REQUEST>fix</USER_REQUEST>"), "systemInstruction": map[string]any{"parts": []any{map[string]any{"text": "<identity>\nYou are Antigravity"}}}}, false},
+		{"plain single turn", "gemini-3.1-flash-lite-preview", map[string]any{"contents": single("hello")}, false},
+	} {
+		seed := firstGeminiUserText(tc.request)
+		if got := antigravityOneShotRequest(tc.model, seed, tc.request); got != tc.want {
+			t.Errorf("%s: one-shot=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+	path := "/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent"
+	if got := derivedGeminiConversationID(path, "user-a", map[string]any{"contents": single("fix the build"), "systemInstruction": title}); got != "" {
+		t.Fatalf("title request got conversation id %q", got)
+	}
+}

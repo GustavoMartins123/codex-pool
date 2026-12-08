@@ -198,11 +198,28 @@ agy -p "Reply with exactly: pool-ok" --model gemini-3.8-flash-high --output-form
 
 To disconnect a client and restore the default Google sign-in, delete the `Antigravity Pool Configuration` block from `~/.zshrc`/`~/.bashrc` (Windows: clear the user-scope variables with `[Environment]::SetEnvironmentVariable('GEMINI_API_KEY', $null, 'User')` and the same for `GOOGLE_GEMINI_BASE_URL`), then remove `modelProvider` from `~/.gemini/antigravity-cli/settings.json`.
 
+To keep `agy` on its default Google sign-in and reach the pool through a separate command, do not run the setup script. Store the pool key in a file only that command reads, and select Gemini API key mode for that invocation alone:
+```bash
+# ~/.config/codex-pool/agy.env (chmod 600)
+GEMINI_API_KEY="AIzaSy-pool-..."
+GOOGLE_GEMINI_BASE_URL="https://pool.example.com"
+```
+```bash
+#!/usr/bin/env bash
+# ~/.local/bin/agy-pool
+set -euo pipefail
+set -a; . "$HOME/.config/codex-pool/agy.env"; set +a
+exec agy --settings '{"modelProvider":"gemini"}' "$@"
+```
+`--settings` applies to that session only, so `settings.json` and plain `agy` stay as they are. To rotate the key, download a new client config and replace `GEMINI_API_KEY` in the env file.
+
 **Google Antigravity account**: open the dashboard, choose "Contribute an account", then press "Google Antigravity". The popup completes the callback automatically. Pasting the callback URL remains available when popups are blocked.
 
 The sign-in flow uses Antigravity's shipped Google OAuth client and its fixed `http://localhost:51121/oauth-callback` redirect, matching CLIProxyAPI and VibeProxy. When the pool runs on the same machine as the browser, the popup completes on its own. For a remote pool, paste the failed localhost callback URL into the contribution dialog; the state and PKCE verifier are still checked before exchange.
 
-`ANTIGRAVITY_OAUTH_CLIENT_ID`, `ANTIGRAVITY_OAUTH_CLIENT_SECRET`, and `ANTIGRAVITY_OAUTH_REDIRECT_URI` remain available for tests or a separately registered Google OAuth client. `ANTIGRAVITY_CLIENT_VERSION` overrides the Antigravity client version used in upstream requests. `UPSTREAM_ANTIGRAVITY_BASE`, `UPSTREAM_ANTIGRAVITY_DAILY_BASE`, and `UPSTREAM_ANTIGRAVITY_ONBOARD_BASE` override the production, generation, and onboarding Cloud Code Assist hosts.
+`ANTIGRAVITY_OAUTH_CLIENT_ID`, `ANTIGRAVITY_OAUTH_CLIENT_SECRET`, and `ANTIGRAVITY_OAUTH_REDIRECT_URI` remain available for tests or a separately registered Google OAuth client. `ANTIGRAVITY_CLIENT_VERSION` and `ANTIGRAVITY_CLIENT_CL` override the pinned Antigravity CLI version and changelist used in upstream requests; set them together. `UPSTREAM_ANTIGRAVITY_BASE`, `UPSTREAM_ANTIGRAVITY_DAILY_BASE`, and `UPSTREAM_ANTIGRAVITY_ONBOARD_BASE` override the production, generation, and onboarding Cloud Code Assist hosts.
+
+Upstream traffic mirrors the official CLI: its User-Agent, HTTP/1.1 connections per account, its trajectory request IDs and labels, `writeTrajectoryAcls`, and the calls it makes at start-up. [Antigravity client parity](docs/antigravity-client-parity.md) covers what is mirrored, what is not, and how to move to a new CLI version. `ANTIGRAVITY_SESSION_BOOT=false` turns off the start-up calls. `UPSTREAM_ANTIGRAVITY_AICODE_BASE` and `UPSTREAM_GOOGLE_USERINFO_URL` override the `aicode` and Google `userinfo` hosts those calls use.
 
 **Z.ai Individual Coding Plan account**: choose "Z.ai" in "Contribute an account" to sign in via the browser ZCode OAuth flow (with automated session polling), import your existing configuration with a single click from ZCode Desktop (`~/.zcode/cli/config.json`), or enter an API key manually. The pool issues a short-lived Project Access Token for the account's `codex-pool` key, checks the active Coding Plan (quota, then subscription list) and a model request with it, and saves the account in `pool/zai/` without any key or token other than the Z.ai sign-in token. Signing in again with the same Z.ai account updates it; when Z.ai refuses the sign-in, the account shows "relogin" and stops serving. Manual keys are accepted only when the Coding Plan quota recognises them (pay-as-you-go keys are refused). On Linux, files are created with mode `0600`.
 
@@ -300,6 +317,10 @@ storage_path = "./data/pool_users.json"
 Run `setup.sh` or `setup.ps1` to generate the stable Passport, signing, administrative, and vault secrets in `.env` (see Quick Start). `ADMIN_TOKEN` remains the break-glass operator credential.
 
 Environment variable `PROXY_MAX_INMEM_BODY_BYTES` controls how large a request body can be before the proxy streams it directly (no retries). Default is 16777216 (16 MiB).
+
+Conversation pins, each account's last use, and the Antigravity `writeTrajectoryAcls` cache are kept in `<PROXY_DB_PATH>.session-state.json` (`./data/proxy.db.session-state.json` by default), so a restart keeps conversations on their accounts. The file holds no credentials, is rewritten when that state changes. Delete it while the pool is stopped to start fresh.
+
+Each principal holds at most 128 conversation pins. When a new conversation needs a pin past that limit, the principal's least recently used pin is dropped instead of refusing the request; the next turn of that older conversation is routed again.
 
 ### Canary experiments
 
