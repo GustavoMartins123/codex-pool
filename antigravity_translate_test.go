@@ -72,8 +72,8 @@ func TestBuildAntigravityOpenAIRequest(t *testing.T) {
 		t.Fatalf("function call replay signature missing: %#v", modelParts[1])
 	}
 	cfg := inner["generationConfig"].(map[string]any)
-	if _, exists := cfg["maxOutputTokens"]; exists {
-		t.Fatalf("generation config: %#v", cfg)
+	if cfg["maxOutputTokens"] != float64(512) {
+		t.Fatalf("generation config maxOutputTokens = %#v, want 512", cfg["maxOutputTokens"])
 	}
 }
 
@@ -460,16 +460,123 @@ func TestTranslateAntigravityResponses(t *testing.T) {
 	}
 }
 
-func TestPrepareAntigravityDropsMaxOutputTokensForGemini(t *testing.T) {
-	prepared, err := prepareAntigravityRequest(newAntigravityRuntime(), "/v1/responses", []byte(`{"model":"gemini-3.5-flash","input":"hi","max_output_tokens":1024}`), "gemini-3.5-flash", "project", "session")
-	if err != nil {
-		t.Fatal(err)
+func TestPrepareAntigravityNormalizesMaxOutputTokens(t *testing.T) {
+	rt := newAntigravityRuntime()
+	rt.models.ReplaceAccount("ag-1", AntigravityAccountSnapshot{
+		FetchedAt: time.Now(),
+		Models: map[string]AntigravityModelInfo{
+			"gemini-4-neon-xhigh":    {ID: "gemini-4-neon-xhigh", MaxOutputTokens: 262144},
+			"gemini-3.1-flash-lite":  {ID: "gemini-3.1-flash-lite", MaxOutputTokens: 65535},
+			"gemini-3.1-flash-image": {ID: "gemini-3.1-flash-image", MaxOutputTokens: 32768},
+			"gemini-3.8-flash":       {ID: "gemini-3.8-flash", MaxOutputTokens: 65536},
+			"claude-opus-5-5-high":   {ID: "claude-opus-5-5-high", MaxOutputTokens: 128000},
+		},
+	})
+	// Second snapshot with higher reported limit verifies minimum positive limit wins.
+	rt.models.ReplaceAccount("ag-2", AntigravityAccountSnapshot{
+		FetchedAt: time.Now(),
+		Models: map[string]AntigravityModelInfo{
+			"gemini-3.1-flash-lite": {ID: "gemini-3.1-flash-lite", MaxOutputTokens: 65536},
+		},
+	})
+
+	cases := []struct {
+		name    string
+		path    string
+		model   string
+		body    string
+		want    int
+		wantSet bool
+	}{
+		{
+			name:    "gemini_native_within_limit_preserved",
+			path:    "/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent",
+			model:   "gemini-4-neon-xhigh",
+			body:    `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"XHIGH"}}}`,
+			want:    65536,
+			wantSet: true,
+		},
+		{
+			name:    "gemini_native_at_full_limit_preserved",
+			path:    "/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent",
+			model:   "gemini-4-neon-xhigh",
+			body:    `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":262144,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"XHIGH"}}}`,
+			want:    262144,
+			wantSet: true,
+		},
+		{
+			name:    "flash_lite_clamped_from_65536_to_65535",
+			path:    "/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent",
+			model:   "gemini-3.1-flash-lite",
+			body:    `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":65536}}`,
+			want:    65535,
+			wantSet: true,
+		},
+		{
+			name:    "image_model_clamped_to_32768",
+			path:    "/v1beta/models/gemini-3.1-flash-image:streamGenerateContent",
+			model:   "gemini-3.1-flash-image",
+			body:    `{"contents":[{"role":"user","parts":[{"text":"draw"}]}],"generationConfig":{"maxOutputTokens":65536}}`,
+			want:    32768,
+			wantSet: true,
+		},
+		{
+			name:    "claude_clamped_to_128000",
+			path:    "/v1/messages",
+			model:   "claude-opus-5-5-high",
+			body:    `{"model":"claude-opus-5-5-high","max_tokens":500000,"messages":[{"role":"user","content":"hi"}]}`,
+			want:    128000,
+			wantSet: true,
+		},
+		{
+			name:    "non_positive_dropped",
+			path:    "/v1/responses",
+			model:   "gemini-3.8-flash",
+			body:    `{"model":"gemini-3.8-flash","input":"hi","max_output_tokens":0}`,
+			wantSet: false,
+		},
+		{
+			name:    "gemini_thinking_budget_conflict_dropped",
+			path:    "/v1/chat/completions",
+			model:   "gemini-3.8-flash",
+			body:    `{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high","max_tokens":1024}`,
+			wantSet: false,
+		},
+		{
+			name:    "gemini_above_thinking_budget_preserved",
+			path:    "/v1/chat/completions",
+			model:   "gemini-3.8-flash",
+			body:    `{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low","max_tokens":8192}`,
+			want:    8192,
+			wantSet: true,
+		},
+		{
+			name:    "claude_with_thinking_budget_preserved",
+			path:    "/v1/messages",
+			model:   "claude-opus-5-5-high",
+			body:    `{"model":"claude-opus-5-5-high","max_tokens":16384,"thinking":{"type":"enabled","budget_tokens":4096},"messages":[{"role":"user","content":"hi"}]}`,
+			want:    16384,
+			wantSet: true,
+		},
 	}
-	root := decodeMap(t, prepared.Body)
-	request := root["request"].(map[string]any)
-	config := request["generationConfig"].(map[string]any)
-	if _, exists := config["maxOutputTokens"]; exists {
-		t.Fatalf("maxOutputTokens was sent to Gemini Antigravity: %#v", config)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prepared, err := prepareAntigravityRequest(rt, tc.path, []byte(tc.body), tc.model, "project", "session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := decodeMap(t, prepared.Body)
+			request := root["request"].(map[string]any)
+			config := jsonvalue.Map(request["generationConfig"])
+			got, exists := config["maxOutputTokens"]
+			if exists != tc.wantSet {
+				t.Fatalf("maxOutputTokens exists=%v (%#v), want exists=%v (config=%#v)", exists, got, tc.wantSet, config)
+			}
+			if tc.wantSet && got != float64(tc.want) {
+				t.Fatalf("maxOutputTokens = %#v, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
