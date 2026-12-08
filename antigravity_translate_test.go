@@ -772,8 +772,8 @@ func TestPrepareAntigravityMatchesOfficialCLIEnvelopeAndLabels(t *testing.T) {
 	}
 	reqID1 := jsonvalue.String(env1["requestId"])
 	match1 := reqIDPattern.FindStringSubmatch(reqID1)
-	if len(match1) != 5 || match1[4] != "0" {
-		t.Fatalf("turn 1 requestId = %q, want agent/<uuid>/<ms>/<uuid>/0", reqID1)
+	if len(match1) != 5 || match1[4] != "1" {
+		t.Fatalf("turn 1 requestId = %q, want agent/<uuid>/<ms>/<uuid>/1 (one step per content)", reqID1)
 	}
 	reqID2 := jsonvalue.String(env2["requestId"])
 	match2 := reqIDPattern.FindStringSubmatch(reqID2)

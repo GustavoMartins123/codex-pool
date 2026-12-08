@@ -440,6 +440,11 @@ type config struct {
 	antigravityDailyBase   *url.URL
 	antigravityProdBase    *url.URL
 	antigravityOnboardBase *url.URL
+	// antigravitySessionBoot replays agy's start-up calls before an account's
+	// first generate of a session (see antigravity_session_boot.go).
+	antigravitySessionBoot bool
+	antigravityAICodeBase  *url.URL
+	googleUserInfoURL      *url.URL
 	claudeBase             *url.URL // Claude API endpoint
 	kimiBase               *url.URL // Kimi API endpoint
 	minimaxBase            *url.URL // MiniMax API endpoint
@@ -661,6 +666,9 @@ func buildConfig() *config {
 	cfg.antigravityDailyBase = mustParse(getenv("UPSTREAM_ANTIGRAVITY_DAILY_BASE", "https://daily-cloudcode-pa.googleapis.com"))
 	cfg.antigravityProdBase = mustParse(getenv("UPSTREAM_ANTIGRAVITY_BASE", "https://cloudcode-pa.googleapis.com"))
 	cfg.antigravityOnboardBase = mustParse(getenv("UPSTREAM_ANTIGRAVITY_ONBOARD_BASE", "https://daily-cloudcode-pa.googleapis.com"))
+	cfg.antigravitySessionBoot = getConfigBool("ANTIGRAVITY_SESSION_BOOT", false, true)
+	cfg.antigravityAICodeBase = mustParse(getenv("UPSTREAM_ANTIGRAVITY_AICODE_BASE", "https://aicode.googleapis.com"))
+	cfg.googleUserInfoURL = mustParse(getenv("UPSTREAM_GOOGLE_USERINFO_URL", "https://www.googleapis.com/oauth2/v2/userinfo"))
 	cfg.claudeBase = mustParse(getenv("UPSTREAM_CLAUDE_BASE", "https://api.anthropic.com"))
 	cfg.kimiBase = mustParse(getenv("UPSTREAM_KIMI_BASE", "https://api.kimi.com/coding"))
 	cfg.minimaxBase = mustParse(getenv("UPSTREAM_MINIMAX_BASE", "https://api.minimax.io/anthropic"))

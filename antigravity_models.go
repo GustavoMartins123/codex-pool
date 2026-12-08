@@ -114,6 +114,8 @@ type antigravityRuntime struct {
 	transports     map[antigravityTransportKey]*http.Transport
 	aclMu          sync.Mutex
 	trajectoryACLs map[string]time.Time
+	bootMu         sync.Mutex
+	sessionBoots   map[string]*antigravitySessionBootState
 }
 
 func newAntigravityRuntime() *antigravityRuntime {
@@ -123,9 +125,9 @@ func newAntigravityRuntime() *antigravityRuntime {
 	}
 }
 
-// transportForAccount returns an isolated HTTP/2 transport clone per
+// transportForAccount returns an isolated HTTP/1.1 transport clone per
 // Antigravity account when base is an *http.Transport, preventing two Google
-// accounts from sharing a TLS session or HTTP/2 connection. Non-*http.Transport
+// accounts from sharing a TLS connection. Non-*http.Transport
 // round-trippers (such as test mocks) are returned unchanged.
 func (rt *antigravityRuntime) transportForAccount(accountID string, base http.RoundTripper) http.RoundTripper {
 	if rt == nil || base == nil {
@@ -148,7 +150,7 @@ func (rt *antigravityRuntime) transportForAccount(accountID string, base http.Ro
 	if tr, exists := rt.transports[key]; exists {
 		return tr
 	}
-	tr := transport.CloneAntigravityHTTP2(baseHTTP)
+	tr := transport.CloneAntigravityAccount(baseHTTP)
 	rt.transports[key] = tr
 	return tr
 }

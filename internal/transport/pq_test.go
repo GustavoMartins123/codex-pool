@@ -32,7 +32,7 @@ func TestAntigravityCloneKeepsHybridPostQuantumKeyExchange(t *testing.T) {
 	}
 }
 
-func TestAntigravityHTTP2CloneKeepsHybridPostQuantumKeyExchange(t *testing.T) {
+func TestAntigravityAccountCloneKeepsHybridPostQuantumKeyExchange(t *testing.T) {
 	var agreed tls.CurveID
 	var protoMajor int
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,10 +44,10 @@ func TestAntigravityHTTP2CloneKeepsHybridPostQuantumKeyExchange(t *testing.T) {
 	defer server.Close()
 
 	base := server.Client().Transport.(*http.Transport)
-	clone := CloneAntigravityHTTP2(base)
+	clone := CloneAntigravityAccount(base)
 	defer clone.CloseIdleConnections()
-	if clone.TLSClientConfig != nil && clone.TLSClientConfig.CurvePreferences != nil {
-		t.Fatal("the HTTP/2 clone pins CurvePreferences")
+	if clone.TLSClientConfig.CurvePreferences != nil {
+		t.Fatal("the account clone pins CurvePreferences")
 	}
 	response, err := (&http.Client{Transport: clone}).Get(server.URL)
 	if err != nil {
@@ -57,7 +57,7 @@ func TestAntigravityHTTP2CloneKeepsHybridPostQuantumKeyExchange(t *testing.T) {
 	if agreed != tls.X25519MLKEM768 {
 		t.Fatalf("agreed %v, want X25519MLKEM768", agreed)
 	}
-	if protoMajor != 2 {
-		t.Fatalf("protoMajor = %d, want 2 (HTTP/2)", protoMajor)
+	if protoMajor != 1 {
+		t.Fatalf("protoMajor = %d, want 1 (HTTP/1.1, as the official CLI)", protoMajor)
 	}
 }

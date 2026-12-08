@@ -2,8 +2,10 @@ package transport
 
 import (
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -30,9 +32,10 @@ func TestCloneAntigravityTransportForcesHTTP11(t *testing.T) {
 	}
 }
 
-func TestCloneAntigravityHTTP2IsolatesConnectionPoolsAndUsesHTTP2(t *testing.T) {
+func TestCloneAntigravityAccountIsolatesHTTP11ConnectionPools(t *testing.T) {
 	var mu sync.Mutex
 	var protos []int
+	var alpn []string
 	var remotes []string
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -42,14 +45,21 @@ func TestCloneAntigravityHTTP2IsolatesConnectionPoolsAndUsesHTTP2(t *testing.T) 
 		w.WriteHeader(http.StatusOK)
 	}))
 	server.EnableHTTP2 = true
+	server.TLS = &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		mu.Lock()
+		alpn = append(alpn, strings.Join(hello.SupportedProtos, ","))
+		mu.Unlock()
+		return nil, nil
+	}}
 	server.StartTLS()
 	defer server.Close()
 
+	// The pool's shared transport is HTTP/2-capable; the clones must not be.
 	base := server.Client().Transport.(*http.Transport).Clone()
 	_ = http2.ConfigureTransport(base)
 
-	cloneA := CloneAntigravityHTTP2(base)
-	cloneB := CloneAntigravityHTTP2(base)
+	cloneA := CloneAntigravityAccount(base)
+	cloneB := CloneAntigravityAccount(base)
 	defer cloneA.CloseIdleConnections()
 	defer cloneB.CloseIdleConnections()
 
@@ -67,16 +77,22 @@ func TestCloneAntigravityHTTP2IsolatesConnectionPoolsAndUsesHTTP2(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 	}
 
-	if len(protos) != 3 || protos[0] != 2 || protos[1] != 2 || protos[2] != 2 {
-		t.Fatalf("protocols = %v, want [2 2 2] (HTTP/2)", protos)
+	if len(protos) != 3 || protos[0] != 1 || protos[1] != 1 || protos[2] != 1 {
+		t.Fatalf("protocols = %v, want [1 1 1] (HTTP/1.1 like the official CLI)", protos)
+	}
+	for _, offered := range alpn {
+		if offered != "http/1.1" {
+			t.Fatalf("ClientHello ALPN = %q, want only http/1.1", offered)
+		}
 	}
 	if remotes[0] != remotes[1] {
-		t.Fatalf("same account clone did not reuse HTTP/2 connection: %v", remotes)
+		t.Fatalf("same account clone did not reuse its keep-alive connection: %v", remotes)
 	}
 	if remotes[2] == remotes[0] {
-		t.Fatalf("distinct account clones shared the same TLS/HTTP2 connection: %v", remotes)
+		t.Fatalf("distinct account clones shared the same TLS connection: %v", remotes)
 	}
 }

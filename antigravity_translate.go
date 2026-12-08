@@ -176,28 +176,11 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 			sessionID := strings.TrimSpace(jsonvalue.String(gemini["sessionId"]))
 			cascadeID := antigravityDerivedUUID("cascade", sessionID)
 			trajectoryID = antigravityDerivedUUID("trajectory", sessionID)
-			contents := jsonvalue.Slice(gemini["contents"])
-			lastStepIndex := 0
-			if len(contents) > 1 {
-				lastStepIndex = len(contents) - 1
-			}
-			modelTurns := 0
-			for _, raw := range contents {
-				if strings.EqualFold(jsonvalue.String(jsonvalue.Map(raw)["role"]), "model") {
-					modelTurns++
-				}
-			}
-			requestStep := 0
-			if modelTurns > 0 {
-				requestStep = lastStepIndex + 1
-			}
-			requestID = fmt.Sprintf("agent/%s/%d/%s/%d", cascadeID, nowMS, trajectoryID, requestStep)
+			requestID = fmt.Sprintf("agent/%s/%d/%s/0", cascadeID, nowMS, trajectoryID)
 			usedClaude := strings.Contains(lowerModel, "claude")
 			usedNonGemini := !strings.HasPrefix(lowerModel, "gemini")
-			labels := map[string]string{
+			labels := map[string]any{
 				"cascade_id":               cascadeID,
-				"last_step_index":          strconv.Itoa(lastStepIndex),
-				"request_id":               fmt.Sprintf("%s-%d", trajectoryID, modelTurns),
 				"root_cascade_id":          cascadeID,
 				"trajectory_id":            trajectoryID,
 				"trajectory_source":        "CORTEX_TRAJECTORY_SOURCE_CLI",
@@ -210,10 +193,12 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 			}
 			gemini["labels"] = labels
 		}
-		return map[string]any{
+		envelope := map[string]any{
 			"model": upstreamModel, "userAgent": "antigravity", "requestType": requestType,
 			"project": projectID, "requestId": requestID, "request": gemini,
 		}
+		applyAntigravityTrajectory(envelope, time.UnixMilli(nowMS), 0)
+		return envelope
 	})
 	if err != nil {
 		return antigravityPreparedRequest{}, err
@@ -575,6 +560,7 @@ func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Req
 			continue
 		}
 		if prepared.Operation != "countTokens" && prepared.TrajectoryID != "" {
+			h.ensureAntigravitySessionBoot(attemptCtx, account, provider, projectID)
 			h.ensureAntigravityTrajectoryACL(attemptCtx, account, provider, prepared.TrajectoryID)
 		}
 		attemptStarted := time.Now()
@@ -1091,7 +1077,9 @@ func (h *proxyHandler) ensureAntigravityTrajectoryACL(ctx context.Context, accou
 
 func (h *proxyHandler) doAntigravityRequestWithTransientRetry(ctx context.Context, incoming http.Header, account *Account, provider *AntigravityProvider, prepared antigravityPreparedRequest) (*http.Response, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		resp, err := h.doAntigravityRequest(ctx, incoming, account, provider, prepared)
+		wire := prepared
+		wire.Body = antigravityWireBody(prepared.Body, time.Now(), attempt)
+		resp, err := h.doAntigravityRequest(ctx, incoming, account, provider, wire)
 		if err != nil || resp == nil {
 			return resp, err
 		}
