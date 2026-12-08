@@ -111,6 +111,23 @@ accounts that are gone or disabled, are dropped when it is loaded.
 
 ## Moving to a new CLI version
 
+The pool reads the CLI updater manifest at start-up and every 3 hours to learn
+about new releases; `ANTIGRAVITY_VERSION_CHECK=false` turns that off. When the
+manifest publishes a version newer than the pinned one, the pool logs it once,
+the pool-wide stats report it under `antigravity_client`, and operators see a
+warning on the home screen. The pinned pair still changes only when you move
+it.
+
+`scripts/antigravity-cli-identity.sh` does steps 1, 2 and 4 from the manifest
+without installing anything: it downloads the release archive, checks it
+against the manifest's SHA-512, and prints the version and the changelist
+stamped in the binary, which it never executes. `--apply` writes the pair into
+the repository, and `--commit` does that on a new
+`chore/antigravity-cli-<version>` branch and commits it. Step 3 is still
+yours.
+
+To do it by hand:
+
 1. Install or update `agy` and read its version: `agy --version`.
 2. Read the changelist stamped into the binary:
 
