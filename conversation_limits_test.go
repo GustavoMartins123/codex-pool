@@ -180,3 +180,83 @@ func TestContextConcurrentWritesRemainWithinQuota(t *testing.T) {
 		t.Fatalf("records = %d", len(s.records))
 	}
 }
+
+func TestAntigravityModelPinRidesOnItsConversation(t *testing.T) {
+	p := newPoolState(nil, false)
+	owner := "alice"
+	base := time.Now().Add(-time.Hour)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := 0; i < maxPinsPerPrincipal; i++ {
+		at := base.Add(time.Duration(i) * time.Second)
+		conversation := fmt.Sprintf("conv-%03d", i)
+		if err := p.pinForUserLocked(owner, conversation, "a", at); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.pinForUserLocked(owner, "antigravity:gemini-4-neon:"+conversation, "a", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(p.convPin) != 2*maxPinsPerPrincipal {
+		t.Fatalf("%d conversations with their model pins were not all kept: %d pins", maxPinsPerPrincipal, len(p.convPin))
+	}
+
+	// A second model on one conversation takes a slot, so the principal's
+	// oldest conversation leaves, together with its model pin.
+	if err := p.pinForUserLocked(owner, "antigravity:gemini-3.8-flash-high:conv-127", "a", base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"conv-000", "antigravity:gemini-4-neon:conv-000"} {
+		if _, ok := p.convPin[gone]; ok {
+			t.Fatalf("%q survived the eviction of its conversation", gone)
+		}
+	}
+	for _, kept := range []string{"conv-001", "antigravity:gemini-4-neon:conv-001", "conv-127", "antigravity:gemini-4-neon:conv-127", "antigravity:gemini-3.8-flash-high:conv-127"} {
+		if p.convPin[kept] != "a" {
+			t.Fatalf("%q was evicted", kept)
+		}
+	}
+}
+
+func TestAntigravityModelPinWithoutItsConversationTakesASlot(t *testing.T) {
+	p := newPoolState(nil, false)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.pinForUserLocked("alice", "antigravity:gemini-4-neon:conv-a", "a", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if riders := p.pinRidersLocked("alice", ""); len(riders) != 0 {
+		t.Fatalf("a model pin without its conversation rides: %v", riders)
+	}
+	// Another principal's conversation does not carry alice's model pin.
+	if err := p.pinForUserLocked("bob", "conv-a", "a", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if riders := p.pinRidersLocked("alice", ""); len(riders) != 0 {
+		t.Fatalf("a model pin rides on another principal's conversation: %v", riders)
+	}
+	if err := p.pinForUserLocked("alice", "conv-b", "a", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.pinForUserLocked("alice", "antigravity:gemini-4-neon:conv-b", "a", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if riders := p.pinRidersLocked("alice", ""); len(riders) != 1 || !riders["antigravity:gemini-4-neon:conv-b"] {
+		t.Fatalf("riders = %v", riders)
+	}
+}
+
+func TestAntigravityModelPinBase(t *testing.T) {
+	for key, want := range map[string]string{
+		"antigravity:gemini-4-neon:conv":                   "conv",
+		"antigravity:gemini-4-neon:gemini-first-turn:abcd": "gemini-first-turn:abcd",
+		"antigravity:gemini-4-neon:":                       "",
+		"conv":                                             "",
+		"antigravity:only":                                 "",
+	} {
+		got, ok := antigravityModelPinBase(key)
+		if got != want || ok != (want != "") {
+			t.Errorf("%q -> %q %v, want %q", key, got, ok, want)
+		}
+	}
+}

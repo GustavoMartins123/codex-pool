@@ -312,16 +312,15 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 	})
 
 	t.Run("one-shot monitors at conversation capacity", func(t *testing.T) {
-		// Leave exactly one slot: a regular turn needs both its conversation
-		// and model pin, whereas a monitor needs neither. The new conversation
-		// then evicts the principal's oldest pin instead of failing.
-		for i := 0; ; i++ {
+		// Fill the principal's slots: monitors must take none, and a new
+		// conversation, whose model pin rides on its conversation pin, then
+		// evicts exactly the oldest conversation instead of failing.
+		slots := func() int {
 			h.pool.mu.RLock()
-			size := len(h.pool.convPin)
-			h.pool.mu.RUnlock()
-			if size >= maxPinsPerPrincipal-1 {
-				break
-			}
+			defer h.pool.mu.RUnlock()
+			return len(h.pool.convPin) - len(h.pool.pinRidersLocked(identity, ""))
+		}
+		for i := 0; slots() < maxPinsPerPrincipal; i++ {
 			if err := h.pool.pinForUser(identity, fmt.Sprintf("existing-%d", i), accountID); err != nil {
 				t.Fatal(err)
 			}
@@ -346,14 +345,11 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 				t.Fatalf("title %d: %d %s", i, resp.StatusCode, got)
 			}
 		}
-		h.pool.mu.RLock()
-		if len(h.pool.convPin) != maxPinsPerPrincipal-1 {
-			h.pool.mu.RUnlock()
-			t.Fatalf("one-shot calls added pins: %d, want %d", len(h.pool.convPin), maxPinsPerPrincipal-1)
+		if got := slots(); got != maxPinsPerPrincipal {
+			t.Fatalf("monitors or titles took slots: %d, want %d", got, maxPinsPerPrincipal)
 		}
-		h.pool.mu.RUnlock()
 		h.pool.mu.RLock()
-		oldest := h.pool.oldestPrincipalPinLocked(conversationQuotaOwner(pinIdentity(identity, "existing-0")), "")
+		oldest := h.pool.oldestPrincipalPinLocked(identity, "")
 		h.pool.mu.RUnlock()
 		resp := post("/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent", apiKey, strings.ReplaceAll(contents, "pool-ok", "new conversation"))
 		got, _ := io.ReadAll(resp.Body)
@@ -361,13 +357,25 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 		if resp.StatusCode != 200 || !bytes.Contains(got, []byte("pool-ok")) {
 			t.Fatalf("a full pin quota refused a new conversation: %d %s", resp.StatusCode, got)
 		}
+		if got := slots(); got != maxPinsPerPrincipal {
+			t.Fatalf("slots = %d, want the quota of %d after evicting the oldest", got, maxPinsPerPrincipal)
+		}
 		h.pool.mu.RLock()
 		defer h.pool.mu.RUnlock()
-		if len(h.pool.convPin) != maxPinsPerPrincipal {
-			t.Fatalf("pins = %d, want the quota of %d after evicting the oldest", len(h.pool.convPin), maxPinsPerPrincipal)
-		}
 		if _, ok := h.pool.convPin[oldest]; ok || oldest == "" {
 			t.Fatalf("the principal's oldest pin %q was not evicted", oldest)
+		}
+		modelPins := 0
+		for id := range h.pool.convPin {
+			if base, ok := antigravityModelPinBase(id); ok {
+				if _, pinned := h.pool.convPin[base]; !pinned {
+					t.Fatalf("model pin %q outlived its conversation", id)
+				}
+				modelPins++
+			}
+		}
+		if modelPins == 0 {
+			t.Fatal("the new conversation has no model pin")
 		}
 	})
 }
