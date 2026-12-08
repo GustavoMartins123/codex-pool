@@ -21,6 +21,14 @@ const (
 	antigravityJSONMapOverhead     = 8
 	antigravityJSONArrayOverhead   = 4
 	antigravityJSONScalarTokens    = 2
+	// antigravityASCIICharsPerToken was 3.0. Across 306 production requests
+	// (152 to 517k input tokens) that estimated 1.11x to 1.53x the input
+	// tokens Google reported (3.7x for the 152-token one), 1.16x at the
+	// median. At 3.3 the lowest of those ratios is still just above 1.0, so
+	// the estimate stays an overestimate while compaction
+	// (antigravityWireCompactTokens) no longer fires about 100k tokens early
+	// on long conversations.
+	antigravityASCIICharsPerToken = 3.3
 )
 
 func estimateAntigravityRequestTokens(rt *antigravityRuntime, path string, body []byte) int {
@@ -113,7 +121,7 @@ func estimateAntigravityTextTokens(text string) int {
 			nonASCII++
 		}
 	}
-	return int(math.Ceil(float64(ascii)/3.0 + float64(nonASCII)*1.5))
+	return int(math.Ceil(float64(ascii)/antigravityASCIICharsPerToken + float64(nonASCII)*1.5))
 }
 
 func estimateAntigravityImageTokens(data string) int {
