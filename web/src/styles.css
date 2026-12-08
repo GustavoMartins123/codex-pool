@@ -83,6 +83,14 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .signal-main { min-width: 0; padding: 28px clamp(18px, 3vw, 44px) 48px; }
 .signal-view { max-width: 1460px; margin: 0 auto; }
 .signal-error { border-left: 1px solid var(--danger); color: #ff8b80; padding: 10px 12px; margin-bottom: 18px; font: .75rem "IBM Plex Mono", monospace; background: rgba(255,91,77,.06); }
+.signal-toast { position: fixed; right: 20px; top: calc(var(--rail-height) + 14px); z-index: 40; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 14px; max-width: min(420px, calc(100vw - 40px)); padding: 12px 14px; border: 1px solid var(--rule); border-left: 2px solid #ffb23f; background: #0d0c08; box-shadow: 0 16px 45px #000; color: var(--ink); font: .75rem/1.5 "IBM Plex Mono", monospace; animation: toast-in .18s ease-out; }
+.signal-toast strong { color: #ffb23f; font-weight: 600; }
+.signal-toast span { grid-column: 1; color: var(--muted); overflow-wrap: anywhere; }
+.signal-toast button { grid-column: 2; grid-row: 1 / span 2; align-self: start; padding: 4px 8px; border: 1px solid var(--rule); background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.signal-toast button:hover, .signal-toast button:focus-visible { border-color: var(--rule-hot); color: var(--ink); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .signal-toast { animation: none; } }
+@media (max-width: 760px) { .signal-toast { top: auto; bottom: 12px; left: 12px; right: 12px; max-width: none; } }
 .signal-success { border-left: 1px solid var(--success); color: var(--success); padding: 10px 12px; margin-bottom: 18px; font: .75rem "IBM Plex Mono", monospace; background: rgba(87,230,123,.05); }
 .view-stack { max-width: 1460px; margin: 0 auto; }
 .instrument-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px; margin: 24px 0; }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -165,6 +166,54 @@ func antigravityClientIdentity(_ *antigravityRuntime) (string, string) {
 		cl = antigravityversion.FallbackClientCL
 	}
 	return version, cl
+}
+
+// AntigravityClientStatus compares the client identity the pool advertises
+// with the latest CLI release the updater manifest published.
+type AntigravityClientStatus struct {
+	PinnedVersion   string     `json:"pinned_version"`
+	PinnedCL        string     `json:"pinned_cl,omitempty"`
+	LatestVersion   string     `json:"latest_version,omitempty"`
+	UpdateAvailable bool       `json:"update_available"`
+	CheckedAt       *time.Time `json:"checked_at,omitempty"`
+}
+
+func antigravityClientStatus(rt *antigravityRuntime, now time.Time) AntigravityClientStatus {
+	version, cl := antigravityClientIdentity(rt)
+	status := AntigravityClientStatus{PinnedVersion: version, PinnedCL: cl}
+	if rt == nil || rt.versions == nil {
+		return status
+	}
+	latest, checkedAt, ok := rt.versions.Latest(now)
+	if !ok {
+		return status
+	}
+	status.LatestVersion = latest
+	status.CheckedAt = &checkedAt
+	if order, valid := antigravityversion.Compare(latest, version); valid && order > 0 {
+		status.UpdateAvailable = true
+	}
+	return status
+}
+
+// antigravityVersionLogger logs each newer CLI release once, so operators who
+// only read logs also learn that the pinned identity needs a move.
+func antigravityVersionLogger(rt *antigravityRuntime) func(string) {
+	var mu sync.Mutex
+	var logged string
+	return func(latest string) {
+		status := antigravityClientStatus(rt, time.Now())
+		if !status.UpdateAvailable {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if logged == latest {
+			return
+		}
+		logged = latest
+		log.Printf("antigravity: CLI %s is available; requests still advertise %s (cl=%s). Move the pinned pair: docs/antigravity-client-parity.md", latest, status.PinnedVersion, status.PinnedCL)
+	}
 }
 
 func antigravityClientVersion(rt *antigravityRuntime) string {

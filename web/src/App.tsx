@@ -1,4 +1,5 @@
 import { PageBoundary } from "./PageBoundary";
+import { AntigravityUpdateNotice } from "./components/AntigravityUpdateNotice";
 import { AccessGate, BootScreen, JoinSwitch, JoinUnavailable, MemberRecovery } from "./access";
 import { loadPassportMe, passportJoin, passportLogout } from "./api";
 import { allowedViews, type View, updateURL, viewFromSearch } from "./navigation";
@@ -146,6 +147,7 @@ export function App() {
         operator={passport?.kind === "operator"}
         onRefresh={managed ? () => { void refresh(); } : undefined}
       />
+      {passport.kind === "operator" && <AntigravityUpdateNotice client={stats?.antigravity_client} />}
       <div className="app-grid">
         <Navigation view={view} principal={passport} onChange={goToView} onSignOut={signOut} />
         <main ref={mainRef} className="signal-main" id="main-content" tabIndex={-1} aria-label="Workspace content">

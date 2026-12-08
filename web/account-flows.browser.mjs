@@ -46,6 +46,9 @@ const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width
     const active = owned.filter(account => account.status === 'active');
     return { ...stats, total_accounts: active.length, active_accounts: active.length, accounts: active.map(account => probeAccountStats(account.id, account.provider)) };
   };
+  if (mode === 'antigravity-update') {
+    poolStats = { ...stats, total_accounts: 1, active_accounts: 1, accounts: [probeAccountStats('pool-antigravity', 'antigravity')], antigravity_client: { pinned_version: '1.5.26', pinned_cl: '1038183979', latest_version: '1.5.27', update_available: true, checked_at: '2026-09-04T11:00:00Z' } };
+  }
   if (mode === 'verify-probe') {
     adminRows = [probeAdminAccount('pool-codex', 'codex', true), probeAdminAccount('pool-xiaomi', 'xiaomi', false)];
     poolStats = { ...stats, total_accounts: 2, active_accounts: 2, accounts: [probeAccountStats('pool-codex', 'codex'), probeAccountStats('pool-xiaomi', 'xiaomi')] };
@@ -975,6 +978,39 @@ try {
     await page.select('.mobile-nav select', 'setup');
     await page.waitForFunction(() => document.activeElement?.id === 'main-content');
     assert.deepEqual(errors, []); await page.close();
+  });
+  await check('operator home warns about a newer Antigravity CLI and the notice fits', async () => {
+    for (const width of [390, 768, 1365]) {
+      const { page, errors } = await open('/?view=pulse', 'antigravity-update', { width, height: 900 }, '.signal-toast');
+      assert.match(await page.$eval('.signal-toast', el => el.textContent), /Antigravity CLI 1\.5\.27 is out/);
+      // The notice is fixed over the page: it must not widen the document,
+      // whatever the page underneath does at this width.
+      const widths = await page.evaluate(() => {
+        const withNotice = document.documentElement.scrollWidth;
+        const notice = document.querySelector('.signal-toast');
+        const marker = document.createComment('notice');
+        notice.replaceWith(marker);
+        const withoutNotice = document.documentElement.scrollWidth;
+        marker.replaceWith(notice);
+        return { withNotice, withoutNotice };
+      });
+      assert.equal(widths.withNotice, widths.withoutNotice, `Notice widens the page at ${width}px`);
+      const box = await page.$eval('.signal-toast', el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right }; });
+      assert.ok(box.left >= 0 && box.right <= width, `Notice leaves the viewport at ${width}px`);
+      await page.waitForFunction(() => document.querySelector('.signal-toast').getAnimations().every(animation => animation.playState === 'finished'));
+      const covers = await page.evaluate(() => {
+        const notice = document.querySelector('.signal-toast').getBoundingClientRect();
+        return [...document.querySelectorAll('.mobile-nav select, .signal-nav .nav-item, .command-rail button')].filter(control => {
+          const box = control.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && box.left < notice.right && box.right > notice.left && box.top < notice.bottom && box.bottom > notice.top;
+        }).length;
+      });
+      assert.equal(covers, 0, `Notice covers navigation at ${width}px`);
+      await page.screenshot({ path: `test-results/antigravity-update-${width}.png` });
+      await page.click('.signal-toast button');
+      await page.waitForFunction(() => !document.querySelector('.signal-toast'));
+      assert.deepEqual(errors, []); await page.close();
+    }
   });
   await check('sign-in renders and retains input on failure', async () => {
     const { page } = await open('/', 'signed-out');
