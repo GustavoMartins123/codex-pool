@@ -379,16 +379,39 @@ func derivedGeminiConversationID(path, userID string, object map[string]any) str
 	if seed == "" {
 		return ""
 	}
-	// agy sends each monitor evaluation as a fresh user turn containing a
-	// changing trajectory. It supplies the whole evaluation on every call.
-	model := antigravityModelFromGeminiPath(path)
-	if len(jsonvalue.Slice(request["contents"])) == 1 && request["tools"] == nil && request["systemInstruction"] == nil && request["system_instruction"] == nil {
-		if model == "gemini-4-hydrogen-sonar" || (model == "gemini-3.1-flash-lite-preview" && strings.HasPrefix(seed, "You are a safety and security rater overseeing Jetski,")) {
-			return ""
-		}
+	if antigravityOneShotRequest(antigravityModelFromGeminiPath(path), seed, request) {
+		return ""
 	}
 	sum := sha256.Sum256([]byte(userID + "\x00" + seed))
 	return "gemini-first-turn:" + hex.EncodeToString(sum[:16])
+}
+
+// antigravityOneShotRequest recognizes agy's background calls that are not
+// conversations: each is a single user turn without tools that carries
+// everything it needs, so it gets no conversation id and therefore no pins,
+// handoff state or signature replay.
+//   - Monitor evaluations send a changing trajectory each time, with no system
+//     instruction.
+//   - Conversation titles send the user's first message under a fixed title
+//     generator instruction. Without this, every new agy conversation also
+//     opened a second conversation for its title, with two pins of its own.
+func antigravityOneShotRequest(model, seed string, request map[string]any) bool {
+	if len(jsonvalue.Slice(request["contents"])) != 1 || request["tools"] != nil {
+		return false
+	}
+	system := jsonvalue.Map(request["systemInstruction"])
+	if system == nil {
+		system = jsonvalue.Map(request["system_instruction"])
+	}
+	if system == nil {
+		return model == "gemini-4-hydrogen-sonar" || (model == "gemini-3.1-flash-lite-preview" && strings.HasPrefix(seed, "You are a safety and security rater overseeing Jetski,"))
+	}
+	for _, rawPart := range jsonvalue.Slice(system["parts"]) {
+		if text := strings.TrimSpace(jsonvalue.String(jsonvalue.Map(rawPart)["text"])); text != "" {
+			return strings.HasPrefix(text, "You are a conversation title generator.")
+		}
+	}
+	return false
 }
 
 func antigravityDerivedUUID(namespace, seed string) string {
