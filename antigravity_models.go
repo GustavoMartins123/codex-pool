@@ -463,6 +463,35 @@ func (rt *antigravityRuntime) modelEnum(model string) string {
 	return rt.models.ModelEnum(model)
 }
 
+// MaxOutputTokens returns the minimum positive maxOutputTokens reported across
+// cached snapshots for model, or 0 when no snapshot reports a limit.
+func (r *antigravityModelRegistry) MaxOutputTokens(model string) int {
+	canonical, _ := r.Canonical(model)
+	if canonical == "" {
+		return 0
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	limit := 0
+	for _, snapshot := range r.accounts {
+		info, ok := snapshot.Models[canonical]
+		if !ok || info.MaxOutputTokens <= 0 {
+			continue
+		}
+		if limit == 0 || info.MaxOutputTokens < limit {
+			limit = info.MaxOutputTokens
+		}
+	}
+	return limit
+}
+
+func (rt *antigravityRuntime) modelMaxOutputTokens(model string) int {
+	if rt == nil || rt.models == nil {
+		return 0
+	}
+	return rt.models.MaxOutputTokens(model)
+}
+
 func (r *antigravityModelRegistry) Models(pool *poolState) []AntigravityCatalogModel {
 	r.mu.RLock()
 	snapshots := make(map[string]AntigravityAccountSnapshot, len(r.accounts))
