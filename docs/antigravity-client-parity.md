@@ -1,0 +1,138 @@
+# Antigravity client parity
+
+The pool talks to Google's Cloud Code Assist API on behalf of the Google
+accounts it holds. To that API, every request should look like it came from the
+official Antigravity CLI (`agy`). This document covers what the pool mirrors,
+what it leaves out on purpose, and how to move it to a new CLI version.
+
+## What the pool mirrors
+
+### Client identity
+
+Every Cloud Code Assist request carries the CLI's User-Agent:
+
+```
+antigravity/cli/<version> (aidev_client; os_type=linux; arch=amd64; cl=<changelist>; auth_method=consumer)
+```
+
+`<version>` and `<changelist>` are a pinned pair
+(`internal/antigravityversion/version.go`). The CLI's update manifest publishes
+the version but not the changelist, so the pool never bumps the version on its
+own: a new version with an old changelist would be a User-Agent that no real
+client sends. `ANTIGRAVITY_CLIENT_VERSION` and `ANTIGRAVITY_CLIENT_CL` override
+both values; set them together.
+
+### Connection
+
+- Each Google account gets its own connection pool, so two accounts never share
+  a TLS connection.
+- Connections negotiate **HTTP/1.1**. The CLI offers only `http/1.1` in its TLS
+  ALPN to `cloudcode-pa`, `aicode` and `www.googleapis.com`; it offers `h2` only
+  to its telemetry host.
+- The TLS ClientHello comes from Go's standard library, like the CLI's. With the
+  Go version in the `Dockerfile`, the pool offers the same cipher suites,
+  extensions, groups, signature algorithms and versions as the CLI. Older Go
+  releases lack the ML-DSA signature algorithms the CLI offers, so keep the
+  build toolchain current.
+
+### Generate requests
+
+The envelope matches the CLI's:
+
+```json
+{"model": "...", "project": "...", "requestId": "agent/<cascade>/<ms>/<trajectory>/<step>",
+ "userAgent": "antigravity", "requestType": "agent", "request": {...}}
+```
+
+The cascade and trajectory IDs are derived from the conversation, so they stay
+the same for every turn of a conversation. The request also carries the CLI's
+labels: `cascade_id`, `root_cascade_id`, `trajectory_id`,
+`trajectory_source=CORTEX_TRAJECTORY_SOURCE_CLI`, `last_step_index`,
+`request_id`, `model_enum` and the `used_*` model flags.
+
+The step values follow the CLI's trajectory:
+
+| Value | Rule |
+|---|---|
+| steps | one per content, except that a tool-result content counts one per `functionResponse` |
+| `requestId` step | `steps` |
+| `last_step_index` | `steps - 1` |
+| `request_id` label | `<trajectory>-<earlier generations>`, counting model contents that are not tool results |
+| retry of the same turn | one more step and a new timestamp; the generation count does not change |
+
+The body sent upstream also carries tool results as `role: "model"` contents,
+as the CLI sends them. The pool keeps the client's own history for its
+signature replay cache, so this rewrite applies only to the copy that goes on
+the wire.
+
+### Calls around generation
+
+- **`writeTrajectoryAcls`** runs once per account and trajectory, before the
+  first generate of that trajectory.
+- **Session start-up.** When an account starts a session, the pool sends the
+  calls the CLI makes when it starts, in the same order and grouping. A session
+  starts on the account's first use since the pool started, after 30 minutes
+  without use, and every 6 hours on an account in constant use. The calls are:
+  1. `userinfo`, `loadCodeAssist`
+  2. `retrieveUserQuotaSummary`, `fetchUserInfo`, `fetchAvailableModels`,
+     `fetchAdminControls`
+  3. `listExperiments`, `loadCodeAssist`
+  4. `fetchConfig` (twice), `userinfo`, `fetchUserInfo`
+  5. `loadCodeAssist`
+
+  Calls in the same group run concurrently. Responses are discarded. The whole
+  burst is bounded to 5 seconds, and a failure never blocks the generate that
+  follows. Set `ANTIGRAVITY_SESSION_BOOT=false` to turn it off.
+
+### State across restarts
+
+Conversation pins (which account serves a conversation), each account's last
+use and the `writeTrajectoryAcls` cache are saved to
+`<PROXY_DB_PATH>.session-state.json`. They are written every 30 seconds when
+something changed, and once more on shutdown. A restart therefore keeps a
+conversation on its account and does not repeat calls the CLI would not
+repeat. The file holds no credentials. Expired entries, and entries for
+accounts that are gone or disabled, are dropped when it is loaded.
+
+## What the pool does not mirror
+
+- **Telemetry.** The CLI sends usage events to `play.googleapis.com/log`
+  (Clearcut), authenticated with the account's own OAuth token. They carry
+  trajectory and cascade IDs, an installation ID and the CLI's internal
+  configuration, in internal protobuf schemas. Reproducing them faithfully would
+  mean rebuilding those schemas for every CLI version. Inconsistent fake
+  telemetry is worse than none, so the pool sends none.
+- **Content.** The system prompt and tool declarations are whatever the
+  calling client sends. When that client is not `agy`, they differ from the
+  CLI's.
+- **Behaviour.** Many accounts behind one IP, or several people sharing one
+  account, look different from a single person using the CLI, whatever the
+  wire looks like.
+
+## Moving to a new CLI version
+
+1. Install or update `agy` and read its version: `agy --version`.
+2. Read the changelist stamped into the binary:
+
+   ```bash
+   strings -n 6 "$(command -v agy)" | grep -oE "changelist [0-9]+ with baseline [0-9]+" | sort -u
+   ```
+
+   The first number is the `cl=` value. The updater keeps the previous binary
+   next to the new one (`agy.<n>.old`), which is a quick way to check that the
+   rule still gives the pair the pool already pins.
+3. Capture a few sessions of the official CLI and compare them with what the
+   pool sends. Run the CLI signed in with Google, not through the pool: unset
+   `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` and pass
+   `--settings '{"modelProvider":""}'`. Useful scenarios: start-up plus one
+   turn, several turns with `-c`, a turn with sequential tool calls, and a turn
+   with parallel tool calls.
+   - Headers and bodies: run the CLI behind an intercepting proxy such as
+     mitmproxy (`HTTPS_PROXY=http://127.0.0.1:<port>` and `SSL_CERT_FILE`
+     pointing at the proxy's CA certificate).
+   - TLS ClientHello and ALPN: a proxy changes neither, but you can check that
+     without one. The ClientHello is sent in clear, so tracing the CLI's socket
+     writes (for example with `strace -f -e trace=write,sendto -xx`) shows it
+     as the client builds it.
+4. Update `FallbackClientVersion` and `FallbackClientCL` together, and adjust
+   anything the capture shows has changed.
