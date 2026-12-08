@@ -2,6 +2,66 @@
 
 Formato por fase do roadmap (`codex-pool-roadmap.md`, local). Datas em UTC.
 
+## 2026-12-08 — Antigravity: paridade com o CLI 1.5.26 e estado de sessão persistente
+
+Uma captura do CLI oficial (`agy` 1.5.26) mostrou onde o tráfego do pool para
+o Cloud Code Assist ainda era diferente do tráfego do CLI.
+[docs/antigravity-client-parity.md](docs/antigravity-client-parity.md)
+descreve o resultado e o procedimento para trocar de versão.
+
+### Identidade e conexão
+- O par fixado de versão e changelist do CLI passa a ser `1.5.26` /
+  `1038183979`. O changelist sai do próprio binário
+  (`changelist N with baseline N`).
+- Cada conta usa a própria conexão em **HTTP/1.1**. O CLI só oferece
+  `http/1.1` no ALPN para os hosts da API; o pool negociava HTTP/2. O clone do
+  transporte agora fixa `Transport.Protocols`, que antes deixava o HTTP/2
+  passar mesmo com o ALPN restrito.
+- O build passa para o Go **1.27.4**. Com ele, o ClientHello TLS do pool fica
+  igual ao do CLI (o 1.26 não oferece as assinaturas ML-DSA). A 1.27.4, e não
+  a 1.27.1, por causa dos alertas do govulncheck na biblioteca padrão.
+
+### Requisições
+- `requestId` e os labels `last_step_index` / `request_id` seguem a contagem de
+  passos da trajetória do CLI: um passo por item de `contents`, um por
+  `functionResponse` nas respostas de ferramenta, e mais um a cada nova
+  tentativa do mesmo turno.
+- Respostas de ferramenta vão para o upstream como `role: "model"`, como o CLI
+  envia. O histórico guardado para o replay de assinaturas não muda.
+- Quando uma conta começa uma sessão, o pool repete as chamadas que o CLI faz
+  ao abrir (`userinfo`, `loadCodeAssist`, `fetchUserInfo`,
+  `fetchAdminControls`, `listExperiments`, `fetchConfig` e as de cota e
+  modelos), na mesma ordem. A sessão começa no primeiro uso da conta, depois de
+  30 min parada ou a cada 6 h de uso contínuo. Falha nessas chamadas não
+  bloqueia a geração. `ANTIGRAVITY_SESSION_BOOT=false` desliga.
+- Novas variáveis: `ANTIGRAVITY_CLIENT_CL` (junto com
+  `ANTIGRAVITY_CLIENT_VERSION`), `ANTIGRAVITY_SESSION_BOOT`,
+  `UPSTREAM_ANTIGRAVITY_AICODE_BASE` e `UPSTREAM_GOOGLE_USERINFO_URL`.
+
+### Estado entre reinícios
+- Pins de conversa, o último uso de cada conta e o cache de
+  `writeTrajectoryAcls` ficam em `<PROXY_DB_PATH>.session-state.json`. O
+  arquivo é gravado a cada 30 s quando algo muda e uma última vez no
+  desligamento. Um reinício não troca mais a conta de uma conversa em
+  andamento.
+- No carregamento, saem as entradas vencidas, com data no futuro ou de contas
+  removidas, mortas ou desativadas. Os pins passam pelos mesmos limites de cota
+  de um pin novo.
+
+### Limite de pins por principal
+- Com o limite de 128 pins cheio, a conversa nova não é mais recusada com
+  `429 conversation_pin_quota_exceeded`. Sai o pin usado há mais tempo do
+  **mesmo** principal. O `agy` abre uma conversa (dois pins) para cada título,
+  monitor e subagente, e um principal ativo chegava ao limite em poucas horas;
+  o CLI mostrava o 429 como "model unavailable". Pins de outros principais
+  nunca saem, e os limites de tamanho e de capacidade total continuam
+  recusando.
+
+### Fora do escopo
+- A telemetria do CLI (`play.googleapis.com/log`) não é reproduzida. Ela usa o
+  token OAuth da conta e schemas internos, e telemetria falsa e incoerente
+  seria pior do que nenhuma.
+
 ## 2026-12-05 — Z.ai: login OAuth com Project Access Token
 
 O Z.ai removeu o "Copy Secret" das chaves de API (ZCode v4). O login OAuth do

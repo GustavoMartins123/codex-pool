@@ -334,8 +334,19 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 				t.Fatalf("monitor %d: %d %s", i, resp.StatusCode, got)
 			}
 		}
+		// agy titles a new conversation with a one-shot call; it must not
+		// open a conversation of its own either.
+		for i := 0; i < 3; i++ {
+			body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"first message %d"}]}],"systemInstruction":{"parts":[{"text":"You are a conversation title generator. The message provided is a transcript of a USER's request."}]},"generationConfig":{"thinkingConfig":{}}}`, i)
+			resp := post("/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent", apiKey, body)
+			got, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 200 || !bytes.Contains(got, []byte("pool-ok")) {
+				t.Fatalf("title %d: %d %s", i, resp.StatusCode, got)
+			}
+		}
 		if got := slots(); got != maxPinsPerPrincipal {
-			t.Fatalf("monitors took slots: %d, want %d", got, maxPinsPerPrincipal)
+			t.Fatalf("monitors or titles took slots: %d, want %d", got, maxPinsPerPrincipal)
 		}
 		h.pool.mu.RLock()
 		oldest := h.pool.oldestPrincipalPinLocked(identity, "")
