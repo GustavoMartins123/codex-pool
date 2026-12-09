@@ -973,3 +973,56 @@ func TestAntigravitySessionIDsSpanTheSignedRange(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareAntigravitySendsTitleCallsAsCheckpoints(t *testing.T) {
+	rt := newAntigravityRuntime()
+	rt.models.ReplaceAccount("acct", AntigravityAccountSnapshot{FetchedAt: time.Now(), Models: map[string]AntigravityModelInfo{
+		"gemini-3.1-flash-lite": {ID: "gemini-3.1-flash-lite", MaxOutputTokens: 65535},
+		"gemini-3.5-flash-lite": {ID: "gemini-3.5-flash-lite", MaxOutputTokens: 65535},
+	}})
+	title := `{"contents":[{"role":"user","parts":[{"text":"Leia a.txt"}]}],"systemInstruction":{"parts":[{"text":"You are a conversation title generator. The message provided is a transcript of a USER's request."}]},"generationConfig":{"maxOutputTokens":256,"temperature":0.3,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}}}`
+	prepared, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent", []byte(title), "gemini-3.1-flash-lite", "aicode-consumers", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := decodeMap(t, prepared.Body)
+	if envelope["requestType"] != "checkpoint" || envelope["model"] != "gemini-3.5-flash-lite" || envelope["userAgent"] != "antigravity" || envelope["project"] != "aicode-consumers" {
+		t.Fatalf("checkpoint envelope = %#v", envelope)
+	}
+	if !regexp.MustCompile(`^checkpoint/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(jsonvalue.String(envelope["requestId"])) {
+		t.Fatalf("requestId = %q", envelope["requestId"])
+	}
+	request := jsonvalue.Map(envelope["request"])
+	if len(request) != 4 || request["labels"] != nil || request["tools"] != nil || !isAntigravitySessionID(jsonvalue.String(request["sessionId"])) {
+		t.Fatalf("checkpoint request = %#v", request)
+	}
+	config := jsonvalue.Map(request["generationConfig"])
+	thinking := jsonvalue.Map(config["thinkingConfig"])
+	if len(config) != 1 || len(thinking) != 2 || thinking["thinkingLevel"] != "LOW" || thinking["includeThoughts"] != true {
+		t.Fatalf("checkpoint generationConfig = %#v", config)
+	}
+	if jsonvalue.Map(request["systemInstruction"])["role"] != "user" {
+		t.Fatalf("checkpoint system instruction = %#v", request["systemInstruction"])
+	}
+	if prepared.UpstreamModel != "gemini-3.5-flash-lite" || prepared.TrajectoryID != "" {
+		t.Fatalf("prepared model=%q trajectory=%q", prepared.UpstreamModel, prepared.TrajectoryID)
+	}
+	if wireBody := antigravityWireBody(prepared.Body, time.Now(), 0); !bytes.Equal(wireBody, prepared.Body) {
+		t.Fatal("the agent wire rewrite touched a checkpoint")
+	}
+
+	// Without the CLI's title model in the catalog the requested model stays.
+	bare := newAntigravityRuntime()
+	bare.models.ReplaceAccount("acct", AntigravityAccountSnapshot{FetchedAt: time.Now(), Models: map[string]AntigravityModelInfo{"gemini-3.1-flash-lite": {ID: "gemini-3.1-flash-lite"}}})
+	fallback, err := prepareAntigravityRequest(bare, "/v1beta/models/gemini-3.1-flash-lite-preview:streamGenerateContent", []byte(title), "gemini-3.1-flash-lite", "aicode-consumers", "")
+	if err != nil || decodeMap(t, fallback.Body)["model"] != "gemini-3.1-flash-lite" {
+		t.Fatalf("fallback model: %v %s", err, fallback.Body)
+	}
+
+	// An agent turn under another instruction stays an agent call.
+	agent := strings.Replace(title, "You are a conversation title generator.", "You are Antigravity.", 1)
+	agentPrepared, err := prepareAntigravityRequest(rt, "/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent", []byte(agent), "gemini-3.1-flash-lite", "aicode-consumers", "conv")
+	if err != nil || decodeMap(t, agentPrepared.Body)["requestType"] != "agent" {
+		t.Fatalf("agent turn: %v %s", err, agentPrepared.Body)
+	}
+}
