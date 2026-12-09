@@ -872,3 +872,53 @@ func TestAntigravityOneShotRequestRecognizesAgyBackgroundCalls(t *testing.T) {
 		t.Fatalf("title request got conversation id %q", got)
 	}
 }
+
+func TestPrepareAntigravitySendsTheCatalogThinkingLevelLikeAgy(t *testing.T) {
+	rt := newAntigravityRuntime()
+	catalog := map[string]AntigravityModelInfo{}
+	for model, level := range map[string]string{
+		"gemini-4-carbon-low": "1", "gemini-4-neon-medium": "2", "gemini-4-hydrogen-high": "3", "gemini-4-neon-xhigh": "100",
+		"claude-sonnet-5-5-high": "3", "gemini-3.8-flash-high": "",
+	} {
+		raw := map[string]json.RawMessage{}
+		if level != "" {
+			raw["thinkingLevel"] = json.RawMessage(level)
+		}
+		catalog[model] = AntigravityModelInfo{ID: model, Raw: raw}
+	}
+	rt.models.ReplaceAccount("acct", AntigravityAccountSnapshot{FetchedAt: time.Now(), Models: catalog})
+
+	thinking := func(model, body string) map[string]any {
+		t.Helper()
+		prepared, err := prepareAntigravityRequest(rt, "/v1beta/models/"+model+":streamGenerateContent", []byte(body), model, "aicode-consumers", "conv-thinking")
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := jsonvalue.Map(jsonvalue.Map(decodeMap(t, prepared.Body)["request"])["generationConfig"])
+		return jsonvalue.Map(config["thinkingConfig"])
+	}
+	turn := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"xhigh","thinkingBudget":2048}}}`
+	for model, want := range map[string]any{
+		"gemini-4-carbon-low": "LOW", "gemini-4-neon-medium": "MEDIUM", "gemini-4-hydrogen-high": "HIGH", "gemini-4-neon-xhigh": float64(100),
+	} {
+		got := thinking(model, turn)
+		if got["thinkingLevel"] != want || got["includeThoughts"] != true {
+			t.Fatalf("%s thinkingConfig = %#v, want level %#v with thoughts", model, got, want)
+		}
+		if _, ok := got["thinkingBudget"]; ok {
+			t.Fatalf("%s kept thinkingBudget next to the level: %#v", model, got)
+		}
+	}
+	if got := thinking("gemini-4-neon-xhigh", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`); got["thinkingLevel"] != float64(100) || got["includeThoughts"] != true {
+		t.Fatalf("a request without generationConfig got %#v", got)
+	}
+	if got := thinking("gemini-4-neon-xhigh", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":false}}}`); got["includeThoughts"] != false {
+		t.Fatalf("an explicit includeThoughts=false was overridden: %#v", got)
+	}
+	if got := thinking("gemini-3.8-flash-high", turn); got["thinkingLevel"] != "xhigh" || got["thinkingBudget"] != float64(2048) {
+		t.Fatalf("a model without a catalog level lost the client's config: %#v", got)
+	}
+	if got := thinking("claude-sonnet-5-5-high", turn); got["thinkingLevel"] != "xhigh" {
+		t.Fatalf("a Claude model got the catalog level: %#v", got)
+	}
+}
