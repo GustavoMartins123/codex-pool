@@ -302,6 +302,16 @@ export async function verifyAccount(accountID: string) {
   }));
 }
 
+// An empty sharing records the account's own plan.
+export async function setAccountPlanSharing(accountID: string, sharing: "family" | "") {
+  return decode<{ account_id: string; plan_sharing: string }>(await fetch(`/api/account-table/${encodeURIComponent(accountID)}/plan-sharing`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
+    body: JSON.stringify({ sharing }),
+  }));
+}
+
 export async function verifyAllAccounts() {
   const result = await decode<{ accounts: AccountVerifyResult[] }>(await fetch("/api/account-table/verify", {
     method: "POST",

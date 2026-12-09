@@ -106,6 +106,8 @@ export interface AccountStats {
   id: string;
   type: Provider | string;
   plan_type: string;
+  plan_name?: string;
+  plan_sharing?: string;
   reset_windows: ResetWindowPolicy;
   status: "healthy" | "degraded" | "cooldown" | "verification_required" | "needs_login" | "dead";
   needs_login?: boolean;
@@ -370,6 +372,8 @@ export interface AdminAccount {
   shared_by?: string;
   type: Provider | string;
   plan_type: string;
+  plan_name?: string;
+  plan_sharing?: string;
   email?: string;
   workspace_id?: string;
   workspace_name?: string;

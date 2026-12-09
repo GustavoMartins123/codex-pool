@@ -1,4 +1,6 @@
 import { consumeResetCredit, deleteAccount, exportAccounts, importAccounts, mutateAccount, reloadAccounts, verifyAccount, verifyAllAccounts, type AccountVerifyResult } from "../api";
+import { PlanSharingControl } from "../components/PlanSharingControl";
+import { familyPlan, planLabel } from "../planDisplay";
 import { AccountContribution } from "../components/AccountContribution";
 import { AccountGovernance } from "../components/AccountGovernance";
 import { AccountShare, SharedWithMe } from "../components/AccountShare";
@@ -211,9 +213,9 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
           selectAccount(rowID);
         }}
         style={{ "--provider": provider.color, ...(stripe ? { "--workspace": stripe } : {}) } as CSSProperties}
-        aria-label={`Open ${provider.label} ${account.plan_type || "account"} details`}
+        aria-label={`Open ${provider.label} ${planLabel(account)}${familyPlan(account) ? " family plan" : ""} details`}
       >
-        <span className="account-identity"><i className="provider-mark" aria-hidden="true" /><b>{provider.label}</b><small><em>{account.plan_type || "unknown plan"}</em><span>{adminMatch?.id ?? account.id}</span>{!inGroup && adminMatch?.workspace_name && <span className="workspace-chip">{adminMatch.workspace_name}</span>}</small></span>
+        <span className="account-identity"><i className="provider-mark" aria-hidden="true" /><b>{provider.label}</b><small><em>{planLabel(account)}</em>{familyPlan(account) && <span className="plan-chip">Family</span>}<span>{adminMatch?.id ?? account.id}</span>{!inGroup && adminMatch?.workspace_name && <span className="workspace-chip">{adminMatch.workspace_name}</span>}</small></span>
         <span className={`state ${account.status}`} data-label="State">{account.status === "dead" ? "offline" : account.status === "verification_required" ? "revalidation" : account.status === "needs_login" ? "relogin" : account.status}</span>
         <span className="account-pace" data-label="Weekly pace"><WeeklyPace account={focusedQuotaAccount(account)} /></span>
         <span className="account-windows" data-label="Reset windows">
@@ -464,7 +466,10 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
               <>
                 <span className="inspector-code">Account details</span>
                 <h2 id="account-inspector-title">{selectedAdmin?.id ?? selectedAccount.id}</h2>
-                <div className="inspector-provider" style={{ color: providerDisplay(selectedAccount.type).color }}>{providerDisplay(selectedAccount.type).label} · {selectedAccount.plan_type}</div>
+                <div className="inspector-provider" style={{ color: providerDisplay(selectedAccount.type).color }}>{providerDisplay(selectedAccount.type).label} · {planLabel(selectedAccount)}{familyPlan(selectedAccount) && <span className="plan-chip">Family plan</span>}</div>
+                {selectedAdmin?.can_manage && selectedAccount.type === "antigravity" && (
+                  <PlanSharingControl key={`plan-sharing:${selectedAdmin.id}`} accountID={selectedAdmin.id} sharing={selectedAdmin.plan_sharing} onChanged={onAccountsChanged} />
+                )}
                 {selectedAdmin?.workspace_id && (
                   <section className="inspector-workspace" aria-label="Workspace" style={{ "--workspace": workspaceColor(selectedAdmin.workspace_color) ?? "var(--rule)" } as CSSProperties}>
                     <header><span>Workspace</span><strong>{workspaceDisplayName(selectedAdmin.workspace_id, selectedAdmin.workspace_name)}</strong></header>
