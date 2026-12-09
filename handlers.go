@@ -338,6 +338,8 @@ func copyAccountFileState(existing, loaded *Account) {
 	existing.codex.AccountID = loaded.codex.AccountID
 	existing.codex.IDTokenChatGPTAccountID = loaded.codex.IDTokenChatGPTAccountID
 	existing.PlanType = loaded.PlanType
+	existing.PlanName = loaded.PlanName
+	existing.PlanSharing = loaded.PlanSharing
 	existing.RateLimitTier = loaded.RateLimitTier
 	existing.MonthlyCost = loaded.MonthlyCost
 	existing.DailyTokenLimit = loaded.DailyTokenLimit

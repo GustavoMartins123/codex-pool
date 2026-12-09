@@ -45,6 +45,8 @@ type Account struct {
 	RefreshToken    string
 	IDToken         string
 	PlanType        string
+	PlanName        string // provider display name for PlanType, e.g. "Google AI Ultra"
+	PlanSharing     string // "family" when someone else's Google One family plan covers it; set by the operator
 	RateLimitTier   string
 	PlanCheckedAt   time.Time
 	planQuotaShape  string // Antigravity quota windows at the last plan check

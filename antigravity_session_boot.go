@@ -85,10 +85,14 @@ func (h *proxyHandler) ensureAntigravitySessionBoot(ctx context.Context, account
 	}
 	bootCtx, cancel := context.WithTimeout(ctx, antigravitySessionBootTimeout)
 	defer cancel()
+	rt := h.pool.antigravity
 	boot := antigravitySessionBoot{
 		transport: transport, provider: provider, account: account,
 		daily: provider.dailyBase, aicode: h.cfg.antigravityAICodeBase, userInfo: h.cfg.googleUserInfoURL,
 		project: projectID,
+		// The burst already asks loadCodeAssist for the plan; keeping its
+		// answer refreshes the plan of accounts whose periodic sync is idle.
+		onLoadCodeAssist: func(root map[string]any) { updateAntigravityPlan(rt, account, root) },
 	}
 	boot.run(bootCtx)
 	state.at = time.Now()
@@ -102,13 +106,19 @@ type antigravitySessionBoot struct {
 	aicode    *url.URL
 	userInfo  *url.URL
 	project   string
+
+	onLoadCodeAssist func(map[string]any)
 }
 
 // run sends agy's start-up calls in its order; calls agy overlaps run
 // together, and each group starts once the previous one has answered.
 func (b antigravitySessionBoot) run(ctx context.Context) {
 	loadCodeAssist := func() {
-		b.internal(ctx, "loadCodeAssist", map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}})
+		body := b.internal(ctx, "loadCodeAssist", map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}})
+		var root map[string]any
+		if b.onLoadCodeAssist != nil && json.Unmarshal(body, &root) == nil {
+			b.onLoadCodeAssist(root)
+		}
 	}
 	project := func(method string) func() {
 		return func() { b.internal(ctx, method, map[string]any{"project": b.project}) }
@@ -136,19 +146,19 @@ func (b antigravitySessionBoot) run(ctx context.Context) {
 	}
 }
 
-func (b antigravitySessionBoot) internal(ctx context.Context, method string, payload map[string]any) {
+func (b antigravitySessionBoot) internal(ctx context.Context, method string, payload map[string]any) []byte {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return
+		return nil
 	}
 	u := *b.daily
 	u.Path = singleJoin(u.Path, "/v1internal:"+method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return
+		return nil
 	}
 	b.provider.SetAuthHeaders(req, b.account)
-	b.send(req)
+	return b.send(req)
 }
 
 // fetchUserInfoProfile reads the Google profile the way agy's OAuth client
@@ -184,11 +194,16 @@ func (b antigravitySessionBoot) fetchConfig(ctx context.Context) func() {
 	}
 }
 
-func (b antigravitySessionBoot) send(req *http.Request) {
+// send returns the body of a 2xx answer, up to 1 MiB, and nil otherwise.
+func (b antigravitySessionBoot) send(req *http.Request) []byte {
 	resp, err := b.transport.RoundTrip(req)
 	if err != nil {
-		return
+		return nil
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	_ = resp.Body.Close()
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	return body
 }

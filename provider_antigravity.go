@@ -77,6 +77,8 @@ func (p *AntigravityProvider) LoadAccount(name, path string, data []byte) (*Acco
 		AccessToken:       auth.AccessToken,
 		RefreshToken:      auth.RefreshToken,
 		PlanType:          auth.PlanType,
+		PlanName:          auth.PlanName,
+		PlanSharing:       auth.PlanSharing,
 		Email:             auth.Email,
 		google:            googleAccountState{ProjectID: auth.ProjectID, ModelRateLimits: make(map[string]time.Time)},
 		Disabled:          auth.Disabled,
@@ -341,6 +343,13 @@ func saveAntigravityAccount(rt *antigravityRuntime, acc *Account) error {
 	root["email"] = acc.Email
 	root["project_id"] = acc.google.ProjectID
 	root["plan_type"] = acc.PlanType
+	for key, value := range map[string]string{"plan_name": acc.PlanName, "plan_sharing": acc.PlanSharing} {
+		if value != "" {
+			root[key] = value
+		} else {
+			delete(root, key)
+		}
+	}
 	root["disabled"] = acc.Disabled
 	root["dead"] = acc.Dead
 	root["needs_verification"] = acc.NeedsVerification
