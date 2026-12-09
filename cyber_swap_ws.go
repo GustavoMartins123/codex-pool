@@ -424,6 +424,15 @@ func (s *codexRelayState) forwardCyberPolicy(frame []byte) {
 	}
 }
 
+// relayContextPinger pings with its own context instead of the caller's, so
+// a ping outlives the cancellation of the round that started it.
+type relayContextPinger struct {
+	pinger wslifecycle.Pinger
+	ctx    context.Context
+}
+
+func (p relayContextPinger) Ping(context.Context) error { return p.pinger.Ping(p.ctx) }
+
 // relayOnce runs one bidirectional round between the client and the
 // current upstream, then returns. The reader goroutines (clientCh,
 // upstreamCh) outlive the round so the client conn survives a swap.
@@ -433,7 +442,10 @@ func (s *codexRelayState) relayOnce() error {
 	roundCtx, roundCancel := context.WithCancel(s.ctx)
 	defer roundCancel()
 
-	upstreamHeartbeatErr, stopUpstreamHeartbeat := wslifecycle.StartHeartbeat(roundCtx, upstreamWriter, s.opts.DownstreamHeartbeatInterval, "upstream")
+	// The round still stops the heartbeat, but each ping writes under the
+	// relay context: cancelling roundCtx while a ping frame is being written
+	// would close an upstream the relay keeps using after a failed swap.
+	upstreamHeartbeatErr, stopUpstreamHeartbeat := wslifecycle.StartHeartbeat(roundCtx, relayContextPinger{pinger: upstreamWriter, ctx: s.ctx}, s.opts.DownstreamHeartbeatInterval, "upstream")
 	defer stopUpstreamHeartbeat()
 
 	upstreamErrCh := make(chan error, 1)
