@@ -26,6 +26,7 @@ func TestNativeContextWSSwap(t *testing.T) {
 		{"register swap", false, false},
 		{"nested swap", false, true},
 		{"revalidate source", true, true},
+		{"revalidate source with heartbeats", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			revoke := tc.revoke
@@ -86,6 +87,11 @@ func TestNativeContextWSSwap(t *testing.T) {
 			defer upstream.Close()
 			h, proxy := contextProxyFixture(t, upstream.URL, a, b)
 			h.cfg.websocketReadLimit = 4 << 20
+			if strings.HasSuffix(tc.name, "with heartbeats") {
+				// Ping the upstream constantly so a round can end while a
+				// ping frame is being written.
+				h.cfg.websocketHeartbeatInterval = time.Millisecond
+			}
 			h.pool.pin(contextProxySession, a.ID)
 			nativeBody := []byte(`{"context":{"session_id":"` + contextProxySession + `","current_agent_name":"/root"}}`)
 			status, body := contextProxyCall(t, proxy, http.MethodPost, "/alpha/notes/v2/read_file", "context-user", nativeBody, nil)
