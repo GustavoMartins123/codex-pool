@@ -164,6 +164,9 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 	prepared, err := prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
 		lowerModel := strings.ToLower(upstreamModel)
 		normalizeAntigravityMaxOutputTokens(rt, upstreamModel, gemini)
+		if !strings.Contains(lowerModel, "claude") {
+			applyAntigravityCatalogThinkingLevel(gemini, rt.modelThinkingLevel(upstreamModel))
+		}
 		requestType := "agent"
 		if strings.Contains(lowerModel, "image") {
 			requestType = "image_gen"
@@ -261,6 +264,47 @@ func normalizeAntigravityMaxOutputTokens(rt *antigravityRuntime, upstreamModel s
 				delete(generationConfig, "maxOutputTokens")
 			}
 		}
+	}
+}
+
+// applyAntigravityCatalogThinkingLevel sends the thinking level the catalog
+// assigns to the model, as the official CLI does: the model id already names
+// the tier (gemini-4-neon-xhigh), and agy sends that model's catalog level
+// whatever level the user asked for. It drops thinkingBudget, which agy never
+// sends next to a level, and keeps includeThoughts on unless the client
+// turned it off. A model without a catalog level keeps the client's config.
+func applyAntigravityCatalogThinkingLevel(gemini map[string]any, level int) {
+	if level <= 0 {
+		return
+	}
+	config := jsonvalue.Map(gemini["generationConfig"])
+	if config == nil {
+		config = make(map[string]any)
+		gemini["generationConfig"] = config
+	}
+	thinking := jsonvalue.Map(config["thinkingConfig"])
+	includeThoughts := true
+	if value, ok := thinking["includeThoughts"].(bool); ok && !value {
+		includeThoughts = false
+	}
+	config["thinkingConfig"] = map[string]any{"includeThoughts": includeThoughts, "thinkingLevel": antigravityWireThinkingLevel(level)}
+}
+
+// antigravityWireThinkingLevel encodes a catalog thinking level the way the
+// CLI's protobuf JSON does: levels its enum names travel as names, others
+// (the extra-high tiers' 100) as numbers. Captured from agy 1.5.27:
+// gemini-4-carbon-low sends "LOW", gemini-4-neon-medium "MEDIUM",
+// gemini-4-hydrogen-high "HIGH" and gemini-4-neon-xhigh 100.
+func antigravityWireThinkingLevel(level int) any {
+	switch level {
+	case 1:
+		return "LOW"
+	case 2:
+		return "MEDIUM"
+	case 3:
+		return "HIGH"
+	default:
+		return level
 	}
 }
 
