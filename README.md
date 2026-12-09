@@ -198,20 +198,11 @@ agy -p "Reply with exactly: pool-ok" --model gemini-3.8-flash-high --output-form
 
 To disconnect a client and restore the default Google sign-in, delete the `Antigravity Pool Configuration` block from `~/.zshrc`/`~/.bashrc` (Windows: clear the user-scope variables with `[Environment]::SetEnvironmentVariable('GEMINI_API_KEY', $null, 'User')` and the same for `GOOGLE_GEMINI_BASE_URL`), then remove `modelProvider` from `~/.gemini/antigravity-cli/settings.json`.
 
-To keep `agy` on its default Google sign-in and reach the pool through a separate command, do not run the setup script. Store the pool key in a file only that command reads, and select Gemini API key mode for that invocation alone:
+To keep `agy` on its default Google sign-in and reach the pool through a separate command, open "Keep agy on its Google sign-in" on the Setup page instead of running the main setup command. It installs `agy-pool` (`~/.local/bin/agy-pool` on macOS and Linux, `agy-pool.cmd` next to `agy` on Windows):
 ```bash
-# ~/.config/codex-pool/agy.env (chmod 600)
-GEMINI_API_KEY="AIzaSy-pool-..."
-GOOGLE_GEMINI_BASE_URL="https://pool.example.com"
+curl -sL "https://pool.example.com/setup/antigravity/<one-time link>?mode=command" | bash
 ```
-```bash
-#!/usr/bin/env bash
-# ~/.local/bin/agy-pool
-set -euo pipefail
-set -a; . "$HOME/.config/codex-pool/agy.env"; set +a
-exec agy --settings '{"modelProvider":"gemini"}' "$@"
-```
-`--settings` applies to that session only, so `settings.json` and plain `agy` stay as they are. To rotate the key, download a new client config and replace `GEMINI_API_KEY` in the env file.
+The pool key goes to `~/.config/codex-pool/agy.env` (mode 600 on Unix), and Gemini API key mode goes to `~/.config/codex-pool/agy-settings.json`. `agy-pool` loads the key and runs `agy --settings ~/.config/codex-pool/agy-settings.json`, which applies to that session only, so `settings.json`, the shell profiles and plain `agy` stay as they are. To rotate the key, run the command again with a new link. If an earlier setup already pointed `agy` at the pool, the installer says so; remove that configuration as described above to give `agy` its Google sign-in back.
 
 **Google Antigravity account**: open the dashboard, choose "Contribute an account", then press "Google Antigravity". The popup completes the callback automatically. Pasting the callback URL remains available when popups are blocked.
 
