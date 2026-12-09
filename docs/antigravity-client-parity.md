@@ -25,7 +25,9 @@ both values; set them together.
 ### Connection
 
 - Each Google account gets its own connection pool, so two accounts never share
-  a TLS connection.
+  a TLS connection. That covers every Antigravity call: generation, sync, plan
+  checks, token refresh, verify, and a new account's sign-in, which gets a
+  pool of its own because the account has no id until Google names its email.
 - Connections negotiate **HTTP/1.1**. The CLI offers only `http/1.1` in its TLS
   ALPN to `cloudcode-pa`, `aicode` and `www.googleapis.com`; it offers `h2` only
   to its telemetry host.
