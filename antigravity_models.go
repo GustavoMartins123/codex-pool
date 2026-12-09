@@ -465,6 +465,42 @@ func (rt *antigravityRuntime) modelEnum(model string) string {
 	return rt.models.ModelEnum(model)
 }
 
+// ThinkingLevel returns the thinking level fetchAvailableModels assigns to
+// model (1 low, 2 medium, 3 high, 100 for the extra-high tiers), or 0 when no
+// cached snapshot reports one.
+func (r *antigravityModelRegistry) ThinkingLevel(model string) int {
+	canonical, _ := r.Canonical(model)
+	if canonical == "" {
+		return 0
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	accountIDs := make([]string, 0, len(r.accounts))
+	for id := range r.accounts {
+		accountIDs = append(accountIDs, id)
+	}
+	sort.Strings(accountIDs)
+	for _, id := range accountIDs {
+		info, ok := r.accounts[id].Models[canonical]
+		if !ok {
+			continue
+		}
+		var level int
+		decodeRaw(info.Raw, "thinkingLevel", &level)
+		if level > 0 {
+			return level
+		}
+	}
+	return 0
+}
+
+func (rt *antigravityRuntime) modelThinkingLevel(model string) int {
+	if rt == nil || rt.models == nil {
+		return 0
+	}
+	return rt.models.ThinkingLevel(model)
+}
+
 // MaxOutputTokens returns the minimum positive maxOutputTokens reported across
 // cached snapshots for model, or 0 when no snapshot reports a limit.
 func (r *antigravityModelRegistry) MaxOutputTokens(model string) int {
