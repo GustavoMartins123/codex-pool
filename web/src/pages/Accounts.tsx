@@ -390,6 +390,31 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
     }
   };
 
+  // Google finishes an account verification in its own tab, often with just a
+  // fresh sign-in ("auth successful"), and nothing tells the pool. The account
+  // stays marked until a check succeeds, and idle accounts are never checked
+  // on their own, so check it again once the operator comes back to this tab.
+  const pendingVerification = useRef<string | null>(null);
+  const verifyAccessRef = useRef(verifyAccess);
+  verifyAccessRef.current = verifyAccess;
+  useEffect(() => {
+    const recheck = () => {
+      const accountID = pendingVerification.current;
+      if (!accountID || document.visibilityState === "hidden") return;
+      pendingVerification.current = null;
+      void verifyAccessRef.current(accountID);
+    };
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
+    };
+  }, []);
+  const awaitVerification = (accountID: string, canVerify: boolean) => {
+    if (canVerify) pendingVerification.current = accountID;
+  };
+
   const verifyAll = async () => {
     setVerifying("all");
     setMessage(null);
@@ -545,7 +570,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                       <div className={classNames("verify-result", selectedVerifyResult.status)} role="status">
                         <b>{VERIFY_STATUS_LABELS[selectedVerifyResult.status] ?? selectedVerifyResult.status}</b>
                         {selectedVerifyResult.detail && <span>{selectedVerifyResult.detail}</span>}
-                        {selectedVerifyLink && <a href={selectedVerifyLink} target="_blank" rel="noreferrer">{selectedVerifyResult.status === "banned" ? "Open appeal form" : "Open verification"}</a>}
+                        {selectedVerifyLink && <a href={selectedVerifyLink} target="_blank" rel="noreferrer" onClick={() => awaitVerification(selectedAdmin.id, selectedAdmin.can_verify)}>{selectedVerifyResult.status === "banned" ? "Open appeal form" : "Open verification"}</a>}
                         <small>Checked {new Date(selectedVerifyResult.checked_at).toLocaleString()}</small>
                       </div>
                     )}
@@ -556,12 +581,12 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
                     {selectedAdmin.owned && !operator && <OwnedAccountOperatorAccess key={`operator-access:${selectedAdmin.id}`} provider={selectedAccount.type} id={selectedAdmin.id} />}
                     {selectedAdmin.can_manage && selectedAccount.type === "qwen" && <QwenCreditManager key={`qwen-credits:${selectedAdmin.id}`} id={selectedAdmin.id} onChanged={onAccountsChanged} />}
                     {selectedAccount.type === "zai" && zaiAccountSummary(selectedAdmin) && <p className="account-identity-hint">{zaiAccountSummary(selectedAdmin)}{zaiAccountHint(selectedAdmin) ? ` · ${zaiAccountHint(selectedAdmin)}` : ""}</p>}
-                    {selectedAdmin.email && <p className="account-identity-hint">{accountEmailLabel(selectedAccount.type)}: {selectedAdmin.email}{selectedAccount.type === "antigravity" && selectedVerificationURL ? " · finish the phone verification on this account, then relogin" : ""}</p>}
+                    {selectedAdmin.email && <p className="account-identity-hint">{accountEmailLabel(selectedAccount.type)}: {selectedAdmin.email}{selectedAccount.type === "antigravity" && selectedVerificationURL ? " · complete Google's verification for this account; the pool checks it again when you come back to this tab" : ""}</p>}
                     {selectedAdmin.can_manage && <div className="operator-actions">
                       {toggleAction && <button disabled={busy} className={isArmedAccountAction(action, selectedAdmin.id, toggleAction) ? "confirm" : ""} onClick={() => perform(toggleAction)}>{isArmedAccountAction(action, selectedAdmin.id, toggleAction) ? `Confirm ${selectedAdmin.disabled ? "enable" : "disable"}` : selectedAdmin.disabled ? "Enable account" : "Disable account"}</button>}
                       <button disabled={busy || !selectedAdmin.dead} className={isArmedAccountAction(action, selectedAdmin.id, "resurrect") ? "confirm" : ""} onClick={() => perform("resurrect")}>{isArmedAccountAction(action, selectedAdmin.id, "resurrect") ? "Confirm restore" : "Restore offline account"}</button>
                       <button disabled={busy} className={isArmedAccountAction(action, selectedAdmin.id, "refresh") ? "confirm" : ""} onClick={() => perform("refresh")}>{isArmedAccountAction(action, selectedAdmin.id, "refresh") ? "Confirm refresh" : "Refresh credentials"}</button>
-                      {selectedAccount.type === "antigravity" && selectedVerificationURL && <a className="verification-link" href={selectedVerificationURL} target="_blank" rel="noreferrer" title={selectedAdmin.email ? `Google verification pinned to ${selectedAdmin.email}. If that account is not signed in here, Google will ask for its password instead of reusing another account in the browser.` : "Open the Google verification flow."}>{selectedAdmin.email ? `Verify ${selectedAdmin.email}` : "Open Google verification"}</a>}
+                      {selectedAccount.type === "antigravity" && selectedVerificationURL && <a className="verification-link" href={selectedVerificationURL} target="_blank" rel="noreferrer" onClick={() => awaitVerification(selectedAdmin.id, selectedAdmin.can_verify)} title={selectedAdmin.email ? `Google verification pinned to ${selectedAdmin.email}. If that account is not signed in here, Google will ask for its password instead of reusing another account in the browser.` : "Open the Google verification flow."}>{selectedAdmin.email ? `Verify ${selectedAdmin.email}` : "Open Google verification"}</a>}
                       {(selectedAccount.type === "codex" || selectedAccount.type === "claude" || selectedAccount.type === "antigravity" || (selectedAccount.type === "zai" && zaiCanRelogin(selectedAdmin))) && <button disabled={busy} onClick={() => { setReloginAccountID(selectedAdmin.id); setReloginProvider(selectedAccount.type === "antigravity" ? "antigravity" : selectedAccount.type === "claude" ? "claude" : selectedAccount.type === "zai" ? "zai" : "codex"); setContributing(true); }}>{selectedAdmin.awaiting_login ? "Sign in" : selectedAccount.type === "antigravity" ? "Relogin / revalidate" : "Relogin account"}</button>}
                       {selectedAdmin.can_verify && <button disabled={busy || verifying !== null} onClick={() => verifyAccess(selectedAdmin.id)} title="Probe the provider for bans or lost access. No generation cost.">{verifying === selectedAdmin.id ? "Verifying…" : "Verify access"}</button>}
                       <button disabled={busy} className={classNames("danger-action", isArmedAccountAction(action, selectedAdmin.id, "delete") && "confirm")} onClick={() => perform("delete")} title="Permanently removes the credential, access grants and stored usage for this account.">{isArmedAccountAction(action, selectedAdmin.id, "delete") ? "Confirm delete" : "Delete account"}</button>
