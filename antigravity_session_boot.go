@@ -13,7 +13,7 @@ import (
 )
 
 // agy makes a fixed burst of calls every time it starts, before its first
-// generate: the Google profile, the Code Assist tier, user info, admin
+// generate: the Google profile and its picture, the Code Assist tier, user info, admin
 // controls, experiments and the aicode config. An account that only ever
 // generated would be a client that never starts, so the pool replays that
 // burst when an account begins what agy would see as a new CLI session: its
@@ -173,8 +173,28 @@ func (b antigravitySessionBoot) fetchUserInfoProfile(ctx context.Context) func()
 			return
 		}
 		req.Header.Set("Authorization", "Bearer "+b.account.AccessToken)
-		b.send(req)
+		var profile struct {
+			Picture string `json:"picture"`
+		}
+		if json.Unmarshal(b.send(req), &profile) == nil {
+			b.fetchAvatar(ctx, profile.Picture)
+		}
 	}
+}
+
+// fetchAvatar downloads the profile picture right after userinfo, as agy does
+// to show the account: a plain GET of the picture URL, without credentials.
+// Only Google's profile image host is fetched.
+func (b antigravitySessionBoot) fetchAvatar(ctx context.Context, picture string) {
+	u, err := url.Parse(strings.TrimSpace(picture))
+	if err != nil || u.Scheme != "https" || !(u.Host == "googleusercontent.com" || strings.HasSuffix(u.Host, ".googleusercontent.com")) {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return
+	}
+	b.send(req)
 }
 
 func (b antigravitySessionBoot) fetchConfig(ctx context.Context) func() {
