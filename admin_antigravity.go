@@ -29,6 +29,7 @@ import (
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
 	"codex-pool-proxy/internal/routing"
+	"codex-pool-proxy/internal/transport"
 )
 
 const (
@@ -572,15 +573,20 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 		h.logins.antigravity.fail(session, err.Error())
 		return "", err
 	}
-	token, err := h.exchangeAntigravityCode(ctx, code, session.Verifier, session.RedirectURI)
+	// The whole sign-in, from the code exchange to the first model fetch, uses
+	// one connection pool of its own over HTTP/1.1, as the official CLI does,
+	// so a new account never shares a connection with another account.
+	loginTransport, closeLoginTransport := h.antigravityLoginTransport()
+	defer closeLoginTransport()
+	token, err := h.exchangeAntigravityCode(ctx, loginTransport, code, session.Verifier, session.RedirectURI)
 	if err != nil {
 		return fail(err)
 	}
-	email, err := h.fetchAntigravityEmail(ctx, token.AccessToken)
+	email, err := h.fetchAntigravityEmail(ctx, loginTransport, token.AccessToken)
 	if err != nil {
 		return fail(err)
 	}
-	projectID, planType, err := h.discoverAntigravityProject(ctx, token.AccessToken)
+	projectID, planType, err := h.discoverAntigravityProject(ctx, loginTransport, token.AccessToken)
 	if err != nil {
 		return fail(err)
 	}
@@ -600,7 +606,7 @@ func (h *proxyHandler) completeAntigravityOAuth(ctx context.Context, session *an
 		return fail(errors.New("Antigravity provider is not configured"))
 	}
 	syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	snapshot, err := fetchAntigravityModels(syncCtx, h.pool.antigravity, h.transport, account, provider.DailyURL(), provider.ProductionURL())
+	snapshot, err := fetchAntigravityModels(syncCtx, h.pool.antigravity, loginTransport, account, provider.DailyURL(), provider.ProductionURL())
 	cancel()
 	if err != nil {
 		return fail(fmt.Errorf("model discovery failed: %w", err))
@@ -690,7 +696,7 @@ func maxInt64(value, fallback int64) int64 {
 	return fallback
 }
 
-func (h *proxyHandler) exchangeAntigravityCode(ctx context.Context, code, verifier, redirectURI string) (antigravityTokenResponse, error) {
+func (h *proxyHandler) exchangeAntigravityCode(ctx context.Context, roundTripper http.RoundTripper, code, verifier, redirectURI string) (antigravityTokenResponse, error) {
 	clientID := antigravityOAuthClientID()
 	if clientID == "" {
 		return antigravityTokenResponse{}, errors.New("antigravity OAuth client ID is not configured")
@@ -707,7 +713,7 @@ func (h *proxyHandler) exchangeAntigravityCode(ctx context.Context, code, verifi
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, antigravityOAuthTokenURL, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := roundTripper.RoundTrip(req)
 	if err != nil {
 		return antigravityTokenResponse{}, err
 	}
@@ -726,10 +732,10 @@ func (h *proxyHandler) exchangeAntigravityCode(ctx context.Context, code, verifi
 	return token, nil
 }
 
-func (h *proxyHandler) fetchAntigravityEmail(ctx context.Context, accessToken string) (string, error) {
+func (h *proxyHandler) fetchAntigravityEmail(ctx context.Context, roundTripper http.RoundTripper, accessToken string) (string, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	resp, err := h.transport.RoundTrip(req)
+	resp, err := roundTripper.RoundTrip(req)
 	if err != nil {
 		return "", err
 	}
@@ -767,12 +773,12 @@ func (h *proxyHandler) antigravityPlanBases() []*url.URL {
 	return bases
 }
 
-func (h *proxyHandler) discoverAntigravityProject(ctx context.Context, accessToken string) (string, string, error) {
+func (h *proxyHandler) discoverAntigravityProject(ctx context.Context, roundTripper http.RoundTripper, accessToken string) (string, string, error) {
 	payload := map[string]any{"metadata": map[string]any{"ideType": "ANTIGRAVITY"}}
 	var root map[string]any
 	var err error
 	for _, base := range h.antigravityPlanBases() {
-		root, err = h.callAntigravityInternal(ctx, accessToken, base, "/v1internal:loadCodeAssist", payload)
+		root, err = h.callAntigravityInternalWithTransport(ctx, accessToken, base, "/v1internal:loadCodeAssist", payload, roundTripper)
 		if err == nil {
 			break
 		}
@@ -803,7 +809,7 @@ func (h *proxyHandler) discoverAntigravityProject(ctx context.Context, accessTok
 				"ide_type": "ANTIGRAVITY", "ide_name": "antigravity", "ide_version": antigravityClientVersion(h.pool.antigravity),
 			},
 		}
-		result, callErr := h.callAntigravityInternal(ctx, accessToken, h.cfg.antigravityOnboardBase, "/v1internal:onboardUser", onboard)
+		result, callErr := h.callAntigravityInternalWithTransport(ctx, accessToken, h.cfg.antigravityOnboardBase, "/v1internal:onboardUser", onboard, roundTripper)
 		if callErr == nil {
 			if projectID = antigravityOnboardProjectID(result); projectID != "" {
 				return projectID, tierID, nil
@@ -818,8 +824,20 @@ func (h *proxyHandler) discoverAntigravityProject(ctx context.Context, accessTok
 	return "", "", errors.New("Google Antigravity project onboarding did not complete")
 }
 
-func (h *proxyHandler) callAntigravityInternal(ctx context.Context, accessToken string, base *url.URL, path string, payload any) (map[string]any, error) {
-	return h.callAntigravityInternalWithTransport(ctx, accessToken, base, path, payload, h.transport)
+// antigravityLoginTransport gives a sign-in its own HTTP/1.1 connection pool.
+// The account has no id until Google names its email, so it cannot use the
+// per-account transport yet; the returned func closes the pool's idle
+// connections once the sign-in ends.
+func (h *proxyHandler) antigravityLoginTransport() (http.RoundTripper, func()) {
+	base := h.antigravityTransport
+	if base == nil {
+		base = h.transport
+	}
+	if baseHTTP, ok := base.(*http.Transport); ok {
+		clone := transport.CloneAntigravityAccount(baseHTTP)
+		return clone, clone.CloseIdleConnections
+	}
+	return base, func() {}
 }
 
 func (h *proxyHandler) callAntigravityInternalWithTransport(ctx context.Context, accessToken string, base *url.URL, path string, payload any, roundTripper http.RoundTripper) (map[string]any, error) {

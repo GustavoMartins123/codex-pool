@@ -106,7 +106,7 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 		}
 	}
 
-	summary, err := fetchAntigravityQuotaSummary(ctx, h.pool.antigravity, h.transport, acc, daily, production)
+	summary, err := fetchAntigravityQuotaSummary(ctx, h.pool.antigravity, h.antigravityRoundTripper(acc), acc, daily, production)
 	var unauthorized *antigravityUnauthorizedError
 	if errors.As(err, &unauthorized) {
 		if !hasRefreshToken {
@@ -120,7 +120,7 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 			}
 			return fail("error", refreshErr.Error())
 		}
-		summary, err = fetchAntigravityQuotaSummary(ctx, h.pool.antigravity, h.transport, acc, daily, production)
+		summary, err = fetchAntigravityQuotaSummary(ctx, h.pool.antigravity, h.antigravityRoundTripper(acc), acc, daily, production)
 		if errors.As(err, &unauthorized) {
 			markAntigravityAuthFailure(h.pool.antigravity, acc, err.Error())
 			return fail("revoked", err.Error())
