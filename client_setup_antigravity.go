@@ -17,6 +17,15 @@ func (h *proxyHandler) serveAntigravitySetupScript(w http.ResponseWriter, r *htt
 		http.Error(w, "invalid token", http.StatusBadRequest)
 		return
 	}
+	// mode=command installs a separate agy-pool command instead of pointing
+	// agy itself at the pool. On Windows the Setup page offers that as a
+	// one-liner over the JSON config, so the script exists for bash only;
+	// refuse before the one-time link is spent.
+	separateCommand := r.URL.Query().Get("mode") == "command"
+	if separateCommand && wantsPowerShell(r) {
+		http.Error(w, "the separate agy-pool command is installed on Windows with the PowerShell command on the Setup page", http.StatusBadRequest)
+		return
+	}
 	publicURL, err := h.getEffectivePublicURL(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -43,6 +52,12 @@ func (h *proxyHandler) serveAntigravitySetupScript(w http.ResponseWriter, r *htt
 	apiKey := generateGeminiAPIKey(secret, user)
 
 	noStore(w)
+
+	if separateCommand {
+		w.Header().Set("Content-Type", "text/x-shellscript")
+		w.Write([]byte(antigravityCommandSetupScript(publicURL, apiKey)))
+		return
+	}
 
 	if wantsPowerShell(r) {
 		script := fmt.Sprintf(`#requires -Version 5.1
@@ -295,4 +310,93 @@ fi
 
 	w.Header().Set("Content-Type", "text/x-shellscript")
 	w.Write([]byte(script))
+}
+
+// antigravityCommandSetupScript installs agy-pool, a command that runs agy
+// through the pool while plain agy keeps its own settings and Google sign-in.
+// The pool key lives in ~/.config/codex-pool/agy.env, readable only by the
+// user, and Gemini API key mode is passed to each agy-pool session through
+// --settings with a settings file, so neither settings.json nor the shell
+// profiles change.
+func antigravityCommandSetupScript(publicURL, apiKey string) string {
+	return fmt.Sprintf(`#!/bin/bash
+set -euo pipefail
+BASE_URL="%s"
+API_KEY="%s"
+
+echo "Installing agy-pool: the Antigravity CLI through the pool, with plain agy left as it is..."
+echo ""
+
+CONFIG_DIR="$HOME/.config/codex-pool"
+ENV_FILE="$CONFIG_DIR/agy.env"
+SETTINGS_FILE="$CONFIG_DIR/agy-settings.json"
+BIN_DIR="$HOME/.local/bin"
+WRAPPER="$BIN_DIR/agy-pool"
+
+mkdir -p "$CONFIG_DIR" "$BIN_DIR"
+chmod 700 "$CONFIG_DIR"
+
+# Each file is written next to its destination and moved into place, so a
+# failure never leaves a half-written key or command behind.
+tmp="$(mktemp "$CONFIG_DIR/.agy.env.XXXXXX")"
+chmod 600 "$tmp"
+printf '# Antigravity CLI credentials for codex-pool, read only by agy-pool\nGEMINI_API_KEY="%%s"\nGOOGLE_GEMINI_BASE_URL="%%s"\n' "$API_KEY" "$BASE_URL" > "$tmp"
+mv -f "$tmp" "$ENV_FILE"
+echo "✓ Saved the pool key to $ENV_FILE"
+
+tmp="$(mktemp "$CONFIG_DIR/.agy-settings.json.XXXXXX")"
+printf '{\n  "modelProvider": "gemini"\n}\n' > "$tmp"
+mv -f "$tmp" "$SETTINGS_FILE"
+
+tmp="$(mktemp "$BIN_DIR/.agy-pool.XXXXXX")"
+cat > "$tmp" <<'WRAPPER'
+#!/usr/bin/env bash
+# agy-pool runs the Antigravity CLI through codex-pool. Plain agy keeps its
+# own settings and sign-in: the pool key and Gemini API key mode apply to
+# agy-pool sessions only.
+set -euo pipefail
+config="$HOME/.config/codex-pool"
+if [[ ! -r "$config/agy.env" ]]; then
+  printf 'agy-pool: %%s is missing; run the pool setup again\n' "$config/agy.env" >&2
+  exit 1
+fi
+set -a
+. "$config/agy.env"
+set +a
+exec agy --settings "$config/agy-settings.json" "$@"
+WRAPPER
+chmod 755 "$tmp"
+mv -f "$tmp" "$WRAPPER"
+echo "✓ Installed $WRAPPER"
+
+# An earlier setup may have pointed agy itself at the pool.
+earlier=""
+for profile in "$HOME/.zshrc" "$HOME/.bashrc"; do
+    if [ -f "$profile" ] && grep -q '# >>> Antigravity Pool Configuration >>>' "$profile"; then
+        earlier="$earlier $profile"
+    fi
+done
+AGY_SETTINGS="$HOME/.gemini/antigravity-cli/settings.json"
+if [ -f "$AGY_SETTINGS" ] && grep -Eq '"modelProvider"[[:space:]]*:[[:space:]]*"gemini"' "$AGY_SETTINGS"; then
+    earlier="$earlier $AGY_SETTINGS"
+fi
+
+echo ""
+echo "Setup complete! Run 'agy-pool' to use the pool; 'agy' keeps its own sign-in."
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) echo "Add $BIN_DIR to your PATH to run agy-pool from any directory." ;;
+esac
+if [ -n "$earlier" ]; then
+    echo ""
+    echo "Plain agy still uses the pool: an earlier setup configured it in$earlier."
+    echo "To give agy back its Google sign-in, remove the 'Antigravity Pool Configuration'"
+    echo "block from those shell profiles and modelProvider from settings.json."
+fi
+if ! command -v agy >/dev/null 2>&1; then
+    echo ""
+    echo "Antigravity CLI is not installed. Install it with:"
+    echo "  curl -fsSL https://antigravity.google/cli/install.sh | bash"
+fi
+`, publicURL, apiKey)
 }
