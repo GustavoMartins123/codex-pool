@@ -65,8 +65,9 @@ The request carries only the CLI's fields: `contents`, `generationConfig`,
 `generationConfig` holds exactly the model's catalog `maxOutputTokens` and a
 `thinkingConfig` of `includeThoughts: true` plus the catalog thinking level, so
 a client's temperature, sampling, stop sequences, response schema or safety
-settings do not reach Google. A `toolConfig` is kept only when the client
-forces a function call, which the CLI never does. `sessionId` is a signed
+settings do not reach Google. No `toolConfig` is sent either, so a client's
+forced tool choice does not travel: the CLI never forces a function call and
+function calling stays in Gemini's default AUTO mode. `sessionId` is a signed
 64-bit integer, negative about half of the time, as the CLI's random ones.
 
 Conversation titles go out as the CLI sends them: `requestType: "checkpoint"`,
