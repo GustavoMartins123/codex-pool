@@ -160,8 +160,12 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 	if strings.TrimSpace(projectID) == "" {
 		return antigravityPreparedRequest{}, errors.New("Antigravity project ID is required")
 	}
-	var trajectoryID string
+	var trajectoryID, checkpointModel string
 	prepared, err := prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
+		if antigravityTitleRequest(gemini) {
+			checkpointModel = antigravityCheckpointModel(rt, upstreamModel)
+			return antigravityCheckpointEnvelope(rt, gemini, checkpointModel, projectID)
+		}
 		lowerModel := strings.ToLower(upstreamModel)
 		requestType := "agent"
 		if strings.Contains(lowerModel, "image") {
@@ -210,7 +214,61 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 		return antigravityPreparedRequest{}, err
 	}
 	prepared.TrajectoryID = trajectoryID
+	if checkpointModel != "" {
+		prepared.UpstreamModel = checkpointModel
+	}
 	return prepared, nil
+}
+
+// antigravityCheckpointTitleModel is where the official CLI sends its
+// conversation titles: the model of its flash-lite experience.
+const antigravityCheckpointTitleModel = "gemini-3.5-flash-lite"
+
+// antigravityTitleRequest recognizes agy's conversation title call: one user
+// turn, no tools, under the title generator instruction.
+func antigravityTitleRequest(gemini map[string]any) bool {
+	if len(jsonvalue.Slice(gemini["contents"])) != 1 || gemini["tools"] != nil {
+		return false
+	}
+	for _, rawPart := range jsonvalue.Slice(jsonvalue.Map(gemini["systemInstruction"])["parts"]) {
+		if text := strings.TrimSpace(jsonvalue.String(jsonvalue.Map(rawPart)["text"])); text != "" {
+			return strings.HasPrefix(text, "You are a conversation title generator.")
+		}
+	}
+	return false
+}
+
+// antigravityCheckpointModel is the CLI's title model when the catalog lists
+// it, and otherwise the model the client asked for.
+func antigravityCheckpointModel(rt *antigravityRuntime, requested string) string {
+	if rt != nil && rt.models != nil && isAntigravityModel(rt, antigravityCheckpointTitleModel) {
+		return antigravityCheckpointTitleModel
+	}
+	return requested
+}
+
+// antigravityCheckpointEnvelope sends a title call the way the official CLI
+// does: requestType "checkpoint" with a random checkpoint/<uuid> request id,
+// no trajectory labels, tools or output limit, and a LOW thinking level unless
+// the catalog names another one for the model.
+func antigravityCheckpointEnvelope(rt *antigravityRuntime, gemini map[string]any, model, projectID string) map[string]any {
+	level := rt.modelThinkingLevel(model)
+	if level <= 0 {
+		level = 1
+	}
+	request := map[string]any{
+		"contents":         gemini["contents"],
+		"generationConfig": map[string]any{"thinkingConfig": map[string]any{"includeThoughts": true, "thinkingLevel": antigravityWireThinkingLevel(level)}},
+		"sessionId":        gemini["sessionId"],
+	}
+	if system := jsonvalue.Map(gemini["systemInstruction"]); system != nil {
+		system["role"] = "user"
+		request["systemInstruction"] = system
+	}
+	return map[string]any{
+		"model": model, "userAgent": "antigravity", "requestType": "checkpoint",
+		"project": projectID, "requestId": "checkpoint/" + uuid.NewString(), "request": request,
+	}
 }
 
 func antigravityIntValue(value any) (int, bool) {
