@@ -2,6 +2,7 @@ import { createMyClient, loadMyClients, setupLinkMyClient } from "../api";
 import { type ClientCredential } from "../types";
 import { CopyButton, classNames } from "../ui";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import antigravityCommandPowerShell from "./setup-snippets/antigravity-command.ps1?raw";
 
 export function SetupPage() {
   const [clients, setClients] = useState<ClientCredential[]>([]);
@@ -71,7 +72,7 @@ export function SetupPage() {
     if (!setupLinks) return "························";
     return (setupLinks.urls[provider] || "").split("/").pop() || ".";
   };
-  const cliTools: Record<string, { name: string; install: string; oneliner: string; powershell: string; manual: { file: string; url?: string; body?: string; note?: string }[] }> = {
+  const cliTools: Record<string, { name: string; install: string; oneliner: string; powershell: string; separate?: { summary: string; note: string; oneliner: string; powershell: string }; manual: { file: string; url?: string; body?: string; note?: string }[] }> = {
     codex: {
       name: "Codex",
       install: "npm install -g @openai/codex    # or: brew install codex",
@@ -99,6 +100,14 @@ export function SetupPage() {
       oneliner: `curl -sL "${base}/setup/antigravity/${nonce("antigravity")}" | bash`,
       // Reads only the JSON config: antivirus blocks a pasted `irm | iex` as a clipboard attack.
       powershell: `& { $ErrorActionPreference = 'Stop'; $c = irm "${base}/config/antigravity/${nonce("antigravity")}"; $f = Join-Path $HOME '.gemini\\antigravity-cli\\settings.json'; New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; $s = $null; if (Test-Path $f) { Copy-Item $f "$f.bak" -Force; $s = Get-Content $f -Raw | ConvertFrom-Json }; if (-not $s) { $s = [pscustomobject]@{} }; $c.settings.PSObject.Properties | ForEach-Object { $s | Add-Member -NotePropertyName $_.Name -NotePropertyValue $_.Value -Force }; [IO.File]::WriteAllText($f, ($s | ConvertTo-Json -Depth 20)); $c.env.PSObject.Properties | ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $_.Value, 'User'); Set-Item "Env:$($_.Name)" $_.Value }; 'Antigravity now uses the pool. Open a new terminal and run agy.' }`,
+      // Installs agy-pool and leaves agy, its settings.json and the shell
+      // profiles untouched. Windows reads the same JSON config as above.
+      separate: {
+        summary: "Keep agy on its Google sign-in",
+        note: "Installs an agy-pool command that uses the pool for its own sessions only. agy, its settings.json and your shell profiles stay as they are; the key is stored in ~/.config/codex-pool.",
+        oneliner: `curl -sL "${base}/setup/antigravity/${nonce("antigravity")}?mode=command" | bash`,
+        powershell: antigravityCommandPowerShell.trim().replace("__CONFIG_URL__", `${base}/config/antigravity/${nonce("antigravity")}`),
+      },
       manual: [
         { file: "~/.gemini/antigravity-cli/settings.json", body: '{\n  "modelProvider": "gemini"\n}', note: "Merge into the existing file, keeping other keys. GEMINI_API_KEY alone is not enough — modelProvider must be set." },
         { file: "shell profile exports", url: `${base}/config/antigravity/${nonce("antigravity")}`, note: "The one-time JSON returns api_key and base_url. Export GEMINI_API_KEY (api_key) and GOOGLE_GEMINI_BASE_URL (base_url) in your shell profile." },
@@ -196,6 +205,11 @@ export function SetupPage() {
           {setupLinks && <button className="quiet-button" disabled={!selected || revealing} onClick={() => selected && reveal(selected)}>{revealing ? "Generating…" : "Revoke and generate new"}</button>}
           <p className="step-note">macOS or Linux</p><div className="code-wrapper"><div className="code-block"><pre>{activeTool.oneliner}</pre></div><CopyButton className="copy-btn" text={activeTool.oneliner} disabled={!setupLinks} /></div>
           <p className="step-note">Windows PowerShell</p><div className="code-wrapper"><div className="code-block"><pre>{activeTool.powershell}</pre></div><CopyButton className="copy-btn" text={activeTool.powershell} disabled={!setupLinks} /></div>
+          {activeTool.separate && <details className="manual-setup"><summary>{activeTool.separate.summary}</summary>
+            <p>{activeTool.separate.note}</p>
+            <p className="step-note">macOS or Linux</p><div className="code-wrapper"><div className="code-block"><pre>{activeTool.separate.oneliner}</pre></div><CopyButton className="copy-btn" text={activeTool.separate.oneliner} disabled={!setupLinks} /></div>
+            <p className="step-note">Windows PowerShell</p><div className="code-wrapper"><div className="code-block"><pre>{activeTool.separate.powershell}</pre></div><CopyButton className="copy-btn" text={activeTool.separate.powershell} disabled={!setupLinks} /></div>
+          </details>}
           <p className="step-note">Setup connects this client to your user. To use models, add a provider account or ask its owner to grant account access in Sharing. A policy can restrict access already granted.</p>
           <details className="manual-setup"><summary>Configure files manually</summary>{activeTool.manual.every((item) => item.url) ? <p>Fetch the config file directly and place it yourself.</p> : <p>Place each snippet yourself.</p>}{activeTool.manual.map((item) => <div key={item.file} className="manual-item">
             <div className="code-wrapper"><div className="code-block"><pre>{item.body ? `${item.body}\n# → ${item.file}` : `curl -sL "${item.url}"\n# → ${item.file}`}</pre></div><CopyButton className="copy-btn" text={item.body ?? `curl -sL "${item.url}"`} disabled={!item.body && !setupLinks} /></div>
