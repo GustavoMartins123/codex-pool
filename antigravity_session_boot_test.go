@@ -194,3 +194,53 @@ func TestAntigravitySessionBootDisabled(t *testing.T) {
 		t.Fatalf("calls with the boot disabled = %v", calls)
 	}
 }
+
+func TestAntigravitySessionBootFetchesTheProfilePictureAfterUserinfo(t *testing.T) {
+	for _, tc := range []struct {
+		picture string
+		want    int
+	}{
+		{"https://lh3.googleusercontent.com/a/ACg8ocJfixture=s96-c", 2},
+		{"https://evil.example.test/a/picture", 0},
+		{"http://lh3.googleusercontent.com/a/plain-http", 0},
+	} {
+		h, _ := sessionBootTestHandler(t, true, false)
+		base := h.transport
+		var mu sync.Mutex
+		var order []string
+		var avatars []*http.Request
+		h.transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			switch {
+			case strings.HasSuffix(req.URL.Host, "googleusercontent.com") || req.URL.Host == "evil.example.test":
+				order = append(order, "avatar")
+				avatars = append(avatars, req)
+				mu.Unlock()
+				return antigravityTestResponse(http.StatusOK, "\x89PNG"), nil
+			case req.URL.Host == "www.example.test":
+				order = append(order, "userinfo")
+				mu.Unlock()
+				return antigravityTestResponse(http.StatusOK, `{"email":"person@example.test","picture":"`+tc.picture+`"}`), nil
+			}
+			mu.Unlock()
+			return base.RoundTrip(req)
+		})
+		sessionBootTurn(t, h, "conv-avatar")
+
+		mu.Lock()
+		if len(avatars) != tc.want {
+			t.Fatalf("%s: avatar fetches = %d, want %d (order %v)", tc.picture, len(avatars), tc.want, order)
+		}
+		for i, req := range avatars {
+			if req.Method != http.MethodGet || req.URL.String() != tc.picture || req.Header.Get("Authorization") != "" || req.Header.Get("User-Agent") != "" {
+				t.Fatalf("avatar request %d = %s %s auth=%q ua=%q", i, req.Method, req.URL, req.Header.Get("Authorization"), req.Header.Get("User-Agent"))
+			}
+		}
+		for i, step := range order {
+			if step == "avatar" && (i == 0 || order[i-1] != "userinfo") {
+				t.Fatalf("avatar fetched without a userinfo right before it: %v", order)
+			}
+		}
+		mu.Unlock()
+	}
+}
