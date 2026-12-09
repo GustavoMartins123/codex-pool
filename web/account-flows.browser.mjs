@@ -979,6 +979,17 @@ try {
     await page.waitForFunction(() => document.activeElement?.id === 'main-content');
     assert.deepEqual(errors, []); await page.close();
   });
+  await check('pool status provider lanes fit every width', async () => {
+    const overflows = [];
+    for (const width of [390, 600, 761, 768, 900, 1024, 1121, 1200, 1280, 1365]) {
+      const { page, errors } = await open('/?view=pulse', 'antigravity-update', { width, height: 900 }, '.provider-lane');
+      const measured = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, lanes: document.querySelector('.provider-lanes').scrollWidth, room: document.querySelector('.provider-lanes').clientWidth }));
+      if (measured.page > width || measured.lanes > measured.room) overflows.push(`${width}px: page ${measured.page}, lanes ${measured.lanes} in ${measured.room}`);
+      if (width === 768) await page.screenshot({ path: 'test-results/pulse-provider-lanes-768.png' });
+      assert.deepEqual(errors, []); await page.close();
+    }
+    assert.deepEqual(overflows, []);
+  });
   await check('operator home warns about a newer Antigravity CLI and the notice fits', async () => {
     for (const width of [390, 768, 1365]) {
       const { page, errors } = await open('/?view=pulse', 'antigravity-update', { width, height: 900 }, '.signal-toast');
