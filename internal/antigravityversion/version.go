@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	FallbackClientVersion = "1.5.26"
-	FallbackClientCL      = "1038183979"
+	FallbackClientVersion = "1.5.27"
+	FallbackClientCL      = "1039158183"
 	CacheTTL              = 6 * time.Hour
 	fetchTimeout          = 10 * time.Second
 	cliManifestURL        = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"

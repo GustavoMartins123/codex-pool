@@ -50,7 +50,7 @@ func TestAntigravityAddUsesConfiguredOAuthIdentity(t *testing.T) {
 	if got := antigravityOAuthClientSecret(); got != "test-client-secret" {
 		t.Fatalf("client secret = %q", got)
 	}
-	wantUA := "antigravity/cli/1.5.26 (aidev_client; os_type=linux; arch=amd64; cl=1038183979; auth_method=consumer)"
+	wantUA := "antigravity/cli/1.5.27 (aidev_client; os_type=linux; arch=amd64; cl=1039158183; auth_method=consumer)"
 	if got := antigravityUserAgent(newAntigravityRuntime()); got != wantUA {
 		t.Fatalf("user agent = %q, want %q", got, wantUA)
 	}
@@ -61,7 +61,7 @@ func TestAntigravityUserAgentMatchesOfficialCLI(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CLIENT_CL", "")
 
 	rt := newAntigravityRuntime()
-	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.26 (aidev_client; os_type=linux; arch=amd64; cl=1038183979; auth_method=consumer)" {
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.27 (aidev_client; os_type=linux; arch=amd64; cl=1039158183; auth_method=consumer)" {
 		t.Fatalf("default UA = %q", got)
 	}
 
@@ -73,7 +73,7 @@ func TestAntigravityUserAgentMatchesOfficialCLI(t *testing.T) {
 	if err := rt.versions.Refresh(context.Background(), manifest.Client(), manifest.URL, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.26 (aidev_client; os_type=linux; arch=amd64; cl=1038183979; auth_method=consumer)" {
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.5.27 (aidev_client; os_type=linux; arch=amd64; cl=1039158183; auth_method=consumer)" {
 		t.Fatalf("pinned UA drifted after unpaired manifest refresh: %q", got)
 	}
 
