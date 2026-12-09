@@ -60,6 +60,20 @@ The step values follow the CLI's trajectory:
 | `request_id` label | `<trajectory>-<earlier generations>`, counting model contents that are not tool results |
 | retry of the same turn | one more step and a new timestamp; the generation count does not change |
 
+The request carries only the CLI's fields: `contents`, `generationConfig`,
+`labels`, `sessionId`, `systemInstruction` (with `role: "user"`) and `tools`.
+`generationConfig` holds exactly the model's catalog `maxOutputTokens` and a
+`thinkingConfig` of `includeThoughts: true` plus the catalog thinking level, so
+a client's temperature, sampling, stop sequences, response schema or safety
+settings do not reach Google. A `toolConfig` is kept only when the client
+forces a function call, which the CLI never does. `sessionId` is a signed
+64-bit integer, negative about half of the time, as the CLI's random ones.
+
+Conversation titles go out as the CLI sends them: `requestType: "checkpoint"`,
+`requestId: "checkpoint/<random uuid>"`, model `gemini-3.5-flash-lite`, and a
+request of only `contents`, `sessionId`, `systemInstruction` and a LOW
+thinking level, with no labels, tools or output limit.
+
 The body sent upstream also carries tool results as `role: "model"` contents,
 as the CLI sends them. The pool keeps the client's own history for its
 signature replay cache, so this rewrite applies only to the copy that goes on
