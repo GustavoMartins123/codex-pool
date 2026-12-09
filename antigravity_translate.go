@@ -160,16 +160,22 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 	if strings.TrimSpace(projectID) == "" {
 		return antigravityPreparedRequest{}, errors.New("Antigravity project ID is required")
 	}
-	var trajectoryID string
+	var trajectoryID, checkpointModel string
 	prepared, err := prepareGeminiNativeRequest(path, body, publicModel, upstreamModel, conversationID, func(gemini map[string]any) map[string]any {
-		lowerModel := strings.ToLower(upstreamModel)
-		normalizeAntigravityMaxOutputTokens(rt, upstreamModel, gemini)
-		if !strings.Contains(lowerModel, "claude") {
-			applyAntigravityCatalogThinkingLevel(gemini, rt.modelThinkingLevel(upstreamModel))
+		if antigravityTitleRequest(gemini) {
+			checkpointModel = antigravityCheckpointModel(rt, upstreamModel)
+			return antigravityCheckpointEnvelope(rt, gemini, checkpointModel, projectID)
 		}
+		lowerModel := strings.ToLower(upstreamModel)
 		requestType := "agent"
 		if strings.Contains(lowerModel, "image") {
 			requestType = "image_gen"
+		}
+		// Agent calls carry the catalog's generation settings, as the CLI
+		// sends them. Image generation, and a model without catalog values,
+		// keep the client's limit, clamped to the model's.
+		if requestType != "agent" || !applyAntigravityCatalogGeneration(gemini, rt.modelMaxOutputTokens(upstreamModel), rt.modelThinkingLevel(upstreamModel)) {
+			normalizeAntigravityMaxOutputTokens(rt, upstreamModel, gemini)
 		}
 		nowMS := time.Now().UnixMilli()
 		var requestID string
@@ -195,6 +201,7 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 				labels["model_enum"] = modelEnum
 			}
 			gemini["labels"] = labels
+			keepAntigravityAgentRequestFields(gemini)
 		}
 		envelope := map[string]any{
 			"model": upstreamModel, "userAgent": "antigravity", "requestType": requestType,
@@ -207,7 +214,61 @@ func prepareAntigravityRequest(rt *antigravityRuntime, path string, body []byte,
 		return antigravityPreparedRequest{}, err
 	}
 	prepared.TrajectoryID = trajectoryID
+	if checkpointModel != "" {
+		prepared.UpstreamModel = checkpointModel
+	}
 	return prepared, nil
+}
+
+// antigravityCheckpointTitleModel is where the official CLI sends its
+// conversation titles: the model of its flash-lite experience.
+const antigravityCheckpointTitleModel = "gemini-3.5-flash-lite"
+
+// antigravityTitleRequest recognizes agy's conversation title call: one user
+// turn, no tools, under the title generator instruction.
+func antigravityTitleRequest(gemini map[string]any) bool {
+	if len(jsonvalue.Slice(gemini["contents"])) != 1 || gemini["tools"] != nil {
+		return false
+	}
+	for _, rawPart := range jsonvalue.Slice(jsonvalue.Map(gemini["systemInstruction"])["parts"]) {
+		if text := strings.TrimSpace(jsonvalue.String(jsonvalue.Map(rawPart)["text"])); text != "" {
+			return strings.HasPrefix(text, "You are a conversation title generator.")
+		}
+	}
+	return false
+}
+
+// antigravityCheckpointModel is the CLI's title model when the catalog lists
+// it, and otherwise the model the client asked for.
+func antigravityCheckpointModel(rt *antigravityRuntime, requested string) string {
+	if rt != nil && rt.models != nil && isAntigravityModel(rt, antigravityCheckpointTitleModel) {
+		return antigravityCheckpointTitleModel
+	}
+	return requested
+}
+
+// antigravityCheckpointEnvelope sends a title call the way the official CLI
+// does: requestType "checkpoint" with a random checkpoint/<uuid> request id,
+// no trajectory labels, tools or output limit, and a LOW thinking level unless
+// the catalog names another one for the model.
+func antigravityCheckpointEnvelope(rt *antigravityRuntime, gemini map[string]any, model, projectID string) map[string]any {
+	level := rt.modelThinkingLevel(model)
+	if level <= 0 {
+		level = 1
+	}
+	request := map[string]any{
+		"contents":         gemini["contents"],
+		"generationConfig": map[string]any{"thinkingConfig": map[string]any{"includeThoughts": true, "thinkingLevel": antigravityWireThinkingLevel(level)}},
+		"sessionId":        gemini["sessionId"],
+	}
+	if system := jsonvalue.Map(gemini["systemInstruction"]); system != nil {
+		system["role"] = "user"
+		request["systemInstruction"] = system
+	}
+	return map[string]any{
+		"model": model, "userAgent": "antigravity", "requestType": "checkpoint",
+		"project": projectID, "requestId": "checkpoint/" + uuid.NewString(), "request": request,
+	}
 }
 
 func antigravityIntValue(value any) (int, bool) {
@@ -267,27 +328,50 @@ func normalizeAntigravityMaxOutputTokens(rt *antigravityRuntime, upstreamModel s
 	}
 }
 
-// applyAntigravityCatalogThinkingLevel sends the thinking level the catalog
-// assigns to the model, as the official CLI does: the model id already names
-// the tier (gemini-4-neon-xhigh), and agy sends that model's catalog level
-// whatever level the user asked for. It drops thinkingBudget, which agy never
-// sends next to a level, and keeps includeThoughts on unless the client
-// turned it off. A model without a catalog level keeps the client's config.
-func applyAntigravityCatalogThinkingLevel(gemini map[string]any, level int) {
-	if level <= 0 {
-		return
+// applyAntigravityCatalogGeneration replaces the client's generation settings
+// with the two the official CLI sends, both taken from the model's
+// fetchAvailableModels entry: maxOutputTokens (262144 for Gemini 4, 128000
+// for Claude) and a thinkingConfig of includeThoughts plus the catalog
+// thinkingLevel. agy sends nothing else there, whatever the user or a
+// --json-schema asked for: no temperature, topP, topK, stop sequences or
+// response schema. It reports false, changing nothing, when the catalog has
+// neither value for the model.
+func applyAntigravityCatalogGeneration(gemini map[string]any, maxOutputTokens, level int) bool {
+	if maxOutputTokens <= 0 && level <= 0 {
+		return false
 	}
-	config := jsonvalue.Map(gemini["generationConfig"])
-	if config == nil {
-		config = make(map[string]any)
-		gemini["generationConfig"] = config
+	config := make(map[string]any, 2)
+	if maxOutputTokens > 0 {
+		config["maxOutputTokens"] = maxOutputTokens
 	}
-	thinking := jsonvalue.Map(config["thinkingConfig"])
-	includeThoughts := true
-	if value, ok := thinking["includeThoughts"].(bool); ok && !value {
-		includeThoughts = false
+	if level > 0 {
+		config["thinkingConfig"] = map[string]any{"includeThoughts": true, "thinkingLevel": antigravityWireThinkingLevel(level)}
 	}
-	config["thinkingConfig"] = map[string]any{"includeThoughts": includeThoughts, "thinkingLevel": antigravityWireThinkingLevel(level)}
+	gemini["generationConfig"] = config
+	return true
+}
+
+// antigravityAgentRequestFields are the request fields the official CLI sends
+// on an agent generate call.
+var antigravityAgentRequestFields = map[string]bool{
+	"contents": true, "generationConfig": true, "labels": true,
+	"sessionId": true, "systemInstruction": true, "tools": true,
+}
+
+// keepAntigravityAgentRequestFields trims an agent request to the CLI's
+// fields, dropping toolConfig, safetySettings, cachedContent and anything else
+// a client sent, and gives the system instruction the CLI's "user" role. The
+// CLI never sends a toolConfig, so function calling runs in Gemini's default
+// AUTO mode even when a client asks to force a call.
+func keepAntigravityAgentRequestFields(gemini map[string]any) {
+	for key := range gemini {
+		if !antigravityAgentRequestFields[key] {
+			delete(gemini, key)
+		}
+	}
+	if system := jsonvalue.Map(gemini["systemInstruction"]); system != nil {
+		system["role"] = "user"
+	}
 }
 
 // antigravityWireThinkingLevel encodes a catalog thinking level the way the
@@ -474,18 +558,22 @@ func antigravityDerivedUUID(namespace, seed string) string {
 	return id.String()
 }
 
+// isAntigravitySessionID accepts the CLI's session ids: a non-zero signed
+// 64-bit decimal. The CLI draws them at random, so about half are negative.
 func isAntigravitySessionID(id string) bool {
 	id = strings.TrimSpace(id)
-	if id == "" || strings.HasPrefix(id, "+") || strings.HasPrefix(id, "-") {
+	if id == "" || strings.HasPrefix(id, "+") {
 		return false
 	}
 	val, err := strconv.ParseInt(id, 10, 64)
-	return err == nil && val > 0
+	return err == nil && val != 0
 }
 
+// antigravitySessionIDFromSeed derives a stable session id spread over the
+// whole signed 64-bit range, like the CLI's random ones.
 func antigravitySessionIDFromSeed(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
-	value := int64(binary.BigEndian.Uint64(sum[:8]) & 0x7fffffffffffffff)
+	value := int64(binary.BigEndian.Uint64(sum[:8]))
 	if value == 0 {
 		value = 1
 	}
