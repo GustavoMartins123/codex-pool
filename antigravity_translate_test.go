@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -285,15 +287,10 @@ func TestBuildAntigravityResponsesDropsBuiltInToolsBesideFunctions(t *testing.T)
 	if _, exists := tools[0].(map[string]any)["googleSearch"]; exists {
 		t.Fatalf("Responses built-in tool leaked upstream: %#v", tools)
 	}
-	toolConfig := inner["toolConfig"].(map[string]any)
-	if _, exists := toolConfig["includeServerSideToolInvocations"]; exists {
-		t.Fatalf("Responses enabled Gemini tool combination: %#v", toolConfig)
-	}
-	if _, ok := toolConfig["functionCallingConfig"].(map[string]any); !ok {
-		t.Fatalf("function calling config missing: %#v", toolConfig)
-	}
-	if toolConfig["functionCallingConfig"].(map[string]any)["mode"] != "AUTO" {
-		t.Fatalf("mixed tool mode = %#v", toolConfig)
+	// The official CLI sends no toolConfig: function calling runs in Gemini's
+	// default AUTO mode and server-side tool combination stays off.
+	if toolConfig, exists := inner["toolConfig"]; exists {
+		t.Fatalf("toolConfig sent upstream: %#v", toolConfig)
 	}
 }
 
@@ -460,7 +457,9 @@ func TestTranslateAntigravityResponses(t *testing.T) {
 	}
 }
 
-func TestPrepareAntigravityNormalizesMaxOutputTokens(t *testing.T) {
+// Agent calls send the catalog limit, as agy does, whatever the client asked;
+// image generation keeps the client limit, clamped to the catalog limit.
+func TestPrepareAntigravityMaxOutputTokensFollowsTheCatalog(t *testing.T) {
 	rt := newAntigravityRuntime()
 	rt.models.ReplaceAccount("ag-1", AntigravityAccountSnapshot{
 		FetchedAt: time.Now(),
@@ -489,15 +488,15 @@ func TestPrepareAntigravityNormalizesMaxOutputTokens(t *testing.T) {
 		wantSet bool
 	}{
 		{
-			name:    "gemini_native_within_limit_preserved",
+			name:    "gemini_native_lower_limit_replaced_by_catalog",
 			path:    "/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent",
 			model:   "gemini-4-neon-xhigh",
 			body:    `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"XHIGH"}}}`,
-			want:    65536,
+			want:    262144,
 			wantSet: true,
 		},
 		{
-			name:    "gemini_native_at_full_limit_preserved",
+			name:    "gemini_native_at_catalog_limit",
 			path:    "/v1beta/models/gemini-4-neon-xhigh:streamGenerateContent",
 			model:   "gemini-4-neon-xhigh",
 			body:    `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":262144,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"XHIGH"}}}`,
@@ -505,7 +504,7 @@ func TestPrepareAntigravityNormalizesMaxOutputTokens(t *testing.T) {
 			wantSet: true,
 		},
 		{
-			name:    "flash_lite_clamped_from_65536_to_65535",
+			name:    "flash_lite_uses_lowest_catalog_limit",
 			path:    "/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent",
 			model:   "gemini-3.1-flash-lite",
 			body:    `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":65536}}`,
@@ -521,7 +520,7 @@ func TestPrepareAntigravityNormalizesMaxOutputTokens(t *testing.T) {
 			wantSet: true,
 		},
 		{
-			name:    "claude_clamped_to_128000",
+			name:    "claude_uses_catalog_limit",
 			path:    "/v1/messages",
 			model:   "claude-opus-5-5-high",
 			body:    `{"model":"claude-opus-5-5-high","max_tokens":500000,"messages":[{"role":"user","content":"hi"}]}`,
@@ -529,33 +528,35 @@ func TestPrepareAntigravityNormalizesMaxOutputTokens(t *testing.T) {
 			wantSet: true,
 		},
 		{
-			name:    "non_positive_dropped",
+			name:    "non_positive_replaced_by_catalog",
 			path:    "/v1/responses",
 			model:   "gemini-3.8-flash",
 			body:    `{"model":"gemini-3.8-flash","input":"hi","max_output_tokens":0}`,
-			wantSet: false,
-		},
-		{
-			name:    "gemini_thinking_budget_conflict_dropped",
-			path:    "/v1/chat/completions",
-			model:   "gemini-3.8-flash",
-			body:    `{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high","max_tokens":1024}`,
-			wantSet: false,
-		},
-		{
-			name:    "gemini_above_thinking_budget_preserved",
-			path:    "/v1/chat/completions",
-			model:   "gemini-3.8-flash",
-			body:    `{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low","max_tokens":8192}`,
-			want:    8192,
+			want:    65536,
 			wantSet: true,
 		},
 		{
-			name:    "claude_with_thinking_budget_preserved",
+			name:    "thinking_budget_conflict_replaced_by_catalog",
+			path:    "/v1/chat/completions",
+			model:   "gemini-3.8-flash",
+			body:    `{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high","max_tokens":1024}`,
+			want:    65536,
+			wantSet: true,
+		},
+		{
+			name:    "client_limit_replaced_by_catalog",
+			path:    "/v1/chat/completions",
+			model:   "gemini-3.8-flash",
+			body:    `{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low","max_tokens":8192}`,
+			want:    65536,
+			wantSet: true,
+		},
+		{
+			name:    "claude_thinking_budget_replaced_by_catalog",
 			path:    "/v1/messages",
 			model:   "claude-opus-5-5-high",
 			body:    `{"model":"claude-opus-5-5-high","max_tokens":16384,"thinking":{"type":"enabled","budget_tokens":4096},"messages":[{"role":"user","content":"hi"}]}`,
-			want:    16384,
+			want:    128000,
 			wantSet: true,
 		},
 	}
@@ -835,7 +836,7 @@ func TestPrepareAntigravityMatchesOfficialCLIEnvelopeAndLabels(t *testing.T) {
 		t.Fatalf("image_gen must not attach agent labels: %#v", imageEnv["request"])
 	}
 
-	for _, invalid := range []string{"", "0", "-12345", "+12345", "not-a-number"} {
+	for _, invalid := range []string{"", "0", "+12345", "not-a-number"} {
 		if isAntigravitySessionID(invalid) {
 			t.Fatalf("isAntigravitySessionID(%q) = true, want false", invalid)
 		}
@@ -873,52 +874,102 @@ func TestAntigravityOneShotRequestRecognizesAgyBackgroundCalls(t *testing.T) {
 	}
 }
 
-func TestPrepareAntigravitySendsTheCatalogThinkingLevelLikeAgy(t *testing.T) {
+func TestPrepareAntigravitySendsTheCatalogGenerationLikeAgy(t *testing.T) {
 	rt := newAntigravityRuntime()
 	catalog := map[string]AntigravityModelInfo{}
-	for model, level := range map[string]string{
-		"gemini-4-carbon-low": "1", "gemini-4-neon-medium": "2", "gemini-4-hydrogen-high": "3", "gemini-4-neon-xhigh": "100",
-		"claude-sonnet-5-5-high": "3", "gemini-3.8-flash-high": "",
+	for model, entry := range map[string][2]string{
+		"gemini-4-carbon-low":      {"1", "262144"},
+		"gemini-4-neon-medium":     {"2", "262144"},
+		"gemini-4-hydrogen-high":   {"3", "262144"},
+		"gemini-4-neon-xhigh":      {"100", "262144"},
+		"claude-sonnet-5-5-medium": {"2", "128000"},
+		"gemini-3.8-flash-high":    {"", ""},
 	} {
 		raw := map[string]json.RawMessage{}
-		if level != "" {
-			raw["thinkingLevel"] = json.RawMessage(level)
+		info := AntigravityModelInfo{ID: model, Raw: raw}
+		if entry[0] != "" {
+			raw["thinkingLevel"] = json.RawMessage(entry[0])
 		}
-		catalog[model] = AntigravityModelInfo{ID: model, Raw: raw}
+		if entry[1] != "" {
+			info.MaxOutputTokens, _ = strconv.Atoi(entry[1])
+		}
+		catalog[model] = info
 	}
 	rt.models.ReplaceAccount("acct", AntigravityAccountSnapshot{FetchedAt: time.Now(), Models: catalog})
 
-	thinking := func(model, body string) map[string]any {
+	request := func(model, body string) map[string]any {
 		t.Helper()
-		prepared, err := prepareAntigravityRequest(rt, "/v1beta/models/"+model+":streamGenerateContent", []byte(body), model, "aicode-consumers", "conv-thinking")
+		prepared, err := prepareAntigravityRequest(rt, "/v1beta/models/"+model+":streamGenerateContent", []byte(body), model, "aicode-consumers", "conv-generation")
 		if err != nil {
 			t.Fatal(err)
 		}
-		config := jsonvalue.Map(jsonvalue.Map(decodeMap(t, prepared.Body)["request"])["generationConfig"])
-		return jsonvalue.Map(config["thinkingConfig"])
+		return jsonvalue.Map(decodeMap(t, prepared.Body)["request"])
 	}
-	turn := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"xhigh","thinkingBudget":2048}}}`
-	for model, want := range map[string]any{
-		"gemini-4-carbon-low": "LOW", "gemini-4-neon-medium": "MEDIUM", "gemini-4-hydrogen-high": "HIGH", "gemini-4-neon-xhigh": float64(100),
+	// A client turn with every generation knob agy never sends.
+	turn := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"parts":[{"text":"be brief"}]},"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"}],"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}},"generationConfig":{"maxOutputTokens":1024,"temperature":0.2,"topP":0.9,"topK":40,"stopSequences":["END"],"responseMimeType":"application/json","responseSchema":{"type":"object"},"thinkingConfig":{"includeThoughts":false,"thinkingLevel":"xhigh","thinkingBudget":2048}}}`
+	for model, want := range map[string][2]any{
+		"gemini-4-carbon-low":      {"LOW", float64(262144)},
+		"gemini-4-neon-medium":     {"MEDIUM", float64(262144)},
+		"gemini-4-hydrogen-high":   {"HIGH", float64(262144)},
+		"gemini-4-neon-xhigh":      {float64(100), float64(262144)},
+		"claude-sonnet-5-5-medium": {"MEDIUM", float64(128000)},
 	} {
-		got := thinking(model, turn)
-		if got["thinkingLevel"] != want || got["includeThoughts"] != true {
-			t.Fatalf("%s thinkingConfig = %#v, want level %#v with thoughts", model, got, want)
+		inner := request(model, turn)
+		config := jsonvalue.Map(inner["generationConfig"])
+		thinking := jsonvalue.Map(config["thinkingConfig"])
+		if len(config) != 2 || config["maxOutputTokens"] != want[1] || len(thinking) != 2 || thinking["thinkingLevel"] != want[0] || thinking["includeThoughts"] != true {
+			t.Fatalf("%s generationConfig = %#v, want only maxOutputTokens %v and thinking %v with thoughts", model, config, want[1], want[0])
 		}
-		if _, ok := got["thinkingBudget"]; ok {
-			t.Fatalf("%s kept thinkingBudget next to the level: %#v", model, got)
+		for _, key := range []string{"safetySettings", "toolConfig"} {
+			if _, ok := inner[key]; ok {
+				t.Fatalf("%s sent %s upstream", model, key)
+			}
+		}
+		if role := jsonvalue.Map(inner["systemInstruction"])["role"]; role != "user" {
+			t.Fatalf("%s systemInstruction role = %#v, want user", model, role)
+		}
+		for key := range inner {
+			if !antigravityAgentRequestFields[key] {
+				t.Fatalf("%s sent field %q the CLI never sends", model, key)
+			}
 		}
 	}
-	if got := thinking("gemini-4-neon-xhigh", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`); got["thinkingLevel"] != float64(100) || got["includeThoughts"] != true {
-		t.Fatalf("a request without generationConfig got %#v", got)
+
+	// Without catalog values the client's limit stays, clamped as before.
+	inner := request("gemini-3.8-flash-high", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":1024}}`)
+	if config := jsonvalue.Map(inner["generationConfig"]); config["maxOutputTokens"] != float64(1024) {
+		t.Fatalf("a model without catalog values lost the client's limit: %#v", config)
 	}
-	if got := thinking("gemini-4-neon-xhigh", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":false}}}`); got["includeThoughts"] != false {
-		t.Fatalf("an explicit includeThoughts=false was overridden: %#v", got)
+
+	forced := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"object"}}]}],"toolConfig":{"includeServerSideToolInvocations":true,"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`
+	toolConfig := jsonvalue.Map(request("gemini-4-neon-xhigh", forced)["toolConfig"])
+	if len(toolConfig) != 1 || jsonvalue.Map(toolConfig["functionCallingConfig"])["mode"] != "ANY" {
+		t.Fatalf("a forced function call must keep only its functionCallingConfig: %#v", toolConfig)
 	}
-	if got := thinking("gemini-3.8-flash-high", turn); got["thinkingLevel"] != "xhigh" || got["thinkingBudget"] != float64(2048) {
-		t.Fatalf("a model without a catalog level lost the client's config: %#v", got)
+}
+
+func TestAntigravitySessionIDsSpanTheSignedRange(t *testing.T) {
+	negative, positive := 0, 0
+	for i := 0; i < 200; i++ {
+		id := antigravitySessionIDFromSeed(fmt.Sprintf("seed-%d", i))
+		if !isAntigravitySessionID(id) {
+			t.Fatalf("derived id %q is not a valid session id", id)
+		}
+		if strings.HasPrefix(id, "-") {
+			negative++
+		} else {
+			positive++
+		}
 	}
-	if got := thinking("claude-sonnet-5-5-high", turn); got["thinkingLevel"] != "xhigh" {
-		t.Fatalf("a Claude model got the catalog level: %#v", got)
+	if negative < 60 || positive < 60 {
+		t.Fatalf("session ids not spread over both signs: %d negative, %d positive", negative, positive)
+	}
+	if antigravitySessionIDFromSeed("same") != antigravitySessionIDFromSeed("same") {
+		t.Fatal("session id derivation is not stable")
+	}
+	for id, want := range map[string]bool{"-4067344254508433446": true, "1103088906477343993": true, "0": false, "+12": false, "": false, "x": false} {
+		if got := isAntigravitySessionID(id); got != want {
+			t.Fatalf("isAntigravitySessionID(%q) = %v, want %v", id, got, want)
+		}
 	}
 }
