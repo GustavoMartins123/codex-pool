@@ -73,11 +73,12 @@ the wire.
   calls the CLI makes when it starts, in the same order and grouping. A session
   starts on the account's first use since the pool started, after 30 minutes
   without use, and every 6 hours on an account in constant use. The calls are:
-  1. `userinfo`, `loadCodeAssist`
+  1. `userinfo` (followed by a download of the profile picture it names),
+     `loadCodeAssist`
   2. `retrieveUserQuotaSummary`, `fetchUserInfo`, `fetchAvailableModels`,
      `fetchAdminControls`
   3. `listExperiments`, `loadCodeAssist`
-  4. `fetchConfig` (twice), `userinfo`, `fetchUserInfo`
+  4. `fetchConfig` (twice), `userinfo` (and the picture again), `fetchUserInfo`
   5. `loadCodeAssist`
 
   Calls in the same group run concurrently. Responses are discarded. The whole
