@@ -140,6 +140,10 @@ func (h *proxyHandler) handleAccountTableAction(w http.ResponseWriter, r *http.R
 		if h.authorizeAccountDeletion(w, r, id) {
 			h.handleAccountDelete(w, r, id)
 		}
+	case "plan-sharing":
+		if h.authorizeAccountManagement(w, r, id) {
+			h.setAccountPlanSharing(w, r, id)
+		}
 	default:
 		httpwire.RespondJSONError(w, http.StatusNotFound, "unknown account action")
 	}

@@ -62,6 +62,8 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		PublicID                string      `json:"public_id"`
 		Type                    AccountType `json:"type"`
 		PlanType                string      `json:"plan_type,omitempty"`
+		PlanName                string      `json:"plan_name,omitempty"`
+		PlanSharing             string      `json:"plan_sharing,omitempty"`
 		Email                   string      `json:"email,omitempty"`
 		AccountID               string      `json:"account_id,omitempty"`
 		IDTokenChatGPTAccountID string      `json:"id_token_chatgpt_account_id,omitempty"`
@@ -126,6 +128,7 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 		canConsumeReset := h.passport.authorizeAccount(providerContributionActor(r), a, "consume_reset") == nil
 		a.mu.Lock()
 		planType := a.PlanType
+		planName, planSharing := a.PlanName, a.PlanSharing
 		email := a.Email
 		accountID := a.codex.AccountID
 		idTokID := a.codex.IDTokenChatGPTAccountID
@@ -180,6 +183,8 @@ func (h *proxyHandler) serveAccounts(w http.ResponseWriter, r *http.Request) {
 			PublicID:                hashAccountID(a.ID),
 			Type:                    a.Type,
 			PlanType:                planType,
+			PlanName:                planName,
+			PlanSharing:             planSharing,
 			Email:                   email,
 			AccountID:               accountID,
 			IDTokenChatGPTAccountID: idTokID,
