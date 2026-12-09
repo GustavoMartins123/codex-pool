@@ -628,6 +628,13 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .workspace-editor-actions button { min-height: 32px; padding: 0 12px; border: 1px solid var(--rule-hot); background: transparent; color: var(--gold); cursor: pointer; font: inherit; }
 .workspace-editor-actions button[type="submit"] { background: var(--gold); color: var(--void); }
 .workspace-editor-error { color: #ff8b80; }
+.plan-chip { flex: 0 0 auto; margin-left: 8px; padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--muted) 55%, transparent); color: var(--ink); font: .62rem "IBM Plex Mono", monospace; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.account-identity small .plan-chip { margin-left: 0; }
+.inspector-plan-sharing { margin-top: 14px; font-family: "IBM Plex Mono", monospace; }
+.inspector-plan-sharing label { display: flex; align-items: center; gap: 10px; min-height: 36px; color: var(--ink); font-size: .78rem; cursor: pointer; }
+.inspector-plan-sharing input { width: 16px; height: 16px; accent-color: var(--gold); }
+.inspector-plan-sharing > small { display: block; color: var(--muted); font-size: .6875rem; }
+.inspector-plan-sharing .signal-error { margin: 8px 0 0; }
 .inspector-workspace { margin-top: 24px; padding-left: 12px; box-shadow: inset 3px 0 0 var(--workspace); font-family: "IBM Plex Mono", monospace; }
 .inspector-workspace header { min-height: 38px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: .75rem; }
 .inspector-workspace header strong { color: var(--ink); font-size: .9rem; overflow-wrap: anywhere; text-align: right; }

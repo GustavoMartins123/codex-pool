@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,6 +148,12 @@ func (h *proxyHandler) verifyAntigravityAccount(ctx context.Context, acc *Accoun
 
 	clearAntigravityHealth(h.pool.antigravity, acc)
 	clearAntigravityAuthFailure(h.pool.antigravity, acc)
+	// The periodic plan check rides on the quota sync, which leaves idle
+	// accounts alone, so a plan that changed while the account sat idle, such
+	// as joining a Google One family, shows only after a manual verify.
+	if err := h.checkAntigravityPlan(ctx, acc); err != nil {
+		log.Printf("antigravity verify %s: plan check failed: %v", acc.ID, err)
+	}
 	if antigravityQuotaExhausted(summary) {
 		return fail("quota_exhausted", "all enabled quota buckets are exhausted")
 	}

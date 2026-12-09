@@ -74,6 +74,8 @@ type AccountStats struct {
 	ID                        string            `json:"id"` // hashed
 	Type                      string            `json:"type"`
 	PlanType                  string            `json:"plan_type"`
+	PlanName                  string            `json:"plan_name,omitempty"`
+	PlanSharing               string            `json:"plan_sharing,omitempty"`
 	ResetWindows              ResetWindowPolicy `json:"reset_windows"`
 	Status                    string            `json:"status"` // healthy, degraded, cooldown, verification_required, needs_login, dead
 	NeedsLogin                bool              `json:"needs_login,omitempty"`
@@ -305,6 +307,8 @@ func (h *proxyHandler) writePoolStats(w http.ResponseWriter, accounts []*Account
 			ID:                       hashAccountID(acc.ID),
 			Type:                     accType,
 			PlanType:                 formatPlanWithTier(acc.PlanType, acc.RateLimitTier),
+			PlanName:                 acc.PlanName,
+			PlanSharing:              acc.PlanSharing,
 			ResetWindows:             resetWindowPolicy(acc.Type, acc.PlanType),
 			Status:                   status,
 			NeedsLogin:               needsLogin,

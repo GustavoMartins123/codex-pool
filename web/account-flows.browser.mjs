@@ -49,6 +49,10 @@ const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width
   if (mode === 'antigravity-update') {
     poolStats = { ...stats, total_accounts: 1, active_accounts: 1, accounts: [probeAccountStats('pool-antigravity', 'antigravity')], antigravity_client: { pinned_version: '1.5.26', pinned_cl: '1038183979', latest_version: '1.5.27', update_available: true, checked_at: '2026-09-04T11:00:00Z' } };
   }
+  if (mode === 'antigravity-family') {
+    adminRows = [{ ...probeAdminAccount('pool-ag-family', 'antigravity', true), plan_type: 'g1-ultra-tier', plan_name: 'Google AI Ultra', plan_sharing: 'family' }];
+    poolStats = { ...stats, total_accounts: 1, active_accounts: 1, accounts: [{ ...probeAccountStats('pool-ag-family', 'antigravity'), plan_type: 'g1-ultra-tier', plan_name: 'Google AI Ultra', plan_sharing: 'family' }] };
+  }
   if (mode === 'verify-probe') {
     adminRows = [probeAdminAccount('pool-codex', 'codex', true), probeAdminAccount('pool-xiaomi', 'xiaomi', false)];
     poolStats = { ...stats, total_accounts: 2, active_accounts: 2, accounts: [probeAccountStats('pool-codex', 'codex'), probeAccountStats('pool-xiaomi', 'xiaomi')] };
@@ -128,6 +132,16 @@ const open = async (path = '/?view=mine', mode = 'signed-in', viewport = { width
       assert.ok(owned.some(account => account.id === id));
       owned = owned.filter(account => account.id !== id);
       body = { id, status: 'deleted' };
+    }
+    else if (url.pathname.startsWith('/api/account-table/') && url.pathname.endsWith('/plan-sharing')) {
+      assert.equal(request.method(), 'POST');
+      assert.equal(request.headers()['x-csrf-token'], 'browser-fixture');
+      const id = url.pathname.split('/')[3];
+      const sharing = JSON.parse(request.postData()).sharing;
+      assert.ok(sharing === 'family' || sharing === '');
+      adminRows = adminRows.map(row => row.id === id ? { ...row, plan_sharing: sharing || undefined } : row);
+      poolStats = { ...poolStats, accounts: poolStats.accounts.map(item => item.id === `public-${id}` ? { ...item, plan_sharing: sharing || undefined } : item) };
+      body = { account_id: id, plan_sharing: sharing };
     }
     else if (url.pathname.startsWith('/api/account-table/') && url.pathname.endsWith('/verify')) {
       assert.equal(request.method(), 'POST');
@@ -581,6 +595,23 @@ try {
     await unavailable.waitForFunction(() => document.querySelector('.contribution-dialog [role=alert]')?.textContent.includes('Too many pending Qwen logins'));
     assert.equal(await unavailable.$('.contribution-dialog input'), null);
     assert.deepEqual(loginErrors, []); await unavailable.close();
+  });
+  await check('a family Ultra account shows its plan name and family mark, and the mark toggles', async () => {
+    for (const width of [1365, 390]) {
+      const { page, errors } = await open('/?view=accounts&account=pool-ag-family', 'antigravity-family', { width, height: 1000 }, '.plan-chip');
+      const row = await page.$eval('button.account-row[aria-label*="Google AI Ultra"]', el => el.textContent);
+      assert.match(row, /Google AI Ultra/); assert.match(row, /Family/); assert.doesNotMatch(row, /g1-ultra-tier/);
+      assert.match(await page.$eval('.inspector-provider', el => el.textContent), /Antigravity · Google AI UltraFamily plan/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Family plan overflows at ${width}px`);
+      await page.screenshot({ path: `test-results/antigravity-family-${width}.png` });
+      if (width === 1365) {
+        await page.click('.inspector-plan-sharing input');
+        await page.waitForFunction(() => !document.querySelector('.plan-chip') && document.querySelector('.inspector-plan-sharing input')?.checked === false);
+        await page.click('.inspector-plan-sharing input');
+        await page.waitForFunction(() => document.querySelectorAll('.plan-chip').length === 2);
+      }
+      assert.deepEqual(errors, []); await page.close();
+    }
   });
   await check('verify probes reach every provider with a probe and skip the rest', async () => {
     const { page, errors } = await open('/?view=accounts&account=pool-codex', 'verify-probe');

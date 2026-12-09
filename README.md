@@ -206,6 +206,8 @@ The pool key goes to `~/.config/codex-pool/agy.env` (mode 600 on Unix), and Gemi
 
 **Google Antigravity account**: open the dashboard, choose "Contribute an account", then press "Google Antigravity". The popup completes the callback automatically. Pasting the callback URL remains available when popups are blocked.
 
+Antigravity accounts show the plan Google reports for them, such as "Google AI Ultra". A Google One family member receives the family's plan, and Google does not say who pays for it, so an operator can tick "Family plan" in the account details to mark it; the accounts list and details then label it Family. The plan is checked again when an account starts a session and when you verify it, so a plan that changed while the account sat idle shows after either.
+
 The sign-in flow uses Antigravity's shipped Google OAuth client and its fixed `http://localhost:51121/oauth-callback` redirect, matching CLIProxyAPI and VibeProxy. When the pool runs on the same machine as the browser, the popup completes on its own. For a remote pool, paste the failed localhost callback URL into the contribution dialog; the state and PKCE verifier are still checked before exchange.
 
 `ANTIGRAVITY_OAUTH_CLIENT_ID`, `ANTIGRAVITY_OAUTH_CLIENT_SECRET`, and `ANTIGRAVITY_OAUTH_REDIRECT_URI` remain available for tests or a separately registered Google OAuth client. `ANTIGRAVITY_CLIENT_VERSION` and `ANTIGRAVITY_CLIENT_CL` override the pinned Antigravity CLI version and changelist used in upstream requests; set them together. `UPSTREAM_ANTIGRAVITY_BASE`, `UPSTREAM_ANTIGRAVITY_DAILY_BASE`, and `UPSTREAM_ANTIGRAVITY_ONBOARD_BASE` override the production, generation, and onboarding Cloud Code Assist hosts.

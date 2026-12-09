@@ -59,6 +59,8 @@ type AntigravityAuthJSON struct {
 	Email             string                      `json:"email,omitempty"`
 	ProjectID         string                      `json:"project_id"`
 	PlanType          string                      `json:"plan_type,omitempty"`
+	PlanName          string                      `json:"plan_name,omitempty"`
+	PlanSharing       string                      `json:"plan_sharing,omitempty"`
 	LastRefresh       string                      `json:"last_refresh,omitempty"`
 	Disabled          bool                        `json:"disabled,omitempty"`
 	Dead              bool                        `json:"dead,omitempty"`

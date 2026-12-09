@@ -896,14 +896,47 @@ func findDefaultAntigravityTier(root map[string]any) string {
 }
 
 func findAntigravityTierID(root map[string]any) string {
+	id, _ := findAntigravityTier(root)
+	return id
+}
+
+// findAntigravityTier returns the plan loadCodeAssist reports and its display
+// name. paidTier wins: consumer accounts always report currentTier free-tier,
+// and a Google One subscription, including one shared through a family, shows
+// as paidTier (g1-ultra-tier, "Google AI Ultra").
+func findAntigravityTier(root map[string]any) (id, name string) {
 	for _, key := range []string{"paidTier", "currentTier"} {
 		if tier, ok := root[key].(map[string]any); ok {
 			if id, _ := tier["id"].(string); id != "" {
-				return id
+				name, _ := tier["name"].(string)
+				return id, strings.TrimSpace(name)
 			}
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// updateAntigravityPlan records the plan and its display name from a
+// loadCodeAssist answer, saving the account when either changed.
+func updateAntigravityPlan(rt *antigravityRuntime, a *Account, root map[string]any) bool {
+	plan, name := findAntigravityTier(root)
+	if plan == "" {
+		return false
+	}
+	a.mu.Lock()
+	previous, previousName := a.PlanType, a.PlanName
+	a.PlanType, a.PlanName = plan, name
+	a.mu.Unlock()
+	if previous == plan && previousName == name {
+		return true
+	}
+	if previous != plan {
+		log.Printf("%s account %s plan changed: %s -> %s", a.Type, a.ID, previous, plan)
+	}
+	if err := saveAccount(rt, a); err != nil {
+		log.Printf("save %s plan change: %v", a.ID, err)
+	}
+	return true
 }
 
 func (h *proxyHandler) checkAntigravityPlan(ctx context.Context, account *Account) error {
@@ -927,12 +960,10 @@ func (h *proxyHandler) checkAntigravityPlan(ctx context.Context, account *Accoun
 			}
 			continue
 		}
-		plan := findAntigravityTierID(root)
-		if plan == "" {
+		if !updateAntigravityPlan(h.pool.antigravity, account, root) {
 			lastErr = errors.New("loadCodeAssist returned no tier")
 			continue
 		}
-		updateAccountPlan(h.pool.antigravity, account, plan)
 		return nil
 	}
 	return lastErr
