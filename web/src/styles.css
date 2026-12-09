@@ -215,7 +215,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .chart-corner-readout span, .chart-corner-readout small { display: block; color: var(--muted); font-size: .58rem; letter-spacing: .07em; }
 .burn-readout { position: absolute; bottom: 10px; right: 12px; display: flex; gap: 13px; color: var(--gold); font: .56rem "IBM Plex Mono", monospace; pointer-events: none; }
 
-.provider-lanes { display: flex; flex-direction: column; }
+.provider-lanes { display: flex; flex-direction: column; container: provider-lanes / inline-size; }
 .provider-head, .provider-lane { display: grid; grid-template-columns: 160px minmax(200px,1fr) 110px 100px 82px 110px 94px; align-items: center; }
 .provider-head { min-height: 32px; border-bottom: 1px solid var(--rule); color: var(--muted); font: 600 .6875rem "IBM Plex Mono", monospace; letter-spacing: .04em; }
 .provider-head span { padding: 0 12px; }
@@ -803,14 +803,6 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .chart-stage.large, .chart-stage.medium { height: 245px; }
   .chart-stage button { min-height: 44px; }
   .chart-corner-readout { top: 52px; right: 10px; }
-  .provider-head { display: none; }
-  .provider-lane { min-height: 0; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; padding: 12px; }
-  .provider-name { grid-column: 1 / 4; padding: 0; }
-  .quota-field { grid-column: 4 / 7; width: 100%; margin: 0; }
-  .lane-stat { grid-column: span 2; padding: 0; }
-  .lane-stat span { display: block; margin-bottom: 3px; color: var(--faint); font-size: .58rem; text-transform: uppercase; }
-  .lane-spark { grid-column: 1 / 4; padding: 0; }
-  .lane-status { grid-column: 4 / 7; display: block; align-self: center; text-align: right; }
   .origin-head, .origin-row { grid-template-columns: 1fr 66px 48px .8fr; }
   .view-title { display: block; margin-bottom: 20px; }
   .view-title h1 { font-size: 1.75rem; }
@@ -1507,4 +1499,18 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .conversation-flags { justify-items: start; }
   .conversation-detail .detail-actions button, .approval-card .danger-action, .live-status-row button { min-height: 44px; }
   .transcript { max-height: 480px; padding: 10px 8px; }
+}
+
+/* The lane grid needs about 650px. Stack it by the room the lanes actually
+   have, not the viewport: next to the navigation rail, viewports just above
+   the mobile breakpoint leave the lanes only about 530px. */
+@container provider-lanes (max-width: 649px) {
+  .provider-head { display: none; }
+  .provider-lane { min-height: 0; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; padding: 12px; }
+  .provider-name { grid-column: 1 / 4; padding: 0; }
+  .quota-field { grid-column: 4 / 7; width: 100%; margin: 0; }
+  .lane-stat { grid-column: span 2; padding: 0; }
+  .lane-stat span { display: block; margin-bottom: 3px; color: var(--faint); font-size: .58rem; text-transform: uppercase; }
+  .lane-spark { grid-column: 1 / 4; padding: 0; }
+  .lane-status { grid-column: 4 / 7; display: block; align-self: center; text-align: right; }
 }
