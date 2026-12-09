@@ -359,17 +359,12 @@ var antigravityAgentRequestFields = map[string]bool{
 }
 
 // keepAntigravityAgentRequestFields trims an agent request to the CLI's
-// fields, dropping safetySettings, cachedContent and anything else a client
-// sent, and gives the system instruction the CLI's "user" role. toolConfig
-// goes too, except when the client forces a function call: the CLI never
-// forces one, and dropping that would let the model answer without calling
-// the tool the client requires.
+// fields, dropping toolConfig, safetySettings, cachedContent and anything else
+// a client sent, and gives the system instruction the CLI's "user" role. The
+// CLI never sends a toolConfig, so function calling runs in Gemini's default
+// AUTO mode even when a client asks to force a call.
 func keepAntigravityAgentRequestFields(gemini map[string]any) {
 	for key := range gemini {
-		if key == "toolConfig" && antigravityToolConfigForcesCall(gemini[key]) {
-			gemini[key] = map[string]any{"functionCallingConfig": jsonvalue.Map(gemini[key])["functionCallingConfig"]}
-			continue
-		}
 		if !antigravityAgentRequestFields[key] {
 			delete(gemini, key)
 		}
@@ -377,24 +372,6 @@ func keepAntigravityAgentRequestFields(gemini map[string]any) {
 	if system := jsonvalue.Map(gemini["systemInstruction"]); system != nil {
 		system["role"] = "user"
 	}
-}
-
-// antigravityToolConfigForcesCall reports a functionCallingConfig other than
-// Gemini's default: a mode besides AUTO, or a list of allowed functions.
-func antigravityToolConfigForcesCall(value any) bool {
-	calling := jsonvalue.Map(jsonvalue.Map(value)["functionCallingConfig"])
-	if calling == nil {
-		return false
-	}
-	mode := strings.ToUpper(strings.TrimSpace(jsonvalue.String(calling["mode"])))
-	allowed := 0
-	switch names := calling["allowedFunctionNames"].(type) {
-	case []string:
-		allowed = len(names)
-	case []any:
-		allowed = len(names)
-	}
-	return (mode != "" && mode != "AUTO") || allowed > 0
 }
 
 // antigravityWireThinkingLevel encodes a catalog thinking level the way the

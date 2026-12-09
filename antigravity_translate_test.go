@@ -315,9 +315,10 @@ func TestBuildAntigravityResponsesMapsFunctionNamesDeterministically(t *testing.
 	if len(firstMapped) > 64 || len(secondMapped) > 64 {
 		t.Fatalf("mapped names exceed Gemini limit: %d, %d", len(firstMapped), len(secondMapped))
 	}
-	allowed := inner["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)["allowedFunctionNames"].([]any)
-	if allowed[0] != secondMapped {
-		t.Fatalf("tool choice = %#v, want %q", allowed, secondMapped)
+	// The CLI never forces a function call, so the client's tool_choice
+	// does not travel upstream.
+	if toolConfig, exists := inner["toolConfig"]; exists {
+		t.Fatalf("tool choice sent upstream: %#v", toolConfig)
 	}
 	contents := inner["contents"].([]any)
 	if len(contents) != 4 {
@@ -942,9 +943,8 @@ func TestPrepareAntigravitySendsTheCatalogGenerationLikeAgy(t *testing.T) {
 	}
 
 	forced := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"object"}}]}],"toolConfig":{"includeServerSideToolInvocations":true,"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`
-	toolConfig := jsonvalue.Map(request("gemini-4-neon-xhigh", forced)["toolConfig"])
-	if len(toolConfig) != 1 || jsonvalue.Map(toolConfig["functionCallingConfig"])["mode"] != "ANY" {
-		t.Fatalf("a forced function call must keep only its functionCallingConfig: %#v", toolConfig)
+	if toolConfig, exists := request("gemini-4-neon-xhigh", forced)["toolConfig"]; exists {
+		t.Fatalf("a forced function call sent a toolConfig the CLI never sends: %#v", toolConfig)
 	}
 }
 
