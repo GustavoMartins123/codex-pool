@@ -30,8 +30,12 @@ func TestAstraCostThreshold(t *testing.T) {
 
 func TestAstra62AndNeonPublishedPrices(t *testing.T) {
 	pd := testPricingData(t)
+	astra62 := TieredPricing(8, 40, 0.4, 10, 272000, 16, 60, 0.8, 20)
 	for model, want := range map[string]ModelPricing{
-		"gpt-6.2-astra":                   TieredPricing(8, 40, 0.4, 10, 272000, 16, 60, 0.8, 20),
+		"gpt-6.3-astra":                   astra62,
+		"gpt-6.3-astra[1m]":               astra62,
+		"gpt-6.3-astra [1m]":              astra62,
+		"gpt-6.2-astra":                   astra62,
 		"antigravity/gemini-4-neon-xhigh": FlatPricing(3, 15, 0.15, 0),
 	} {
 		if got, ok := pd.LookupPricing(model); !ok || got != want {

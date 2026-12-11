@@ -227,6 +227,10 @@ func TestCodexModelsEndpointListsDiscoveredCodexModels(t *testing.T) {
 				ID: "gpt-6.2-sol", DisplayName: "GPT-6.2 Sol", ContextWindow: 500000,
 				ReasoningEfforts: []string{"low", "medium", "high", "xhigh"}, DefaultReasoningEffort: "high",
 			},
+			"gpt-6.3-astra": {
+				ID: "gpt-6.3-astra", DisplayName: "GPT-6.3 Astra", ContextWindow: 272000,
+				ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"}, DefaultReasoningEffort: "xhigh",
+			},
 			"gpt-6.2-astra": {
 				ID: "gpt-6.2-astra", DisplayName: "GPT-6.2 Astra", ContextWindow: 272000,
 				ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"}, DefaultReasoningEffort: "xhigh",
@@ -281,7 +285,7 @@ func TestCodexModelsEndpointListsDiscoveredCodexModels(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	wantFirst := []string{"gpt-6.10-luna", "gpt-6.2-astra", "gpt-6.2-astra[1m]", "gpt-6.2-sol", "gpt-6.2-sol[1m]", "gpt-6.2-terra", "gpt-6.2-luna", "gpt-6.1-sol"}
+	wantFirst := []string{"gpt-6.10-luna", "gpt-6.3-astra", "gpt-6.3-astra[1m]", "gpt-6.2-astra", "gpt-6.2-astra[1m]", "gpt-6.2-sol", "gpt-6.2-sol[1m]", "gpt-6.2-terra", "gpt-6.2-luna", "gpt-6.1-sol"}
 	if len(catalog.Models) < len(wantFirst) {
 		t.Fatalf("catalog has %d models, want at least %d", len(catalog.Models), len(wantFirst))
 	}
@@ -318,7 +322,7 @@ func TestCodexModelsEndpointListsDiscoveredCodexModels(t *testing.T) {
 			t.Fatalf("upstream model metadata was rewritten: %+v", model)
 		}
 	}
-	for _, id := range []string{"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"} {
+	for _, id := range []string{"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"} {
 		if counts[id] != 1 {
 			t.Fatalf("catalog has %d entries for %s", counts[id], id)
 		}
