@@ -394,6 +394,9 @@ name = "OpenAI via codex-pool proxy"
 base_url = "http://old.example"
 wire_api = "responses"
 
+[model_providers.codex-pool.features]
+responses_websockets_v2 = true
+
 [model_providers.codex-pool.capabilities]
 remote_compaction = "unsupported"
 
@@ -524,6 +527,9 @@ base_url = "http://old.example"
 wire_api = "responses"
 requires_openai_auth = true
 
+[model_providers.codex-pool.features]
+responses_websockets_v2 = true
+
 [projects."/home/user/demo"]
 trust_level = "trusted"
 `,
@@ -539,6 +545,9 @@ name = "OpenAI via codex-pool proxy"
 base_url = "http://old.example"
 wire_api = "responses"
 requires_openai_auth = true
+
+[model_providers.codex-pool.features]
+responses_websockets_v2 = true
 
 [projects."/home/user/demo"]
 trust_level = "trusted"
@@ -596,6 +605,9 @@ base_url = "http://old.example"
 wire_api = "responses"
 requires_openai_auth = true
 
+[model_providers.codex-pool.features]
+responses_websockets_v2 = true
+
 [projects."/home/user/demo"]
 trust_level = "trusted"
 `,
@@ -611,6 +623,9 @@ name = "OpenAI via codex-pool proxy"
 base_url = "http://old.example"
 wire_api = "responses"
 requires_openai_auth = true
+
+[model_providers.codex-pool.features]
+responses_websockets_v2 = true
 
 [projects."/home/user/demo"]
 trust_level = "trusted"
@@ -688,6 +703,12 @@ func assertCodexRootRouting(t *testing.T, text string) {
 // summary turn that ends in a tool call leaves only the preamble as context.
 func assertCodexNativeCompaction(t *testing.T, text string) {
 	t.Helper()
+	if !strings.Contains(text, "supports_websockets = true") {
+		t.Fatalf("provider does not enable websockets:\n%s", text)
+	}
+	if strings.Contains(text, "[model_providers.codex-pool.features]") || strings.Contains(text, "responses_websockets_v2") {
+		t.Fatalf("provider still writes deprecated model_providers.codex-pool.features block:\n%s", text)
+	}
 	if got := strings.Count(text, "[model_providers.codex-pool.capabilities]"); got != 1 {
 		t.Fatalf("expected one provider capabilities block, got %d:\n%s", got, text)
 	}

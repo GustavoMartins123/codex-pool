@@ -154,7 +154,7 @@ func runAIStudioResponsesRealCodexCLI(t *testing.T, binary string, websockets bo
 		`mcp_servers={}`, `features.apps=false`, `features.shell_snapshot=false`,
 	}
 	if websockets {
-		settings = append(settings, `model_providers.aistudio-test.supports_websockets=true`, `model_providers.aistudio-test.features.responses_websockets_v2=true`)
+		settings = append(settings, `model_providers.aistudio-test.supports_websockets=true`)
 	} else {
 		settings = append(settings, `model_providers.aistudio-test.supports_websockets=false`)
 	}

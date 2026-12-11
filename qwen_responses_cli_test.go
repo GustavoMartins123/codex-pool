@@ -171,7 +171,7 @@ func runQwenResponsesRealCodexCLI(t *testing.T, binary string, websockets bool) 
 		`mcp_servers={}`, `features.apps=false`, `features.shell_snapshot=false`,
 	}
 	if websockets {
-		settings = append(settings, `model_providers.qwen-test.supports_websockets=true`, `model_providers.qwen-test.features.responses_websockets_v2=true`)
+		settings = append(settings, `model_providers.qwen-test.supports_websockets=true`)
 	} else {
 		settings = append(settings, `model_providers.qwen-test.supports_websockets=false`)
 	}

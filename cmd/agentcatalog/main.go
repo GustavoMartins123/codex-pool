@@ -51,10 +51,10 @@ type manifest struct {
 }
 
 func main() {
-	version := flag.String("codex", "", "Codex release to pin, such as 0.164.0")
+	version := flag.String("codex", "", "Codex release to pin, such as 0.177.1")
 	flag.Parse()
 	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(*version) {
-		fail(errors.New("-codex must be a stable release version such as 0.164.0"))
+		fail(errors.New("-codex must be a stable release version such as 0.177.1"))
 	}
 	client := &http.Client{Timeout: 60 * time.Second}
 	var entries strings.Builder

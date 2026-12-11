@@ -178,11 +178,8 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 			return codexCyberSwapResult{err: err, finalAccount: opts.InitialAccount}
 		}
 	}
-	turnState := upstreamResp.Header.Get("x-codex-turn-state")
-	if turnState != "" {
-		w.Header().Set("x-codex-turn-state", turnState)
-	}
-	h.noteCodexTurnState(opts.UserID, opts.ConversationID, opts.InitialAccount, turnState)
+	forwardCodexWebSocketUpgradeHeaders(w.Header(), upstreamResp.Header, opts.ReadLimit)
+	h.noteCodexTurnState(opts.UserID, opts.ConversationID, opts.InitialAccount, upstreamResp.Header.Get(codexTurnStateHeader))
 
 	acceptOpts := &websocket.AcceptOptions{
 		InsecureSkipVerify: true,

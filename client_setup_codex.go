@@ -377,9 +377,6 @@ wire_api = "responses"
 requires_openai_auth = true
 supports_websockets = true
 
-[model_providers.codex-pool.features]
-responses_websockets_v2 = true
-
 [model_providers.codex-pool.capabilities]
 remote_compaction = "v2"
 
@@ -439,9 +436,6 @@ args = ["-NoLogo", "-NoProfile", "-File", "$mcpScriptToml", "$BaseUrl"]
     'wire_api = "responses"' + $nl +
     'requires_openai_auth = true' + $nl +
     'supports_websockets = true' + $nl +
-    $nl +
-    '[model_providers.codex-pool.features]' + $nl +
-    'responses_websockets_v2 = true' + $nl +
     $nl +
     '[model_providers.codex-pool.capabilities]' + $nl +
     'remote_compaction = "v2"' + $nl +
@@ -734,9 +728,6 @@ wire_api = "responses"
 requires_openai_auth = true
 supports_websockets = true
 
-[model_providers.codex-pool.features]
-responses_websockets_v2 = true
-
 [model_providers.codex-pool.capabilities]
 remote_compaction = "v2"
 
@@ -835,9 +826,6 @@ base_url = "$BASE_URL"
 wire_api = "responses"
 requires_openai_auth = true
 supports_websockets = true
-
-[model_providers.codex-pool.features]
-responses_websockets_v2 = true
 
 [model_providers.codex-pool.capabilities]
 remote_compaction = "v2"

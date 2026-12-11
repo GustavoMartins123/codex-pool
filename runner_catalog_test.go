@@ -197,7 +197,7 @@ func TestCodexModelsEndpointListsQwenModels(t *testing.T) {
 		}
 		return qwenJSONResponse(200, `{"models":[{"slug":"gpt-6.1-sol","display_name":"GPT"}]}`), nil
 	}), codex, qwen)
-	req := httptest.NewRequest("GET", "/backend-api/codex/models?client_version=0.164.0", nil)
+	req := httptest.NewRequest("GET", "/backend-api/codex/models?client_version=0.177.1", nil)
 	req.Header.Set("Authorization", "Bearer "+generateClaudePoolToken("codex-catalog-qwen-secret", "codex-client"))
 	rr := httptest.NewRecorder()
 	testPoolProxyRequest(t, h, rr, req, "codex-catalog")
@@ -259,7 +259,7 @@ func TestCodexModelsEndpointListsDiscoveredCodexModels(t *testing.T) {
 			{"slug":"upstream-other-b","priority":7}
 		]}`), nil
 	}), upstream, discovered, grok)
-	req := httptest.NewRequest("GET", "/backend-api/codex/models?client_version=0.164.0", nil)
+	req := httptest.NewRequest("GET", "/backend-api/codex/models?client_version=0.177.1", nil)
 	req.Header.Set("Authorization", "Bearer "+generateClaudePoolToken("codex-catalog-discovery-secret", "codex-client"))
 	rr := httptest.NewRecorder()
 	testPoolProxyRequest(t, h, rr, req, "codex-catalog")
@@ -399,7 +399,7 @@ func TestCodexModelsEndpointServesStaticGPTModelsFromDiscovery(t *testing.T) {
 	h := qwenTestHandler(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return qwenJSONResponse(200, `{"models":[{"slug":"gpt-6.1-sol","display_name":"GPT","base_instructions":"You are Codex on gpt-6.1-sol."}]}`), nil
 	}), upstream, discovered)
-	req := httptest.NewRequest("GET", "/backend-api/codex/models?client_version=0.164.0", nil)
+	req := httptest.NewRequest("GET", "/backend-api/codex/models?client_version=0.177.1", nil)
 	req.Header.Set("Authorization", "Bearer "+generateClaudePoolToken("codex-catalog-static-secret", "codex-client"))
 	rr := httptest.NewRecorder()
 	testPoolProxyRequest(t, h, rr, req, "codex-catalog")
