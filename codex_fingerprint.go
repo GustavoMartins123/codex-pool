@@ -20,12 +20,12 @@ import (
 
 const (
 	codexDefaultOriginator     = "Codex Desktop"
-	codexDefaultAppVersion     = "26.928.20755"
-	codexDefaultBuildNumber    = "12246"
+	codexDefaultAppVersion     = "26.1209.22210"
+	codexDefaultBuildNumber    = "38863"
 	codexDefaultChromium       = "144"
 	codexDefaultResidency      = "us"
 	codexAppcastURL            = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml"
-	codexFingerprintPollPeriod = 72 * time.Hour
+	codexFingerprintPollPeriod = 6 * time.Hour
 )
 
 type codexFingerprintState struct {
