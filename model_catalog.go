@@ -25,13 +25,15 @@ type poolModel struct {
 // (upstream 05c6b43 saw context_window=500000 from the same endpoint).
 // The Codex CLI model catalog (codex-rs/models-manager/models.json, 2026-12)
 // reports context_window 500000 for gpt-6.2-sol and gpt-6.1-terra and 272000
-// for gpt-6.2-astra, gpt-6-sol and gpt-6-luna; GPT-6.2 Astra and Sol accept
-// up to 1M tokens.
+// for gpt-6.2-astra, gpt-6-sol and gpt-6-luna; GPT-6.3 Astra, GPT-6.2 Astra
+// and GPT-6.2 Sol accept up to 1M tokens.
 var poolModels = []poolModel{
 	{AccountType: AccountTypeCodex, ID: defaultCodexModel, DisplayName: "GPT-6-Astra", Description: "Frontier model for complex, demanding work.", ContextWindow: 272000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}, RequiresDiscovery: true},
 	{AccountType: AccountTypeCodex, ID: "gpt-6-astra[1m]", DisplayName: "GPT-6-Astra (1M)", Description: "This is really fucking expensive.", ContextWindow: 1000000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}},
 	{AccountType: AccountTypeCodex, ID: "gpt-6.1-sol", DisplayName: "GPT-6.1-Sol", Description: "Latest workhorse model for coding and everyday work.", ContextWindow: 500000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}, RequiresDiscovery: true},
 	{AccountType: AccountTypeCodex, ID: "gpt-6.1-sol[1m]", DisplayName: "GPT-6.1-Sol (1M)", Description: "Latest workhorse model with a 1M context window.", ContextWindow: 1000000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}},
+	{AccountType: AccountTypeCodex, ID: "gpt-6.3-astra", DisplayName: "GPT-6.3-Astra", Description: "Our flagship model for complex coding, visual design, and research.", ContextWindow: 272000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image", "audio"}, RequiresDiscovery: true},
+	{AccountType: AccountTypeCodex, ID: "gpt-6.3-astra[1m]", DisplayName: "GPT-6.3-Astra (1M)", Description: "Our flagship model with a 1M context window.", ContextWindow: 1000000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image", "audio"}},
 	{AccountType: AccountTypeCodex, ID: "gpt-6.2-astra", DisplayName: "GPT-6.2-Astra", Description: "Most capable model for complex coding and professional work.", ContextWindow: 272000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}, RequiresDiscovery: true},
 	{AccountType: AccountTypeCodex, ID: "gpt-6.2-astra[1m]", DisplayName: "GPT-6.2-Astra (1M)", Description: "Most capable model with a 1M context window.", ContextWindow: 1000000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}},
 	{AccountType: AccountTypeCodex, ID: "gpt-6.2-sol", DisplayName: "GPT-6.2-Sol", Description: "Fast, go-to model for coding and everyday work.", ContextWindow: 500000, MaxTokens: 128000, Reasoning: true, WebSearch: true, Input: []string{"text", "image"}, RequiresDiscovery: true},
