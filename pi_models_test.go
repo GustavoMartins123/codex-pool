@@ -68,6 +68,15 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		"gpt-6-astra[1m]":     {contextWindow: 1000000, maxTokens: 128000},
 		"gpt-6.1-sol":         {contextWindow: 500000, maxTokens: 128000},
 		"gpt-6.1-sol[1m]":     {contextWindow: 1000000, maxTokens: 128000},
+		"gpt-6.3-astra":       {contextWindow: 272000, maxTokens: 128000},
+		"gpt-6.3-astra[1m]":   {contextWindow: 1000000, maxTokens: 128000},
+		"gpt-6.2-astra":       {contextWindow: 272000, maxTokens: 128000},
+		"gpt-6.2-astra[1m]":   {contextWindow: 1000000, maxTokens: 128000},
+		"gpt-6.2-sol":         {contextWindow: 500000, maxTokens: 128000},
+		"gpt-6.2-sol[1m]":     {contextWindow: 1000000, maxTokens: 128000},
+		"gpt-6.1-terra":       {contextWindow: 500000, maxTokens: 128000},
+		"gpt-6-sol":           {contextWindow: 272000, maxTokens: 128000},
+		"gpt-6-luna":          {contextWindow: 272000, maxTokens: 128000},
 		"gpt-5.6-sol":         {contextWindow: 372000, maxTokens: 128000},
 		"gpt-5.6-sol[1m]":     {contextWindow: 1000000, maxTokens: 128000},
 		"gpt-5.6-terra":       {contextWindow: 372000, maxTokens: 128000},
@@ -80,7 +89,11 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		"gpt-5.3-codex-spark": {contextWindow: 128000, maxTokens: 128000},
 	}
 	for _, model := range cfg.Providers["codex"].Models {
-		if len(model.Input) != 2 || model.Input[0] != "text" || model.Input[1] != "image" {
+		if strings.HasPrefix(model.ID, "gpt-6.3-astra") {
+			if len(model.Input) != 3 || model.Input[0] != "text" || model.Input[1] != "image" || model.Input[2] != "audio" {
+				t.Fatalf("codex model %q inputs = %#v, want text+image+audio", model.ID, model.Input)
+			}
+		} else if len(model.Input) != 2 || model.Input[0] != "text" || model.Input[1] != "image" {
 			t.Fatalf("codex model %q inputs = %#v, want text+image", model.ID, model.Input)
 		}
 		if want, ok := wantCodexLimits[model.ID]; ok {
@@ -95,7 +108,7 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 				)
 			}
 		}
-		if model.ID == "gpt-6-astra" || strings.HasPrefix(model.ID, "gpt-6-astra") || strings.HasPrefix(model.ID, "gpt-6.1") || model.ID == "gpt-5.6" || strings.HasPrefix(model.ID, "gpt-5.6-") {
+		if strings.HasPrefix(model.ID, "gpt-6-") || strings.HasPrefix(model.ID, "gpt-6.") || model.ID == "gpt-5.6" || strings.HasPrefix(model.ID, "gpt-5.6-") {
 			if model.ThinkingLevelMap["xhigh"] != "xhigh" || model.ThinkingLevelMap["max"] != "max" {
 				t.Fatalf("codex model %q thinking levels = %#v, want xhigh+max", model.ID, model.ThinkingLevelMap)
 			}

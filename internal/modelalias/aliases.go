@@ -18,6 +18,9 @@ var defaults = map[string]string{
 	"gpt-5.6": "gpt-5.6-sol",
 	// The 1M choices are client-facing context profiles. Upstream uses the
 	// corresponding base model ID.
+	"gpt-6.3-astra[1m]": "gpt-6.3-astra",
+	"gpt-6.2-astra[1m]": "gpt-6.2-astra",
+	"gpt-6.2-sol[1m]":   "gpt-6.2-sol",
 	"gpt-6-astra[1m]":   "gpt-6-astra",
 	"gpt-6.1-sol[1m]":   "gpt-6.1-sol",
 	"gpt-5.6-sol[1m]":   "gpt-5.6-sol",

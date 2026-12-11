@@ -212,6 +212,8 @@ var pricingModelAliases = map[string]string{
 	"gpt-6-astra [1m]":           "gpt-6-astra",
 	"gpt-6-astra-none":           "gpt-6-astra",
 	"gpt-6.1-sol[1m]":            "gpt-6.1-sol",
+	"gpt-6.3-astra[1m]":          "gpt-6.3-astra",
+	"gpt-6.3-astra [1m]":         "gpt-6.3-astra",
 	"gpt-6.2-astra[1m]":          "gpt-6.2-astra",
 	"gpt-6.2-astra [1m]":         "gpt-6.2-astra",
 	"gpt-6.2-sol[1m]":            "gpt-6.2-sol",

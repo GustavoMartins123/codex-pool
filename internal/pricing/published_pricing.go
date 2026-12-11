@@ -3,6 +3,7 @@ package pricing
 import "time"
 
 var forcePublishedPricing = map[string]bool{
+	"gpt-6.3-astra":             true,
 	"gpt-6.2-astra":             true,
 	"gemini-4-neon":             true,
 	"gpt-6-astra":               true,
@@ -58,7 +59,9 @@ var forcePublishedPricing = map[string]bool{
 func PublishedModelPricing(now time.Time) map[string]ModelPricing {
 	prices := map[string]ModelPricing{
 		// Standard API rates, including Astra's 30-minute cache writes.
+		// https://developers.openai.com/api/docs/models/gpt-6.3-astra
 		// https://developers.openai.com/api/docs/models/gpt-6.2-astra
+		"gpt-6.3-astra": TieredPricing(8, 40, 0.4, 10, 272000, 16, 60, 0.8, 20),
 		"gpt-6.2-astra": TieredPricing(8, 40, 0.4, 10, 272000, 16, 60, 0.8, 20),
 		// https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon
 		"gemini-4-neon": FlatPricing(3, 15, 0.15, 0),
