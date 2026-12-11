@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -467,6 +468,105 @@ func TestProxyWebSocketForwardsTurnStateBothWays(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for upstream websocket request")
 	}
+}
+
+func TestProxyWebSocketForwardsCodexUpgradeMetadataHeaders(t *testing.T) {
+	t.Setenv("POOL_JWT_SECRET", "test-secret")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeWebSocketSwitchingProtocolsResponseWithHeaders(w, r, http.Header{
+			"x-codex-turn-state":                  []string{"turn-from-upstream"},
+			"x-codex-websocket-max-message-bytes": []string{strconv.FormatInt(codexWebSocketReadLimit+1024, 10)},
+			"x-reasoning-included":                []string{"true"},
+			"x-models-etag":                       []string{"etag-v177"},
+			"openai-model":                        []string{"gpt-6.3-astra"},
+			"Set-Cookie":                          []string{"__oailb=upstream-pin; Path=/; Secure"},
+		})
+	}))
+	defer upstream.Close()
+
+	baseURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+	codex := NewCodexProvider(baseURL, baseURL, baseURL)
+	claude := NewClaudeProvider(baseURL)
+	gemini := NewGeminiProvider(baseURL, baseURL)
+	registry := NewProviderRegistry(codex, claude, gemini)
+
+	acc := &Account{Type: AccountTypeCodex, ID: "codex_pool_1", AccessToken: "pool-access-token", codex: codexAccountState{AccountID: "acct_pool_1"}, PlanType: "pro"}
+	h := &proxyHandler{
+		cfg:       &config{requestTimeout: 5 * time.Second, maxInMemoryBodyBytes: 1024, websocketReadLimit: 64 * 1024 * 1024},
+		transport: http.DefaultTransport,
+		pool:      newPoolState([]*Account{acc}, false),
+		registry:  registry,
+		metrics:   newMetrics(),
+		recent:    recenterrors.New(5),
+	}
+
+	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
+	defer proxy.Close()
+
+	statusLine, headers := performRawWebSocketHandshakeWithResponseHeaders(t, proxy.URL, "/responses", map[string]string{
+		"Authorization": "Bearer " + generateClaudePoolToken("test-secret", "ws-user"),
+		"session_id":    "thread-ws-upgrade-metadata",
+	})
+	if !strings.Contains(statusLine, "101") {
+		t.Fatalf("expected 101 response, got %q", statusLine)
+	}
+	wantHeaders := map[string]string{
+		"x-codex-turn-state":                  "turn-from-upstream",
+		"x-codex-websocket-max-message-bytes": strconv.FormatInt(codexWebSocketReadLimit, 10),
+		"x-reasoning-included":                "true",
+		"x-models-etag":                       "etag-v177",
+		"openai-model":                        "gpt-6.3-astra",
+	}
+	for name, want := range wantHeaders {
+		if got := headers.Get(name); got != want {
+			t.Errorf("downstream %s = %q, want %q", name, got, want)
+		}
+	}
+	if got := headers.Get("Set-Cookie"); got != "" {
+		t.Fatalf("upstream Set-Cookie leaked to downstream handshake: %q", got)
+	}
+}
+
+func TestForwardCodexWebSocketUpgradeHeaders(t *testing.T) {
+	t.Run("preserves upstream max message limit within read limit", func(t *testing.T) {
+		dst := make(http.Header)
+		src := make(http.Header)
+		src.Set("x-codex-websocket-max-message-bytes", "15728640")
+		src.Set("x-reasoning-included", "true")
+		forwardCodexWebSocketUpgradeHeaders(dst, src, 64*1024*1024)
+		if got := dst.Get("x-codex-websocket-max-message-bytes"); got != "15728640" {
+			t.Fatalf("max-message-bytes = %q, want 15728640", got)
+		}
+		if got := dst.Get("x-reasoning-included"); got != "true" {
+			t.Fatalf("x-reasoning-included = %q, want true", got)
+		}
+	})
+
+	t.Run("clamps upstream max message limit to proxy read limit", func(t *testing.T) {
+		dst := make(http.Header)
+		src := make(http.Header)
+		src.Set("x-codex-websocket-max-message-bytes", "67108864")
+		forwardCodexWebSocketUpgradeHeaders(dst, src, 16*1024*1024)
+		if got := dst.Get("x-codex-websocket-max-message-bytes"); got != "16777216" {
+			t.Fatalf("max-message-bytes = %q, want 16777216", got)
+		}
+	})
+
+	t.Run("drops non-positive or malformed max message limit", func(t *testing.T) {
+		for _, raw := range []string{"0", "-10", "not-a-number"} {
+			dst := make(http.Header)
+			src := make(http.Header)
+			src.Set("x-codex-websocket-max-message-bytes", raw)
+			forwardCodexWebSocketUpgradeHeaders(dst, src, 64*1024*1024)
+			if got := dst.Get("x-codex-websocket-max-message-bytes"); got != "" {
+				t.Fatalf("raw=%q forwarded as %q, want empty", raw, got)
+			}
+		}
+	})
 }
 
 func TestProxyWebSocketRelaysFrameLargerThanOld64MiBLimit(t *testing.T) {

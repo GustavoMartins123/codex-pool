@@ -451,6 +451,33 @@ type webSocketRelayResult struct {
 
 const codexWebSocketReadLimit = 512 * 1024 * 1024
 
+// forwardCodexWebSocketUpgradeHeaders copies Codex Responses WebSocket
+// handshake metadata headers from the upstream 101 response to the downstream
+// upgrade response without leaking upstream cookies or unrelated headers.
+func forwardCodexWebSocketUpgradeHeaders(dst, src http.Header, readLimit int64) {
+	if dst == nil || src == nil {
+		return
+	}
+	for _, name := range []string{
+		codexTurnStateHeader,
+		"x-reasoning-included",
+		"x-models-etag",
+		"openai-model",
+	} {
+		if value := src.Get(name); value != "" {
+			dst.Set(name, value)
+		}
+	}
+	if rawLimit := strings.TrimSpace(src.Get("x-codex-websocket-max-message-bytes")); rawLimit != "" {
+		if n, err := strconv.ParseInt(rawLimit, 10, 64); err == nil && n > 0 {
+			if readLimit > 0 && n > readLimit {
+				n = readLimit
+			}
+			dst.Set("x-codex-websocket-max-message-bytes", strconv.FormatInt(n, 10))
+		}
+	}
+}
+
 func effectiveWebSocketReadLimit(accountType AccountType, configured int64) int64 {
 	if configured <= 0 {
 		configured = 64 * 1024 * 1024
@@ -490,9 +517,7 @@ func relayWebSocket(
 		opts.OnUpstreamResponse(upstreamResp)
 	}
 
-	if turnState := upstreamResp.Header.Get("x-codex-turn-state"); turnState != "" {
-		w.Header().Set("x-codex-turn-state", turnState)
-	}
+	forwardCodexWebSocketUpgradeHeaders(w.Header(), upstreamResp.Header, opts.ReadLimit)
 
 	acceptOpts := &websocket.AcceptOptions{
 		InsecureSkipVerify: true,
