@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -271,6 +272,61 @@ func TestNewRustlsFallsBackCleanlyToHTTP11Server(t *testing.T) {
 	}
 	if len(remotes) != 2 || remotes[0] != remotes[1] {
 		t.Fatalf("expected reused HTTP/1.1 TLS connection, got remotes %v", remotes)
+	}
+}
+
+type trackingReadCloser struct {
+	r      io.Reader
+	mu     sync.Mutex
+	read   bool
+	closed bool
+}
+
+func (t *trackingReadCloser) Read(p []byte) (int, error) {
+	t.mu.Lock()
+	t.read = true
+	t.mu.Unlock()
+	return t.r.Read(p)
+}
+
+func (t *trackingReadCloser) Close() error {
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	return nil
+}
+
+func TestRustlsHTTPSProtocolLeavesBodyUntouchedOnHTTP1Fallback(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.EnableHTTP2 = false
+	server.StartTLS()
+	defer server.Close()
+
+	tr := NewRustls()
+	tr.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	defer tr.CloseIdleConnections()
+
+	proto := newRustlsHTTPSProtocol(tr, nil)
+	defer proto.CloseIdleConnections()
+
+	body := &trackingReadCloser{r: strings.NewReader("payload")}
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/v1/responses", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.GetBody = nil
+
+	_, err = proto.RoundTrip(req)
+	if !errors.Is(err, http.ErrSkipAltProtocol) {
+		t.Fatalf("RoundTrip err = %v, want http.ErrSkipAltProtocol", err)
+	}
+	body.mu.Lock()
+	wasRead, wasClosed := body.read, body.closed
+	body.mu.Unlock()
+	if wasRead || wasClosed {
+		t.Fatalf("HTTP/1.1 fallback must leave req.Body untouched (read=%v closed=%v)", wasRead, wasClosed)
 	}
 }
 

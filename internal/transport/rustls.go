@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -353,22 +354,76 @@ func newRustlsHTTPSProtocol(owner *http.Transport, proxyURL *url.URL) *rustlsHTT
 	return p
 }
 
+// rustlsBodyGuard prevents golang.org/x/net/http2 from closing the caller's
+// req.Body when dialing discovers an HTTP/1.1-only server and hands control
+// back to net/http.Transport via http.ErrSkipAltProtocol. Go 1.27 tracks
+// alt-protocol Close calls and rejects non-rewindable bodies if Close ran.
+type rustlsBodyGuard struct {
+	body       io.ReadCloser
+	mu         sync.Mutex
+	allowClose bool
+	deferred   bool
+	closed     bool
+}
+
+func (g *rustlsBodyGuard) Read(p []byte) (int, error) {
+	return g.body.Read(p)
+}
+
+func (g *rustlsBodyGuard) Close() error {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return nil
+	}
+	if !g.allowClose {
+		g.deferred = true
+		g.mu.Unlock()
+		return nil
+	}
+	g.closed = true
+	g.mu.Unlock()
+	return g.body.Close()
+}
+
+func (g *rustlsBodyGuard) release(closeNow bool) {
+	g.mu.Lock()
+	g.allowClose = true
+	shouldClose := !g.closed && (closeNow || g.deferred)
+	if shouldClose {
+		g.closed = true
+	}
+	g.mu.Unlock()
+	if shouldClose {
+		_ = g.body.Close()
+	}
+}
+
 func (p *rustlsHTTPSProtocol) RoundTrip(req *http.Request) (*http.Response, error) {
 	key := canonicalHTTPSAddr(req.URL.Host)
 	if p.isKnownHTTP1(key) {
 		return nil, http.ErrSkipAltProtocol
 	}
 	h2Req := req
-	if p.owner != nil && p.owner.DisableKeepAlives && !req.Close {
+	var guard *rustlsBodyGuard
+	if (p.owner != nil && p.owner.DisableKeepAlives && !req.Close) || (req.Body != nil && req.Body != http.NoBody) {
 		cp := *req
-		cp.Close = true
+		if p.owner != nil && p.owner.DisableKeepAlives && !cp.Close {
+			cp.Close = true
+		}
+		if cp.Body != nil && cp.Body != http.NoBody {
+			guard = &rustlsBodyGuard{body: cp.Body}
+			cp.Body = guard
+		}
 		h2Req = &cp
 	}
 	resp, err := p.h2.RoundTrip(h2Req)
 	if errors.Is(err, errRustlsNegotiatedHTTP1) {
 		return nil, http.ErrSkipAltProtocol
 	}
-	if err != nil && req.Body != nil {
+	if guard != nil {
+		guard.release(err != nil)
+	} else if err != nil && req.Body != nil {
 		_ = req.Body.Close()
 	}
 	return resp, err
