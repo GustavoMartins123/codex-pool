@@ -221,3 +221,202 @@ func TestResponsesToChatCompletionsWriterHandlesItemIDToolArgumentDone(t *testin
 		t.Fatalf("tool finish reason missing: %s", got)
 	}
 }
+
+func TestSanitizeCodexResponsesParamsStripsUnsupportedAndPreservesCodexKeys(t *testing.T) {
+	obj := map[string]any{
+		"model":                  "gpt-5.4",
+		"instructions":           "be concise",
+		"input":                  []any{},
+		"tools":                  []any{},
+		"tool_choice":            "auto",
+		"parallel_tool_calls":    true,
+		"reasoning":              map[string]any{"effort": "high"},
+		"include":                []string{"reasoning.encrypted_content"},
+		"store":                  false,
+		"stream":                 true,
+		"prompt_cache_key":       "pc_1",
+		"client_metadata":        map[string]any{"session_id": "s1"},
+		"service_tier":           "priority",
+		"text":                   map[string]any{"verbosity": "medium"},
+		"conversation_id":        "conv_1",
+		"previous_response_id":   "resp_prev",
+		"temperature":            0.5,
+		"top_p":                  0.9,
+		"top_k":                  40,
+		"presence_penalty":       0.1,
+		"frequency_penalty":      0.2,
+		"max_tokens":             100,
+		"max_completion_tokens":  100,
+		"max_output_tokens":      100,
+		"max_tool_calls":         3,
+		"seed":                   7,
+		"n":                      2,
+		"stop":                   []string{"END"},
+		"logit_bias":             map[string]any{"1": -100},
+		"logprobs":               true,
+		"top_logprobs":           5,
+		"user":                   "u1",
+		"metadata":               map[string]any{"k": "v"},
+		"safety_identifier":      "safe",
+		"prompt_cache_scope":     "user|origin",
+		"prompt_cache_retention": "24h",
+		"truncation":             "auto",
+		"background":             true,
+		"stream_options":         map[string]any{"include_usage": true},
+		"response_format":        map[string]any{"type": "json_object"},
+		"prediction":             map[string]any{"type": "content"},
+		"modalities":             []string{"text"},
+		"audio":                  map[string]any{"voice": "alloy"},
+		"web_search_options":     map[string]any{},
+		"reasoning_effort":       "high",
+		"thinking":               map[string]any{"type": "enabled"},
+		"verbosity":              "high",
+	}
+
+	SanitizeCodexResponsesParams(obj)
+
+	for _, stripped := range []string{
+		"temperature", "top_p", "top_k", "presence_penalty", "frequency_penalty",
+		"max_tokens", "max_completion_tokens", "max_output_tokens", "max_tool_calls",
+		"seed", "n", "stop", "logit_bias", "logprobs", "top_logprobs",
+		"user", "metadata", "safety_identifier", "prompt_cache_scope", "prompt_cache_retention",
+		"truncation", "background", "stream_options", "response_format",
+		"prediction", "modalities", "audio", "web_search_options",
+		"reasoning_effort", "thinking", "verbosity",
+	} {
+		if _, ok := obj[stripped]; ok {
+			t.Fatalf("%s was not stripped", stripped)
+		}
+	}
+	for _, kept := range []string{
+		"model", "instructions", "input", "tools", "tool_choice",
+		"parallel_tool_calls", "reasoning", "include", "store", "stream",
+		"prompt_cache_key", "client_metadata", "service_tier", "text",
+		"conversation_id", "previous_response_id",
+	} {
+		if _, ok := obj[kept]; !ok {
+			t.Fatalf("Codex key %s was unexpectedly stripped", kept)
+		}
+	}
+}
+
+func TestOpenAIChatRequestToResponsesReasoningIncludeAndParallelTools(t *testing.T) {
+	body := []byte(`{
+		"model":"gpt-5.5",
+		"messages":[{"role":"user","content":"solve this"}],
+		"reasoning_effort":"xhigh",
+		"parallel_tool_calls":false,
+		"tool_choice":{"type":"function","name":"lookup"},
+		"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],
+		"temperature":0.2,
+		"top_p":0.8,
+		"max_tokens":50,
+		"user":"u1",
+		"metadata":{"trace":"1"},
+		"safety_identifier":"safe",
+		"prompt_cache_retention":"24h",
+		"truncation":"auto",
+		"stream_options":{"include_usage":true},
+		"n":1,
+		"logprobs":true,
+		"top_logprobs":2,
+		"seed":9,
+		"stop":["END"]
+	}`)
+
+	out, err := OpenAIChatRequestToResponses(body)
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	reasoning, _ := got["reasoning"].(map[string]any)
+	if reasoning["effort"] != "xhigh" {
+		t.Fatalf("reasoning = %#v, want effort=xhigh", got["reasoning"])
+	}
+	include, _ := got["include"].([]any)
+	if len(include) != 1 || include[0] != "reasoning.encrypted_content" {
+		t.Fatalf("include = %#v, want [reasoning.encrypted_content]", got["include"])
+	}
+	if got["parallel_tool_calls"] != false {
+		t.Fatalf("parallel_tool_calls = %#v, want false", got["parallel_tool_calls"])
+	}
+	choice, _ := got["tool_choice"].(map[string]any)
+	if choice["type"] != "function" || choice["name"] != "lookup" {
+		t.Fatalf("tool_choice = %#v", got["tool_choice"])
+	}
+	if _, ok := got["prompt_cache_key"]; ok {
+		t.Fatalf("prompt_cache_key should not be synthesized: %#v", got)
+	}
+	for _, stripped := range []string{
+		"reasoning_effort", "temperature", "top_p", "max_tokens", "user",
+		"metadata", "safety_identifier", "prompt_cache_retention", "truncation",
+		"stream_options", "n", "logprobs", "top_logprobs", "seed", "stop",
+	} {
+		if _, ok := got[stripped]; ok {
+			t.Fatalf("%s should not be forwarded: %#v", stripped, got)
+		}
+	}
+}
+
+func TestOpenAIChatRequestToResponsesPreservesExistingIncludeAndReasoningSummary(t *testing.T) {
+	body := []byte(`{
+		"model":"gpt-5.5",
+		"messages":[{"role":"user","content":"solve"}],
+		"reasoning":{"effort":"high","summary":"detailed"},
+		"include":["web_search_call.action.sources"]
+	}`)
+
+	out, err := OpenAIChatRequestToResponses(body)
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	reasoning, _ := got["reasoning"].(map[string]any)
+	if reasoning["effort"] != "high" || reasoning["summary"] != "detailed" {
+		t.Fatalf("reasoning = %#v", got["reasoning"])
+	}
+	include, _ := got["include"].([]any)
+	if len(include) != 2 || include[0] != "web_search_call.action.sources" || include[1] != "reasoning.encrypted_content" {
+		t.Fatalf("include = %#v", got["include"])
+	}
+}
+
+func TestEnsureCodexReasoningInclude(t *testing.T) {
+	EnsureCodexReasoningInclude(nil)
+
+	t.Run("does not alias caller string slice", func(t *testing.T) {
+		orig := make([]string, 1, 2)
+		orig[0] = "web_search_call.action.sources"
+		obj := map[string]any{
+			"reasoning": map[string]any{"effort": "high"},
+			"include":   orig,
+		}
+		EnsureCodexReasoningInclude(obj)
+		got := obj["include"].([]string)
+		if len(got) != 2 || got[1] != "reasoning.encrypted_content" {
+			t.Fatalf("include = %#v", got)
+		}
+		if len(orig) != 1 || orig[:2][1] != "" {
+			t.Fatalf("caller backing array mutated: %#v", orig[:2])
+		}
+	})
+
+	t.Run("replaces invalid include type when reasoning present", func(t *testing.T) {
+		obj := map[string]any{
+			"reasoning": map[string]any{"summary": "auto"},
+			"include":   "bad",
+		}
+		EnsureCodexReasoningInclude(obj)
+		got := obj["include"].([]string)
+		if len(got) != 1 || got[0] != "reasoning.encrypted_content" {
+			t.Fatalf("include = %#v", got)
+		}
+	})
+}
