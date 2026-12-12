@@ -178,6 +178,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 			return codexCyberSwapResult{err: err, finalAccount: opts.InitialAccount}
 		}
 	}
+	captureCodexResponseState(h.pool.antigravity, opts.InitialAccount, upstreamResp, opts.ReqID)
 	forwardCodexWebSocketUpgradeHeaders(w.Header(), upstreamResp.Header, opts.ReadLimit)
 	h.noteCodexTurnState(opts.UserID, opts.ConversationID, opts.InitialAccount, upstreamResp.Header.Get(codexTurnStateHeader))
 
@@ -1096,6 +1097,7 @@ func (s *codexRelayState) doSwap(cand *Account) error {
 		return err
 	}
 	captureCodexResponseState(s.h.pool.antigravity, cand, newResp, s.opts.ReqID)
+	s.h.noteCodexTurnState(s.opts.UserID, s.activeConversationID, cand, newResp.Header.Get(codexTurnStateHeader))
 	newConn.SetReadLimit(s.opts.ReadLimit)
 	if s.contextEnabled() {
 		replay, err = s.h.prepareContextFrame(s.opts.UserID, s.opts.ClientIP, replay, authAccount)
@@ -1440,9 +1442,20 @@ func (h *proxyHandler) dialSwappedUpstream(
 	headers.Del("ChatGPT-Account-ID")
 	headers.Del("X-Api-Key")
 	headers.Del("x-goog-api-key")
-	tmpReq := &http.Request{Header: headers}
+	headers.Del("Cookie")
+	if opts.Provider != nil && opts.Provider.Type() == AccountTypeCodex {
+		sanitizeCodexUpstreamHeaders(headers, opts.RequestPath, true)
+	}
+	tmpReq := &http.Request{Method: http.MethodGet, URL: opts.InitialOutURL, Header: headers}
 	authAccount := contextAuthSnapshot(acc)
-	opts.Provider.SetAuthHeaders(tmpReq, authAccount)
+	if codexProvider, ok := opts.Provider.(*CodexProvider); ok {
+		codexProvider.SetWebSocketAuthHeaders(tmpReq, authAccount)
+	} else {
+		opts.Provider.SetAuthHeaders(tmpReq, authAccount)
+	}
+	if opts.Provider != nil && opts.Provider.WireFormat() == WireResponses && isCodexRealtimePath(opts.RequestPath) {
+		tmpReq.Header.Del("OpenAI-Beta")
+	}
 	// The swap target must not see the previous account's turn-state echo:
 	// the replayed response.create would otherwise carry a blob this account
 	// did not mint, a contradiction real Codex never produces.
