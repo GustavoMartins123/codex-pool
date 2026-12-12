@@ -16,10 +16,45 @@ func TestProxyHeaderCleanupDropsPoolCredentials(t *testing.T) {
 	h := http.Header{}
 	h.Set("Cookie", "pool_session=secret-session")
 	h.Set("X-Pool-Token", "pool-token")
+	h.Set("X-Pool-Routing", "quota-saver")
+	h.Set("X-Pool-Priority", "30")
+	h.Set("X-Pool-Canary-Bypass", "1")
+	h.Set("X-Pool-Shadow", "shadow")
+	h.Set("X-Pool-Federation-Node", "node-a")
+	h.Set("X-Codex-Pool-Image-Fanout", "1")
+	h.Set("X-Codex-Pool-Image-Fanout-Index", "0")
+	h.Set("X-Codex-Pool-Image-Fanout-Attempt", "1")
+	h.Set("X-Codex-Pool-Image-Fanout-Token", "fanout-secret")
+	h.Set("X-Admin-Token", "admin-secret")
+	h.Set("X-Codex-Conversation-Id", "conv-pool-only")
+	h.Set("X-Forwarded-Port", "443")
+	h.Set("X-Forwarded-Prefix", "/pool")
+	h.Set("Forwarded", "for=203.0.113.10;proto=https")
+	h.Set("Cf-Ray", "abc123")
 	h.Set("Content-Type", "application/json")
 	removeConflictingProxyHeaders(h)
-	if h.Get("Cookie") != "" || h.Get("X-Pool-Token") != "" {
-		t.Fatalf("pool credentials survived the cleanup: %v", h)
+	for _, stripped := range []string{
+		"Cookie",
+		"X-Pool-Token",
+		"X-Pool-Routing",
+		"X-Pool-Priority",
+		"X-Pool-Canary-Bypass",
+		"X-Pool-Shadow",
+		"X-Pool-Federation-Node",
+		"X-Codex-Pool-Image-Fanout",
+		"X-Codex-Pool-Image-Fanout-Index",
+		"X-Codex-Pool-Image-Fanout-Attempt",
+		"X-Codex-Pool-Image-Fanout-Token",
+		"X-Admin-Token",
+		"X-Codex-Conversation-Id",
+		"X-Forwarded-Port",
+		"X-Forwarded-Prefix",
+		"Forwarded",
+		"Cf-Ray",
+	} {
+		if got := h.Get(stripped); got != "" {
+			t.Fatalf("header %s survived cleanup: %q (all=%v)", stripped, got, h)
+		}
 	}
 	if h.Get("Content-Type") != "application/json" {
 		t.Fatal("the cleanup dropped an ordinary header")
@@ -74,6 +109,15 @@ func TestProxiedRequestCarriesNoPoolCredentials(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Api-Key", generateClaudePoolToken("test-secret", "go-user"))
 	req.Header.Set("X-Pool-Token", "pool-token-carrier")
+	req.Header.Set("X-Pool-Routing", "balanced")
+	req.Header.Set("X-Pool-Priority", "10")
+	req.Header.Set("X-Pool-Canary-Bypass", "1")
+	req.Header.Set("X-Codex-Pool-Image-Fanout", "1")
+	req.Header.Set("X-Codex-Pool-Image-Fanout-Token", "fanout-secret")
+	req.Header.Set("X-Admin-Token", "admin-secret")
+	req.Header.Set("X-Codex-Conversation-Id", "conv-1")
+	req.Header.Set("X-Forwarded-Port", "443")
+	req.Header.Set("Forwarded", "for=198.51.100.1")
 	req.AddCookie(&http.Cookie{Name: "pool_session", Value: "secret-session"})
 	rr := httptest.NewRecorder()
 	testPoolProxyRequest(t, h, rr, req, "req-strip")
@@ -81,8 +125,22 @@ func TestProxiedRequestCarriesNoPoolCredentials(t *testing.T) {
 	if rr.Code != http.StatusOK || upstream == nil {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
 	}
-	if upstream.Header.Get("Cookie") != "" || upstream.Header.Get("X-Pool-Token") != "" {
-		t.Fatalf("pool credentials reached the upstream: %v", upstream.Header)
+	for _, stripped := range []string{
+		"Cookie",
+		"X-Pool-Token",
+		"X-Pool-Routing",
+		"X-Pool-Priority",
+		"X-Pool-Canary-Bypass",
+		"X-Codex-Pool-Image-Fanout",
+		"X-Codex-Pool-Image-Fanout-Token",
+		"X-Admin-Token",
+		"X-Codex-Conversation-Id",
+		"X-Forwarded-Port",
+		"Forwarded",
+	} {
+		if got := upstream.Header.Get(stripped); got != "" {
+			t.Fatalf("pool/proxy header %s reached the upstream: %q (all=%v)", stripped, got, upstream.Header)
+		}
 	}
 	if upstream.URL.Query().Has("key") || upstream.URL.Query().Get("trace") != "1" {
 		t.Fatalf("upstream query = %q", upstream.URL.RawQuery)
