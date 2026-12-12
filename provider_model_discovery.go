@@ -242,6 +242,10 @@ func providerModelsURL(provider Provider) (*url.URL, bool) {
 }
 
 func fetchProviderModels(ctx context.Context, transport http.RoundTripper, provider ProviderDriver, account *Account) (providerModelSnapshot, error) {
+	return fetchProviderModelsWithRuntime(ctx, nil, transport, provider, account)
+}
+
+func fetchProviderModelsWithRuntime(ctx context.Context, rt *antigravityRuntime, transport http.RoundTripper, provider ProviderDriver, account *Account) (providerModelSnapshot, error) {
 	target, ok := providerModelsURL(provider)
 	if !ok {
 		return providerModelSnapshot{}, errors.New("provider has no model discovery endpoint")
@@ -251,12 +255,17 @@ func fetchProviderModels(ctx context.Context, transport http.RoundTripper, provi
 		return providerModelSnapshot{}, err
 	}
 	provider.SetAuthHeaders(req, account)
-	req.Header.Set("Accept", "application/json")
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "application/json")
+	}
 	if discovery, ok := provider.(ModelDiscoveryHeaders); ok {
 		discovery.SetModelDiscoveryHeaders(req)
 	}
 
 	resp, err := transport.RoundTrip(req)
+	if account != nil && account.Type == AccountTypeCodex {
+		captureCodexResponseState(rt, account, resp, "models")
+	}
 	if err != nil {
 		return providerModelSnapshot{}, err
 	}
@@ -329,7 +338,7 @@ func syncProviderModels(ctx context.Context, rt *antigravityRuntime, transport h
 	if provider == nil {
 		return errors.New("provider not registered")
 	}
-	snapshot, err := fetchProviderModels(ctx, transport, provider, account)
+	snapshot, err := fetchProviderModelsWithRuntime(ctx, rt, transport, provider, account)
 	if err != nil {
 		if providerRequiresModelDiscovery(account.Type) {
 			account.mu.Lock()

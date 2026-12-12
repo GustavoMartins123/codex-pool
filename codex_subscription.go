@@ -103,10 +103,10 @@ func (u *usagePoller) fetchCodexSubscription(a *Account) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+access)
-	req.Header.Set("ChatGPT-Account-ID", accountID)
+	u.applyCodexWHAMHeaders(req, a)
 
 	resp, err := u.transport.RoundTrip(req)
+	captureCodexResponseState(u.antigravityRuntime(), a, resp, "codex-subscription")
 	if err != nil {
 		return err
 	}

@@ -149,12 +149,18 @@ func (p *CodexProvider) LoadAccount(name, path string, data []byte) (*Account, e
 }
 
 func (p *CodexProvider) setCodexCredentials(req *http.Request, acc *Account) {
-	req.Header.Set("Authorization", "Bearer "+acc.AccessToken)
-	// ChatGPT Account ID needed for ChatGPT backend endpoints.
+	if req == nil || acc == nil {
+		return
+	}
+	acc.mu.Lock()
+	access := acc.AccessToken
 	chatgptAccID := acc.codex.AccountID
 	if chatgptAccID == "" {
 		chatgptAccID = acc.codex.IDTokenChatGPTAccountID
 	}
+	acc.mu.Unlock()
+	req.Header.Set("Authorization", "Bearer "+access)
+	// ChatGPT Account ID needed for ChatGPT backend endpoints.
 	if chatgptAccID != "" {
 		req.Header.Set("ChatGPT-Account-ID", chatgptAccID)
 	}
@@ -179,22 +185,25 @@ func (p *CodexProvider) RefreshToken(ctx context.Context, acc *Account, transpor
 		return errors.New("no refresh token")
 	}
 
-	// Match Codex behavior: JSON body, Content-Type: application/json
+	// Match official Codex CLI refresh request: JSON body with refresh_reason,
+	// originator header, and Codex CLI User-Agent.
 	body := map[string]string{
-		"client_id":     "app_EMoamEEZ73f0CkXaXp7hrann",
-		"grant_type":    "refresh_token",
-		"refresh_token": refreshTok,
-		"scope":         "openid profile email",
+		"client_id":      CodexOAuthClientID,
+		"grant_type":     "refresh_token",
+		"refresh_reason": "proactive_expiry",
+		"refresh_token":  refreshTok,
 	}
 	bodyJSON, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
 	refreshURL := p.refreshBase.ResolveReference(&url.URL{Path: "/oauth/token"})
-	req, err := tokenrefresh.NewRequest(ctx, refreshURL.String(), "application/json", "codex-pool-proxy", bytes.NewReader(bodyJSON))
+	req, err := tokenrefresh.NewRequest(ctx, refreshURL.String(), "application/json", p.fingerprint.userAgent(), bytes.NewReader(bodyJSON))
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("originator", p.fingerprint.originator())
 
 	resp, err := transport.RoundTrip(req)
 	if err != nil {

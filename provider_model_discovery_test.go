@@ -54,10 +54,24 @@ func TestSyncCodexModelsSetsCyberFromDaybreak(t *testing.T) {
 		if req.URL.Query().Get("client_version") != codex.fingerprint.current().ClientVersion {
 			t.Fatalf("client_version = %q", req.URL.Query().Get("client_version"))
 		}
+		if req.Header.Get("Accept") != "*/*" {
+			t.Fatalf("Accept = %q, want */*", req.Header.Get("Accept"))
+		}
+		if req.Header.Get("originator") != "codex_cli_rs" {
+			t.Fatalf("originator = %q, want codex_cli_rs", req.Header.Get("originator"))
+		}
+		if !strings.HasPrefix(req.Header.Get("User-Agent"), "codex_cli_rs/0.177.1 (") {
+			t.Fatalf("User-Agent = %q", req.Header.Get("User-Agent"))
+		}
+		if req.Header.Get("OpenAI-Beta") != "" || req.Header.Get("x-client-request-id") != "" {
+			t.Fatalf("unexpected headers on /codex/models: beta=%q req_id=%q", req.Header.Get("OpenAI-Beta"), req.Header.Get("x-client-request-id"))
+		}
+		header := make(http.Header)
+		header.Add("Set-Cookie", "__cf_bm=models_bm; Path=/")
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Body:       io.NopCloser(strings.NewReader(`{"models":[{"slug":"gpt-daybreak-blue-latest","display_name":"Daybreak Blue"}]}`)),
-			Header:     make(http.Header),
+			Header:     header,
 		}, nil
 	})
 
@@ -66,6 +80,9 @@ func TestSyncCodexModelsSetsCyberFromDaybreak(t *testing.T) {
 	}
 	if !account.codex.CyberAccess {
 		t.Fatal("daybreak entitlement should mark the account cyber")
+	}
+	if account.codex.Cookies["__cf_bm"] != "models_bm" {
+		t.Fatalf("models response did not capture __cf_bm cookie: %v", account.codex.Cookies)
 	}
 
 	transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

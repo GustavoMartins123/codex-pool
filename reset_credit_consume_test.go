@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func TestBuildWhamConsumeResetCreditURLKeepsBackendAPI(t *testing.T) {
@@ -36,6 +38,15 @@ type resetCreditUpstream struct {
 
 func (u *resetCreditUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 	u.requests = append(u.requests, req.Method+" "+req.URL.Path)
+	if !strings.HasPrefix(req.Header.Get("User-Agent"), "codex_cli_rs/0.177.1 (") {
+		u.t.Fatalf("WHAM request %s %s User-Agent = %q", req.Method, req.URL.Path, req.Header.Get("User-Agent"))
+	}
+	if req.Header.Get("Accept") != "*/*" {
+		u.t.Fatalf("WHAM request %s %s Accept = %q, want */*", req.Method, req.URL.Path, req.Header.Get("Accept"))
+	}
+	if req.Header.Get("originator") != "" || req.Header.Get("OpenAI-Beta") != "" {
+		u.t.Fatalf("WHAM request %s %s carried unexpected headers: originator=%q beta=%q", req.Method, req.URL.Path, req.Header.Get("originator"), req.Header.Get("OpenAI-Beta"))
+	}
 	switch {
 	case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/rate-limit-reset-credits"):
 		credits := u.credits
@@ -85,8 +96,15 @@ func TestConsumeEarliestResetCreditSpendsSoonestExpiringFreshCredit(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(spent) != 1 || spent[0]["credit_id"] != "credit-soon" || spent[0]["redeem_request_id"] != "codex-pool:credit-soon" {
+	if len(spent) != 1 || spent[0]["credit_id"] != "credit-soon" {
 		t.Fatalf("spent = %+v", spent)
+	}
+	redeemID := spent[0]["redeem_request_id"]
+	if redeemID != codexResetCreditRedeemRequestID("credit-soon") || strings.Contains(strings.ToLower(redeemID), "codex-pool") {
+		t.Fatalf("redeem_request_id = %q, want deterministic UUID without pool marker", redeemID)
+	}
+	if _, err := uuid.Parse(redeemID); err != nil {
+		t.Fatalf("redeem_request_id = %q is not a valid UUID: %v", redeemID, err)
 	}
 	if result.CreditID != "credit-soon" || result.Code != "reset" || result.WindowsReset != 2 || result.RefreshError != "" {
 		t.Fatalf("result = %+v", result)

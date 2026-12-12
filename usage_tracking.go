@@ -22,9 +22,16 @@ import (
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
 	"codex-pool-proxy/internal/ratelimit"
+	"github.com/google/uuid"
 )
 
 const resetCreditPollInterval = 5 * time.Minute
+
+var codexResetCreditRedeemNamespace = uuid.MustParse("9f3e4b2c-6a1d-4e8f-b5c2-7d8e9f0a1b2c")
+
+func codexResetCreditRedeemRequestID(creditID string) string {
+	return uuid.NewSHA1(codexResetCreditRedeemNamespace, []byte(creditID)).String()
+}
 
 // usagePoller reads account usage, rate limits and reset credits from the
 // upstream usage endpoints, and refreshes credentials that are due on the way.
@@ -52,6 +59,30 @@ func (h *proxyHandler) usagePoller() *usagePoller {
 		qwenCredits: h.queryQwenCredits,
 		polling:     &h.usagePollMu,
 	}
+}
+
+func (u *usagePoller) antigravityRuntime() *antigravityRuntime {
+	if u != nil && u.pool != nil {
+		return u.pool.antigravity
+	}
+	return nil
+}
+
+func (u *usagePoller) codexProvider() *CodexProvider {
+	if u != nil && u.registry != nil {
+		if p, ok := u.registry.ForType(AccountTypeCodex).(*CodexProvider); ok {
+			return p
+		}
+	}
+	return nil
+}
+
+func (u *usagePoller) applyCodexWHAMHeaders(req *http.Request, a *Account) {
+	if p := u.codexProvider(); p != nil {
+		p.SetAuthHeaders(req, a)
+		return
+	}
+	(&CodexProvider{}).SetAuthHeaders(req, a)
 }
 
 func (u *usagePoller) start(ctx context.Context) {
@@ -428,20 +459,10 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 	defer cancel()
 	doReq := func() (*http.Response, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
-		a.mu.Lock()
-		access := a.AccessToken
-		accountID := a.codex.AccountID
-		idTokID := a.codex.IDTokenChatGPTAccountID
-		a.mu.Unlock()
-		req.Header.Set("Authorization", "Bearer "+access)
-		chatgptHeaderID := accountID
-		if chatgptHeaderID == "" {
-			chatgptHeaderID = idTokID
-		}
-		if chatgptHeaderID != "" {
-			req.Header.Set("ChatGPT-Account-ID", chatgptHeaderID)
-		}
-		return u.transport.RoundTrip(req)
+		u.applyCodexWHAMHeaders(req, a)
+		resp, err := u.transport.RoundTrip(req)
+		captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-usage")
+		return resp, err
 	}
 
 	resp, err := doReq()
@@ -578,21 +599,10 @@ func (u *usagePoller) fetchCodexResetCredits(a *Account) error {
 	if err != nil {
 		return err
 	}
-
-	a.mu.Lock()
-	access := a.AccessToken
-	accountID := a.codex.AccountID
-	if accountID == "" {
-		accountID = a.codex.IDTokenChatGPTAccountID
-	}
-	a.mu.Unlock()
-
-	req.Header.Set("Authorization", "Bearer "+access)
-	if accountID != "" {
-		req.Header.Set("ChatGPT-Account-ID", accountID)
-	}
+	u.applyCodexWHAMHeaders(req, a)
 
 	resp, err := u.transport.RoundTrip(req)
+	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-reset-credits")
 	if err != nil {
 		return err
 	}
@@ -725,7 +735,7 @@ func buildWhamConsumeResetCreditURL(base *url.URL) string {
 
 func (u *usagePoller) consumeCodexResetCredit(a *Account, credit RateLimitResetCredit) (string, int, error) {
 	body, err := json.Marshal(map[string]string{
-		"redeem_request_id": "codex-pool:" + credit.ID,
+		"redeem_request_id": codexResetCreditRedeemRequestID(credit.ID),
 		"credit_id":         credit.ID,
 	})
 	if err != nil {
@@ -738,22 +748,11 @@ func (u *usagePoller) consumeCodexResetCredit(a *Account, credit RateLimitResetC
 	if err != nil {
 		return "", 0, err
 	}
-
-	a.mu.Lock()
-	access := a.AccessToken
-	accountID := a.codex.AccountID
-	if accountID == "" {
-		accountID = a.codex.IDTokenChatGPTAccountID
-	}
-	a.mu.Unlock()
-
-	req.Header.Set("Authorization", "Bearer "+access)
+	u.applyCodexWHAMHeaders(req, a)
 	req.Header.Set("Content-Type", "application/json")
-	if accountID != "" {
-		req.Header.Set("ChatGPT-Account-ID", accountID)
-	}
 
 	resp, err := u.transport.RoundTrip(req)
+	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-reset-credit-consume")
 	if err != nil {
 		return "", 0, err
 	}
@@ -1041,21 +1040,10 @@ func (u *usagePoller) fetchDailyBreakdownData(a *Account) ([]DailyBreakdownDay, 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
-	a.mu.Lock()
-	access := a.AccessToken
-	accountID := a.codex.AccountID
-	idTokID := a.codex.IDTokenChatGPTAccountID
-	a.mu.Unlock()
-	req.Header.Set("Authorization", "Bearer "+access)
-	chatgptHeaderID := accountID
-	if chatgptHeaderID == "" {
-		chatgptHeaderID = idTokID
-	}
-	if chatgptHeaderID != "" {
-		req.Header.Set("ChatGPT-Account-ID", chatgptHeaderID)
-	}
+	u.applyCodexWHAMHeaders(req, a)
 
 	resp, err := u.transport.RoundTrip(req)
+	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-daily-breakdown")
 	if err != nil {
 		return nil, err
 	}

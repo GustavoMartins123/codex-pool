@@ -93,6 +93,7 @@ func TestParseCodexSubscriptionTimeAcceptsISOAndEpochs(t *testing.T) {
 
 func TestFetchCodexSubscriptionStoresAndPersistsBillingRecord(t *testing.T) {
 	a := codexSubscriptionTestAccount(t)
+	a.codex.Cookies = map[string]string{"cf_clearance": "sub_clear"}
 	start := time.Now().UTC().Add(-10 * 24 * time.Hour).Truncate(time.Second)
 	until := time.Now().UTC().Add(20 * 24 * time.Hour).Truncate(time.Second)
 	body, _ := json.Marshal(map[string]any{
@@ -112,10 +113,27 @@ func TestFetchCodexSubscriptionStoresAndPersistsBillingRecord(t *testing.T) {
 		if got := req.Header.Get("ChatGPT-Account-ID"); got != "account-id" {
 			t.Fatalf("account id header = %q", got)
 		}
-		return codexSubscriptionResponse(http.StatusOK, string(body)), nil
+		if !strings.HasPrefix(req.Header.Get("User-Agent"), "codex_cli_rs/0.177.1 (") {
+			t.Fatalf("User-Agent = %q", req.Header.Get("User-Agent"))
+		}
+		if req.Header.Get("Accept") != "*/*" {
+			t.Fatalf("Accept = %q, want */*", req.Header.Get("Accept"))
+		}
+		if req.Header.Get("originator") != "" || req.Header.Get("OpenAI-Beta") != "" {
+			t.Fatalf("unexpected headers: originator=%q beta=%q", req.Header.Get("originator"), req.Header.Get("OpenAI-Beta"))
+		}
+		if req.Header.Get("Cookie") != "cf_clearance=sub_clear" {
+			t.Fatalf("Cookie = %q, want account cookie", req.Header.Get("Cookie"))
+		}
+		resp := codexSubscriptionResponse(http.StatusOK, string(body))
+		resp.Header.Add("Set-Cookie", "__cf_bm=sub_bm; Path=/")
+		return resp, nil
 	})
 	if err := u.fetchCodexSubscription(a); err != nil {
 		t.Fatal(err)
+	}
+	if a.codex.Cookies["__cf_bm"] != "sub_bm" {
+		t.Fatalf("subscription response did not capture __cf_bm cookie: %v", a.codex.Cookies)
 	}
 	if !a.codex.SubscriptionActiveUntil.Equal(until) || !a.codex.SubscriptionActiveStart.Equal(start) {
 		t.Fatalf("dates = %v..%v, want %v..%v", a.codex.SubscriptionActiveStart, a.codex.SubscriptionActiveUntil, start, until)

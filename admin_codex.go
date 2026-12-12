@@ -158,7 +158,7 @@ func (h *proxyHandler) startCodexOAuthSession(actor, reloginAccountID string) (o
 	q.Set("id_token_add_organizations", "true")
 	q.Set("codex_cli_simplified_flow", "true")
 	q.Set("state", state)
-	q.Set("originator", "codex_cli_rs")
+	q.Set("originator", defaultCodexFingerprintState().Originator)
 	u.RawQuery = q.Encode()
 
 	// Store session
@@ -486,8 +486,11 @@ func codexExchangeCodeWithClient(code, verifier string, client *http.Client) (*C
 	if err != nil {
 		return nil, err
 	}
+	fp := defaultCodexFingerprintState()
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("originator", fp.Originator)
+	req.Header.Set("User-Agent", codexCLIUserAgent(fp))
 
 	resp, err := client.Do(req)
 	if err != nil {

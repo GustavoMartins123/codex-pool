@@ -290,3 +290,36 @@ func TestCodexRefreshAppliesSubscriptionClaims(t *testing.T) {
 		t.Fatalf("source = %q, want jwt", acc.codex.SubscriptionSource)
 	}
 }
+
+func TestCodexExchangeCodeUsesCLIFingerprintHeaders(t *testing.T) {
+	var captured *http.Request
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			captured = req.Clone(req.Context())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"access_token":"tok","refresh_token":"ref","id_token":"id"}`)),
+			}, nil
+		}),
+	}
+	tokens, err := codexExchangeCodeWithClient("auth-code", "pkce-verifier", client)
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	if tokens.AccessToken != "tok" || captured == nil {
+		t.Fatalf("tokens=%+v captured=%v", tokens, captured)
+	}
+	if got := captured.Header.Get("originator"); got != "codex_cli_rs" {
+		t.Fatalf("originator = %q, want codex_cli_rs", got)
+	}
+	if got := captured.Header.Get("User-Agent"); !strings.HasPrefix(got, "codex_cli_rs/0.177.1 (") || strings.Contains(got, "Go-http-client") || strings.Contains(got, "codex-pool") {
+		t.Fatalf("User-Agent = %q, want Codex CLI UA", got)
+	}
+	if got := captured.Header.Get("Accept"); got != "*/*" {
+		t.Fatalf("Accept = %q, want */*", got)
+	}
+	if got := captured.Header.Get("Content-Type"); got != "application/x-www-form-urlencoded" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+}
