@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-pool-proxy/internal/httpwire"
 )
 
 func codexSubscriptionTestAccount(t *testing.T) *Account {
@@ -118,6 +120,9 @@ func TestFetchCodexSubscriptionStoresAndPersistsBillingRecord(t *testing.T) {
 		}
 		if req.Header.Get("Accept") != "*/*" {
 			t.Fatalf("Accept = %q, want */*", req.Header.Get("Accept"))
+		}
+		if req.Header.Get("Accept-Encoding") != httpwire.CodexAcceptEncoding {
+			t.Fatalf("Accept-Encoding = %q, want %q", req.Header.Get("Accept-Encoding"), httpwire.CodexAcceptEncoding)
 		}
 		if req.Header.Get("originator") != "" || req.Header.Get("OpenAI-Beta") != "" {
 			t.Fatalf("unexpected headers: originator=%q beta=%q", req.Header.Get("originator"), req.Header.Get("OpenAI-Beta"))
@@ -317,5 +322,41 @@ func TestSaveCodexAccountDropsSubscriptionForTokenOnlyData(t *testing.T) {
 	}
 	if persisted.Subscription != nil {
 		t.Fatalf("token-only subscription should not persist: %+v", persisted.Subscription)
+	}
+}
+
+func TestFetchCodexSubscriptionDecodesZstdAndGzipResponses(t *testing.T) {
+	start := time.Now().UTC().Add(-5 * 24 * time.Hour).Truncate(time.Second)
+	until := time.Now().UTC().Add(25 * 24 * time.Hour).Truncate(time.Second)
+	rawBody, _ := json.Marshal(map[string]any{
+		"plan_type":      "pro",
+		"active_start":   start.Format(time.RFC3339),
+		"active_until":   until.Format(time.RFC3339),
+		"billing_period": "monthly",
+		"will_renew":     true,
+	})
+
+	for _, encoding := range []string{"zstd", "gzip"} {
+		t.Run(encoding, func(t *testing.T) {
+			a := codexSubscriptionTestAccount(t)
+			var closes *int
+			u := codexSubscriptionPoller(func(req *http.Request) (*http.Response, error) {
+				if got := req.Header.Get("Accept-Encoding"); got != httpwire.CodexAcceptEncoding {
+					t.Fatalf("Accept-Encoding = %q, want %q", got, httpwire.CodexAcceptEncoding)
+				}
+				var resp *http.Response
+				resp, closes = compressedCodexTestResponse(t, http.StatusOK, encoding, string(rawBody))
+				return resp, nil
+			})
+			if err := u.fetchCodexSubscription(a); err != nil {
+				t.Fatalf("fetchCodexSubscription(%s): %v", encoding, err)
+			}
+			if !a.codex.SubscriptionActiveUntil.Equal(until) || a.codex.SubscriptionBillingPeriod != "month" || a.codex.SubscriptionSource != "api" {
+				t.Fatalf("subscription = (%v, %q, %q)", a.codex.SubscriptionActiveUntil, a.codex.SubscriptionBillingPeriod, a.codex.SubscriptionSource)
+			}
+			if *closes != 1 {
+				t.Fatalf("underlying body closes = %d, want 1", *closes)
+			}
+		})
 	}
 }

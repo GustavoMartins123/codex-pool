@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/account"
+	"codex-pool-proxy/internal/httpwire"
 )
 
 const codexSubscriptionPollInterval = 6 * time.Hour
@@ -108,6 +109,10 @@ func (u *usagePoller) fetchCodexSubscription(a *Account) error {
 	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "codex-subscription")
 	if err != nil {
+		return err
+	}
+	if err := httpwire.DecodeResponseBody(resp); err != nil {
+		_ = resp.Body.Close()
 		return err
 	}
 	defer resp.Body.Close()

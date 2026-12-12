@@ -203,10 +203,15 @@ func (p *CodexProvider) RefreshToken(ctx context.Context, acc *Account, transpor
 		return err
 	}
 	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Encoding", httpwire.CodexAcceptEncoding)
 	req.Header.Set("originator", p.fingerprint.originator())
 
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
+		return err
+	}
+	if err := httpwire.DecodeResponseBody(resp); err != nil {
+		_ = resp.Body.Close()
 		return err
 	}
 	defer resp.Body.Close()

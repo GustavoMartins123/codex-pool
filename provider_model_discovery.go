@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
 )
 
@@ -261,6 +262,10 @@ func fetchProviderModelsWithRuntime(ctx context.Context, rt *antigravityRuntime,
 	if discovery, ok := provider.(ModelDiscoveryHeaders); ok {
 		discovery.SetModelDiscoveryHeaders(req)
 	}
+	isCodex := provider.Type() == AccountTypeCodex || (account != nil && account.Type == AccountTypeCodex)
+	if isCodex {
+		req.Header.Set("Accept-Encoding", httpwire.CodexAcceptEncoding)
+	}
 
 	resp, err := transport.RoundTrip(req)
 	if account != nil && account.Type == AccountTypeCodex {
@@ -268,6 +273,12 @@ func fetchProviderModelsWithRuntime(ctx context.Context, rt *antigravityRuntime,
 	}
 	if err != nil {
 		return providerModelSnapshot{}, err
+	}
+	if isCodex {
+		if err := httpwire.DecodeResponseBody(resp); err != nil {
+			_ = resp.Body.Close()
+			return providerModelSnapshot{}, err
+		}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

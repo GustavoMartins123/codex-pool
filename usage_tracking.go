@@ -91,9 +91,10 @@ func (u *usagePoller) codexProvider() *CodexProvider {
 func (u *usagePoller) applyCodexWHAMHeaders(req *http.Request, a *Account) {
 	if p := u.codexProvider(); p != nil {
 		p.SetAuthHeaders(req, a)
-		return
+	} else {
+		(&CodexProvider{}).SetAuthHeaders(req, a)
 	}
-	(&CodexProvider{}).SetAuthHeaders(req, a)
+	req.Header.Set("Accept-Encoding", httpwire.CodexAcceptEncoding)
 }
 
 func (u *usagePoller) start(ctx context.Context) {
@@ -473,7 +474,14 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 		u.applyCodexWHAMHeaders(req, a)
 		resp, err := u.codexRoundTripper(a).RoundTrip(req)
 		captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-usage")
-		return resp, err
+		if err != nil {
+			return nil, err
+		}
+		if err := httpwire.DecodeResponseBody(resp); err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
+		return resp, nil
 	}
 
 	resp, err := doReq()
@@ -615,6 +623,10 @@ func (u *usagePoller) fetchCodexResetCredits(a *Account) error {
 	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-reset-credits")
 	if err != nil {
+		return err
+	}
+	if err := httpwire.DecodeResponseBody(resp); err != nil {
+		_ = resp.Body.Close()
 		return err
 	}
 	defer resp.Body.Close()
@@ -765,6 +777,10 @@ func (u *usagePoller) consumeCodexResetCredit(a *Account, credit RateLimitResetC
 	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-reset-credit-consume")
 	if err != nil {
+		return "", 0, err
+	}
+	if err := httpwire.DecodeResponseBody(resp); err != nil {
+		_ = resp.Body.Close()
 		return "", 0, err
 	}
 	defer resp.Body.Close()
@@ -1056,6 +1072,10 @@ func (u *usagePoller) fetchDailyBreakdownData(a *Account) ([]DailyBreakdownDay, 
 	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-daily-breakdown")
 	if err != nil {
+		return nil, err
+	}
+	if err := httpwire.DecodeResponseBody(resp); err != nil {
+		_ = resp.Body.Close()
 		return nil, err
 	}
 	defer resp.Body.Close()

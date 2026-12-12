@@ -487,6 +487,7 @@ func codexExchangeCodeWithClient(code, verifier string, client *http.Client) (*C
 	fp := defaultCodexFingerprintState()
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Encoding", httpwire.CodexAcceptEncoding)
 	req.Header.Set("originator", fp.Originator)
 	req.Header.Set("User-Agent", codexCLIUserAgent(fp))
 
@@ -494,12 +495,19 @@ func codexExchangeCodeWithClient(code, verifier string, client *http.Client) (*C
 	if err != nil {
 		return nil, err
 	}
+	if err := httpwire.DecodeResponseBody(resp); err != nil {
+		_ = resp.Body.Close()
+		return nil, err
+	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("token exchange failed: %s: %s", resp.Status, logredact.SafeText(body))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read token response: %w", err)
 	}
 
 	var tokens CodexTokenResponse
