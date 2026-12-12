@@ -44,9 +44,15 @@ type codexCyberSwapOptions struct {
 	DownstreamHeartbeatInterval time.Duration
 	ReadLimit                   int64
 	CompressionEnabled          bool
+	UpstreamCompressionEnabled  bool
+	ClientSentTurnMetadata      bool
 	LogLabel                    string
 
 	PrepareAccount func(next *Account) (func(bool), error)
+}
+
+func (o codexCyberSwapOptions) upstreamCompressionEnabled() bool {
+	return o.CompressionEnabled || o.UpstreamCompressionEnabled
 }
 
 // codexCyberSwapResult tells the caller how the relay finished.
@@ -117,7 +123,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 ) codexCyberSwapResult {
 	ctx := clientReq.Context()
 
-	upstreamConn, upstreamResp, subprotocols, err := dialUpstreamWebSocket(ctx, opts.InitialOutURL, opts.InitialUpstreamHeaders, clientReq.Header, opts.ReadLimit, opts.CompressionEnabled)
+	upstreamConn, upstreamResp, subprotocols, err := dialUpstreamWebSocketWithClient(ctx, opts.InitialOutURL, opts.InitialUpstreamHeaders, clientReq.Header, opts.ReadLimit, opts.upstreamCompressionEnabled(), h.codexWebSocketClient(opts.InitialAccount))
 	if err != nil {
 		// A rejected account credential is recoverable: refresh and redial the
 		// same account once, then fall over to another eligible account
@@ -178,6 +184,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 			return codexCyberSwapResult{err: err, finalAccount: opts.InitialAccount}
 		}
 	}
+	captureCodexResponseState(h.pool.antigravity, opts.InitialAccount, upstreamResp, opts.ReqID)
 	forwardCodexWebSocketUpgradeHeaders(w.Header(), upstreamResp.Header, opts.ReadLimit)
 	h.noteCodexTurnState(opts.UserID, opts.ConversationID, opts.InitialAccount, upstreamResp.Header.Get(codexTurnStateHeader))
 
@@ -1096,6 +1103,7 @@ func (s *codexRelayState) doSwap(cand *Account) error {
 		return err
 	}
 	captureCodexResponseState(s.h.pool.antigravity, cand, newResp, s.opts.ReqID)
+	s.h.noteCodexTurnState(s.opts.UserID, s.activeConversationID, cand, newResp.Header.Get(codexTurnStateHeader))
 	newConn.SetReadLimit(s.opts.ReadLimit)
 	if s.contextEnabled() {
 		replay, err = s.h.prepareContextFrame(s.opts.UserID, s.opts.ClientIP, replay, authAccount)
@@ -1440,15 +1448,34 @@ func (h *proxyHandler) dialSwappedUpstream(
 	headers.Del("ChatGPT-Account-ID")
 	headers.Del("X-Api-Key")
 	headers.Del("x-goog-api-key")
-	tmpReq := &http.Request{Header: headers}
+	headers.Del("Cookie")
+	if opts.Provider != nil && opts.Provider.Type() == AccountTypeCodex {
+		sanitizeCodexUpstreamHeaders(headers, opts.RequestPath, true)
+		if !opts.ClientSentTurnMetadata {
+			deleteHeaderFold(headers, "x-codex-turn-metadata")
+		}
+	}
+	tmpReq := &http.Request{Method: http.MethodGet, URL: opts.InitialOutURL, Header: headers}
+	if opts.Provider != nil && opts.Provider.Type() == AccountTypeCodex && opts.InitialOutURL != nil {
+		if model := strings.TrimSpace(opts.InitialOutURL.Query().Get("model")); model != "" {
+			tmpReq = withCodexRequestedModel(tmpReq, model)
+		}
+	}
 	authAccount := contextAuthSnapshot(acc)
-	opts.Provider.SetAuthHeaders(tmpReq, authAccount)
+	if codexProvider, ok := opts.Provider.(*CodexProvider); ok {
+		codexProvider.SetWebSocketAuthHeaders(tmpReq, authAccount)
+	} else {
+		opts.Provider.SetAuthHeaders(tmpReq, authAccount)
+	}
+	if opts.Provider != nil && opts.Provider.WireFormat() == WireResponses && isCodexRealtimePath(opts.RequestPath) {
+		tmpReq.Header.Del("OpenAI-Beta")
+	}
 	// The swap target must not see the previous account's turn-state echo:
 	// the replayed response.create would otherwise carry a blob this account
 	// did not mint, a contradiction real Codex never produces.
 	h.guardCodexTurnStateEcho(opts.UserID, opts.ConversationID, acc, tmpReq.Header)
 
-	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocols(ctx, opts.InitialOutURL, tmpReq.Header, subprotocols, opts.ReadLimit, opts.CompressionEnabled)
+	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocolsClient(ctx, opts.InitialOutURL, tmpReq.Header, subprotocols, opts.ReadLimit, opts.upstreamCompressionEnabled(), h.codexWebSocketClient(acc))
 	if err != nil {
 		return nil, resp, nil, err
 	}
@@ -1466,8 +1493,20 @@ func dialUpstreamWebSocket(
 	readLimit int64,
 	compressionEnabled bool,
 ) (*websocket.Conn, *http.Response, []string, error) {
+	return dialUpstreamWebSocketWithClient(ctx, upstreamURL, upstreamHeaders, clientHeaders, readLimit, compressionEnabled, nil)
+}
+
+func dialUpstreamWebSocketWithClient(
+	ctx context.Context,
+	upstreamURL *url.URL,
+	upstreamHeaders http.Header,
+	clientHeaders http.Header,
+	readLimit int64,
+	compressionEnabled bool,
+	httpClient *http.Client,
+) (*websocket.Conn, *http.Response, []string, error) {
 	subprotocols := extractWebSocketSubprotocols(clientHeaders)
-	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocols(ctx, upstreamURL, upstreamHeaders, subprotocols, readLimit, compressionEnabled)
+	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocolsClient(ctx, upstreamURL, upstreamHeaders, subprotocols, readLimit, compressionEnabled, httpClient)
 	return conn, resp, subprotocols, err
 }
 
@@ -1478,6 +1517,18 @@ func dialUpstreamWebSocketWithSubprotocols(
 	subprotocols []string,
 	readLimit int64,
 	compressionEnabled bool,
+) (*websocket.Conn, *http.Response, []string, error) {
+	return dialUpstreamWebSocketWithSubprotocolsClient(ctx, upstreamURL, upstreamHeaders, subprotocols, readLimit, compressionEnabled, nil)
+}
+
+func dialUpstreamWebSocketWithSubprotocolsClient(
+	ctx context.Context,
+	upstreamURL *url.URL,
+	upstreamHeaders http.Header,
+	subprotocols []string,
+	readLimit int64,
+	compressionEnabled bool,
+	httpClient *http.Client,
 ) (*websocket.Conn, *http.Response, []string, error) {
 	wsURL := *upstreamURL
 	switch wsURL.Scheme {
@@ -1500,6 +1551,7 @@ func dialUpstreamWebSocketWithSubprotocols(
 	}
 
 	dialOpts := &websocket.DialOptions{
+		HTTPClient:   httpClient,
 		HTTPHeader:   dialHeaders,
 		Subprotocols: subprotocols,
 	}

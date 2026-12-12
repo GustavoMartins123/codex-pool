@@ -1,19 +1,26 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/httpwire"
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestCodexLoadAccountUsesAccessTokenExpiry(t *testing.T) {
@@ -288,5 +295,219 @@ func TestCodexRefreshAppliesSubscriptionClaims(t *testing.T) {
 	}
 	if acc.codex.SubscriptionSource != "jwt" {
 		t.Fatalf("source = %q, want jwt", acc.codex.SubscriptionSource)
+	}
+}
+
+func TestCodexExchangeCodeUsesCLIFingerprintHeaders(t *testing.T) {
+	var captured *http.Request
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			captured = req.Clone(req.Context())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"access_token":"tok","refresh_token":"ref","id_token":"id"}`)),
+			}, nil
+		}),
+	}
+	tokens, err := codexExchangeCodeWithClient("auth-code", "pkce-verifier", client)
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	if tokens.AccessToken != "tok" || captured == nil {
+		t.Fatalf("tokens=%+v captured=%v", tokens, captured)
+	}
+	if got := captured.Header.Get("originator"); got != "codex_cli_rs" {
+		t.Fatalf("originator = %q, want codex_cli_rs", got)
+	}
+	if got := captured.Header.Get("User-Agent"); !strings.HasPrefix(got, "codex_cli_rs/0.177.1 (") || strings.Contains(got, "Go-http-client") || strings.Contains(got, "codex-pool") {
+		t.Fatalf("User-Agent = %q, want Codex CLI UA", got)
+	}
+	if got := captured.Header.Get("Accept"); got != "*/*" {
+		t.Fatalf("Accept = %q, want */*", got)
+	}
+	if got := captured.Header.Get("Accept-Encoding"); got != httpwire.CodexAcceptEncoding {
+		t.Fatalf("Accept-Encoding = %q, want %q", got, httpwire.CodexAcceptEncoding)
+	}
+	if got := captured.Header.Get("Content-Type"); got != "application/x-www-form-urlencoded" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+}
+
+type codexTestCountingReadCloser struct {
+	io.Reader
+	closes *int
+}
+
+func (r *codexTestCountingReadCloser) Close() error {
+	if r.closes != nil {
+		*r.closes++
+	}
+	return nil
+}
+
+func compressCodexTestPayload(t *testing.T, encoding string, plain []byte) []byte {
+	t.Helper()
+	switch encoding {
+	case "zstd":
+		enc, err := zstd.NewWriter(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer enc.Close()
+		return enc.EncodeAll(plain, nil)
+	case "gzip":
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		if _, err := zw.Write(plain); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	case "", "identity":
+		return append([]byte(nil), plain...)
+	default:
+		t.Fatalf("unsupported test encoding %q", encoding)
+		return nil
+	}
+}
+
+func compressedCodexTestResponse(t *testing.T, status int, encoding, body string) (*http.Response, *int) {
+	t.Helper()
+	payload := compressCodexTestPayload(t, encoding, []byte(body))
+	closes := new(int)
+	header := http.Header{
+		"Content-Type":   {"application/json"},
+		"Content-Length": {strconv.Itoa(len(payload))},
+	}
+	if encoding != "" {
+		header.Set("Content-Encoding", encoding)
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:        header,
+		ContentLength: int64(len(payload)),
+		Body:          &codexTestCountingReadCloser{Reader: bytes.NewReader(payload), closes: closes},
+	}, closes
+}
+
+func TestCodexRefreshTokenDecodesCompressedSuccessAndErrorBodies(t *testing.T) {
+	base, _ := url.Parse("https://auth.example")
+	provider := NewCodexProvider(base, base, base)
+
+	for _, encoding := range []string{"zstd", "gzip"} {
+		t.Run("success/"+encoding, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "acct.json")
+			if err := os.WriteFile(file, []byte(`{"tokens":{"access_token":"old","refresh_token":"old-ref"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			acc := &Account{
+				ID:           "acct",
+				Type:         AccountTypeCodex,
+				File:         file,
+				vault:        plainTestVault(),
+				AccessToken:  "old",
+				RefreshToken: "old-ref",
+			}
+			var gotAcceptEncoding string
+			var closes *int
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				gotAcceptEncoding = req.Header.Get("Accept-Encoding")
+				var resp *http.Response
+				resp, closes = compressedCodexTestResponse(t, http.StatusOK, encoding, `{"access_token":"fresh-access","refresh_token":"fresh-refresh"}`)
+				return resp, nil
+			})
+			if err := provider.RefreshToken(context.Background(), acc, transport); err != nil {
+				t.Fatalf("RefreshToken(%s): %v", encoding, err)
+			}
+			if gotAcceptEncoding != httpwire.CodexAcceptEncoding {
+				t.Fatalf("Accept-Encoding = %q, want %q", gotAcceptEncoding, httpwire.CodexAcceptEncoding)
+			}
+			if acc.AccessToken != "fresh-access" || acc.RefreshToken != "fresh-refresh" {
+				t.Fatalf("tokens = (%q, %q)", acc.AccessToken, acc.RefreshToken)
+			}
+			if *closes != 1 {
+				t.Fatalf("underlying body closes = %d, want 1", *closes)
+			}
+		})
+
+		t.Run("error/"+encoding, func(t *testing.T) {
+			acc := &Account{ID: "acct", Type: AccountTypeCodex, RefreshToken: "old-ref"}
+			var closes *int
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if got := req.Header.Get("Accept-Encoding"); got != httpwire.CodexAcceptEncoding {
+					t.Fatalf("Accept-Encoding = %q, want %q", got, httpwire.CodexAcceptEncoding)
+				}
+				var resp *http.Response
+				resp, closes = compressedCodexTestResponse(t, http.StatusBadRequest, encoding, `{"error":{"code":"refresh_token_reused","message":"session has ended"}}`)
+				return resp, nil
+			})
+			err := provider.RefreshToken(context.Background(), acc, transport)
+			if err == nil || !strings.Contains(err.Error(), "refresh_token_reused") {
+				t.Fatalf("RefreshToken error(%s) = %v, want decoded refresh_token_reused", encoding, err)
+			}
+			if *closes != 1 {
+				t.Fatalf("underlying body closes = %d, want 1", *closes)
+			}
+		})
+	}
+}
+
+func TestCodexExchangeCodeDecodesCompressedResponses(t *testing.T) {
+	for _, encoding := range []string{"zstd", "gzip"} {
+		t.Run("success/"+encoding, func(t *testing.T) {
+			var gotAcceptEncoding string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAcceptEncoding = r.Header.Get("Accept-Encoding")
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Encoding", encoding)
+				_, _ = w.Write(compressCodexTestPayload(t, encoding, []byte(`{"access_token":"ex-access","refresh_token":"ex-refresh","id_token":"ex-id"}`)))
+			}))
+			defer srv.Close()
+
+			serverURL, _ := url.Parse(srv.URL)
+			client := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					cloned := req.Clone(req.Context())
+					cloned.URL.Scheme = serverURL.Scheme
+					cloned.URL.Host = serverURL.Host
+					return srv.Client().Transport.RoundTrip(cloned)
+				}),
+			}
+			tokens, err := codexExchangeCodeWithClient("auth-code", "pkce-verifier", client)
+			if err != nil {
+				t.Fatalf("codexExchangeCodeWithClient(%s): %v", encoding, err)
+			}
+			if gotAcceptEncoding != httpwire.CodexAcceptEncoding {
+				t.Fatalf("Accept-Encoding = %q, want %q", gotAcceptEncoding, httpwire.CodexAcceptEncoding)
+			}
+			if tokens.AccessToken != "ex-access" || tokens.RefreshToken != "ex-refresh" || tokens.IDToken != "ex-id" {
+				t.Fatalf("tokens = %+v", tokens)
+			}
+		})
+
+		t.Run("error/"+encoding, func(t *testing.T) {
+			var closes *int
+			client := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if got := req.Header.Get("Accept-Encoding"); got != httpwire.CodexAcceptEncoding {
+						t.Fatalf("Accept-Encoding = %q, want %q", got, httpwire.CodexAcceptEncoding)
+					}
+					var resp *http.Response
+					resp, closes = compressedCodexTestResponse(t, http.StatusBadRequest, encoding, `{"error":"invalid_grant","error_description":"code expired"}`)
+					return resp, nil
+				}),
+			}
+			_, err := codexExchangeCodeWithClient("auth-code", "pkce-verifier", client)
+			if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
+				t.Fatalf("exchange error(%s) = %v, want decoded invalid_grant", encoding, err)
+			}
+			if *closes != 1 {
+				t.Fatalf("underlying body closes = %d, want 1", *closes)
+			}
+		})
 	}
 }

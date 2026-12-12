@@ -85,6 +85,12 @@ func runOAuthRefreshParity(t *testing.T, tc oauthRefreshParityCase) oauthRefresh
 	t.Setenv("GEMINI_OAUTH_CLIENT_SECRET", "gemini-secret-fixture")
 	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "antigravity-client-fixture")
 	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "antigravity-secret-fixture")
+	t.Setenv("CODEX_ORIGINATOR", "codex_cli_rs")
+	t.Setenv("CODEX_CLIENT_VERSION", "0.177.1")
+	t.Setenv("CODEX_OS_INFO", "Debian 12")
+	t.Setenv("CODEX_ARCH", "x86_64")
+	t.Setenv("CODEX_TERMINAL", "xterm-256color")
+	t.Setenv("CODEX_USER_AGENT", "")
 	provider, accountType := oauthRefreshParityProvider(t, tc.Provider)
 	file := filepath.Join(t.TempDir(), "account.json")
 	if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {

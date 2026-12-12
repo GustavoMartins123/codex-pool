@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/routing"
 )
 
@@ -26,7 +27,7 @@ func TestParseProviderModelsReadsSlugWhenIDMissing(t *testing.T) {
 	}
 }
 
-func TestCodexModelsURLUsesDesktopClientVersion(t *testing.T) {
+func TestCodexModelsURLUsesCLIClientVersion(t *testing.T) {
 	wham, _ := url.Parse("https://chatgpt.com/backend-api")
 	codex := NewCodexProvider(wham, wham, nil)
 	target, ok := providerModelsURL(codex)
@@ -34,9 +35,9 @@ func TestCodexModelsURLUsesDesktopClientVersion(t *testing.T) {
 		t.Fatal("expected Codex model discovery URL")
 	}
 	got := target.Query().Get("client_version")
-	want := codex.fingerprint.current().AppVersion
-	if got != want {
-		t.Fatalf("client_version = %q, want desktop app version %q", got, want)
+	want := codex.fingerprint.current().ClientVersion
+	if got != want || got != codexDefaultClientVersion {
+		t.Fatalf("client_version = %q, want CLI version %q", got, want)
 	}
 }
 
@@ -51,13 +52,30 @@ func TestSyncCodexModelsSetsCyberFromDaybreak(t *testing.T) {
 	registry := NewProviderRegistry(codex, nil, nil)
 	account := &Account{ID: "cont", Type: AccountTypeCodex, vault: plainTestVault(), File: path, AccessToken: "a"}
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Query().Get("client_version") != codex.fingerprint.current().AppVersion {
+		if req.URL.Query().Get("client_version") != codex.fingerprint.current().ClientVersion {
 			t.Fatalf("client_version = %q", req.URL.Query().Get("client_version"))
 		}
+		if req.Header.Get("Accept") != "*/*" {
+			t.Fatalf("Accept = %q, want */*", req.Header.Get("Accept"))
+		}
+		if req.Header.Get("Accept-Encoding") != httpwire.CodexAcceptEncoding {
+			t.Fatalf("Accept-Encoding = %q, want %q", req.Header.Get("Accept-Encoding"), httpwire.CodexAcceptEncoding)
+		}
+		if req.Header.Get("originator") != "codex_cli_rs" {
+			t.Fatalf("originator = %q, want codex_cli_rs", req.Header.Get("originator"))
+		}
+		if !strings.HasPrefix(req.Header.Get("User-Agent"), "codex_cli_rs/0.177.1 (") {
+			t.Fatalf("User-Agent = %q", req.Header.Get("User-Agent"))
+		}
+		if req.Header.Get("OpenAI-Beta") != "" || req.Header.Get("x-client-request-id") != "" {
+			t.Fatalf("unexpected headers on /codex/models: beta=%q req_id=%q", req.Header.Get("OpenAI-Beta"), req.Header.Get("x-client-request-id"))
+		}
+		header := make(http.Header)
+		header.Add("Set-Cookie", "__cf_bm=models_bm; Path=/")
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Body:       io.NopCloser(strings.NewReader(`{"models":[{"slug":"gpt-daybreak-blue-latest","display_name":"Daybreak Blue"}]}`)),
-			Header:     make(http.Header),
+			Header:     header,
 		}, nil
 	})
 
@@ -66,6 +84,9 @@ func TestSyncCodexModelsSetsCyberFromDaybreak(t *testing.T) {
 	}
 	if !account.codex.CyberAccess {
 		t.Fatal("daybreak entitlement should mark the account cyber")
+	}
+	if account.codex.Cookies["__cf_bm"] != "models_bm" {
+		t.Fatalf("models response did not capture __cf_bm cookie: %v", account.codex.Cookies)
 	}
 
 	transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -244,4 +265,69 @@ func TestPoolDescriptorsIncludeDiscoveredModelsWithAvailability(t *testing.T) {
 		return
 	}
 	t.Fatal("discovered Daybreak model missing")
+}
+
+func TestFetchCodexModelsDecodesZstdAndGzipResponses(t *testing.T) {
+	wham, _ := url.Parse("https://chatgpt.com/backend-api")
+	provider := NewCodexProvider(wham, wham, nil)
+	account := &Account{ID: "codex", Type: AccountTypeCodex, AccessToken: "a"}
+	payload := `{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4"}]}`
+
+	for _, encoding := range []string{"zstd", "gzip"} {
+		t.Run("success/"+encoding, func(t *testing.T) {
+			var closes *int
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if got := req.Header.Get("Accept-Encoding"); got != httpwire.CodexAcceptEncoding {
+					t.Fatalf("Accept-Encoding = %q, want %q", got, httpwire.CodexAcceptEncoding)
+				}
+				var resp *http.Response
+				resp, closes = compressedCodexTestResponse(t, http.StatusOK, encoding, payload)
+				return resp, nil
+			})
+			snapshot, err := fetchProviderModels(context.Background(), transport, provider, account)
+			if err != nil {
+				t.Fatalf("fetchProviderModels(%s): %v", encoding, err)
+			}
+			if _, ok := snapshot.Models["gpt-5.4"]; !ok {
+				t.Fatalf("snapshot = %#v", snapshot.Models)
+			}
+			if *closes != 1 {
+				t.Fatalf("underlying body closes = %d, want 1", *closes)
+			}
+		})
+
+		t.Run("error/"+encoding, func(t *testing.T) {
+			var closes *int
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var resp *http.Response
+				resp, closes = compressedCodexTestResponse(t, http.StatusBadGateway, encoding, `{"error":"upstream overloaded"}`)
+				return resp, nil
+			})
+			_, err := fetchProviderModels(context.Background(), transport, provider, account)
+			var httpErr *providerModelHTTPError
+			if !errors.As(err, &httpErr) || !strings.Contains(httpErr.Body, "upstream overloaded") {
+				t.Fatalf("error(%s) = %v, want decoded upstream overloaded", encoding, err)
+			}
+			if *closes != 1 {
+				t.Fatalf("underlying body closes = %d, want 1", *closes)
+			}
+		})
+	}
+
+	// Non-Codex providers keep Go Transport default Accept-Encoding handling.
+	kimi := NewKimiProvider(mustParse("https://api.kimi.test/coding"))
+	kimiAcc := &Account{ID: "kimi", Type: AccountTypeKimi, AccessToken: "secret"}
+	_, err := fetchProviderModels(context.Background(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if got := req.Header.Get("Accept-Encoding"); got != "" {
+			t.Fatalf("non-Codex Accept-Encoding = %q, want empty", got)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"k3-256k"}]}`)),
+			Header:     make(http.Header),
+		}, nil
+	}), kimi, kimiAcc)
+	if err != nil {
+		t.Fatalf("kimi fetchProviderModels: %v", err)
+	}
 }

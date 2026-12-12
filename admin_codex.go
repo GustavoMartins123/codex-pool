@@ -158,7 +158,7 @@ func (h *proxyHandler) startCodexOAuthSession(actor, reloginAccountID string) (o
 	q.Set("id_token_add_organizations", "true")
 	q.Set("codex_cli_simplified_flow", "true")
 	q.Set("state", state)
-	q.Set("originator", "codex_cli_rs")
+	q.Set("originator", defaultCodexFingerprintState().Originator)
 	u.RawQuery = q.Encode()
 
 	// Store session
@@ -299,8 +299,11 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Exchange code for tokens
-	tokens, err := codexExchangeCode(code, verifier)
+	// Exchange code for tokens on a dedicated isolated transport so sign-in
+	// never shares a TLS connection with any existing pooled account.
+	loginTransport, closeLoginTransport := h.codexLoginTransport()
+	defer closeLoginTransport()
+	tokens, err := codexExchangeCodeWithClient(code, verifier, &http.Client{Transport: loginTransport, Timeout: 30 * time.Second})
 	if err != nil {
 		log.Printf("Codex token exchange failed: %v", err)
 		httpwire.RespondJSONError(w, http.StatusInternalServerError, "token exchange failed: "+err.Error())
@@ -463,11 +466,6 @@ func (h *proxyHandler) replaceCodexAccountCredentials(accountID string, tokens *
 	return nil
 }
 
-// codexExchangeCode exchanges an authorization code for tokens
-func codexExchangeCode(code, verifier string) (*CodexTokenResponse, error) {
-	return codexExchangeCodeWithClient(code, verifier, &http.Client{Timeout: 30 * time.Second})
-}
-
 // codexExchangeCodeWithClient is the testable seam of the OAuth token
 // exchange: it owns the request shape and, critically, the redaction and size
 // limit applied to the upstream error body, which is otherwise both logged and
@@ -486,19 +484,30 @@ func codexExchangeCodeWithClient(code, verifier string, client *http.Client) (*C
 	if err != nil {
 		return nil, err
 	}
+	fp := defaultCodexFingerprintState()
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Encoding", httpwire.CodexAcceptEncoding)
+	req.Header.Set("originator", fp.Originator)
+	req.Header.Set("User-Agent", codexCLIUserAgent(fp))
 
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
+	if err := httpwire.DecodeResponseBody(resp); err != nil {
+		_ = resp.Body.Close()
+		return nil, err
+	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("token exchange failed: %s: %s", resp.Status, logredact.SafeText(body))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read token response: %w", err)
 	}
 
 	var tokens CodexTokenResponse

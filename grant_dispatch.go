@@ -97,9 +97,16 @@ func (h *proxyHandler) acquireGovernedAccount(r *http.Request, identity, convers
 }
 
 func (h *proxyHandler) policyRoundTrip(r *http.Request, provider AccountType, admission *policyAdmission) (*http.Response, error) {
+	return h.policyRoundTripWithTransport(r, provider, admission, h.transport)
+}
+
+func (h *proxyHandler) policyRoundTripWithTransport(r *http.Request, provider AccountType, admission *policyAdmission, rt http.RoundTripper) (*http.Response, error) {
+	if rt == nil {
+		rt = h.transport
+	}
 	grant, _ := r.Context().Value(grantAdmissionContextKey{}).(*policyAdmission)
 	if !grant.hasTokenBudget() {
-		return h.clientPolicyRoundTrip(r, provider, admission)
+		return h.clientPolicyRoundTripWithTransport(r, provider, admission, rt)
 	}
 	bound, err := policyRequestTokenBound(r, provider)
 	if err != nil {
@@ -109,7 +116,7 @@ func (h *proxyHandler) policyRoundTrip(r *http.Request, provider AccountType, ad
 	if err != nil {
 		return nil, err
 	}
-	resp, err := h.clientPolicyRoundTrip(r, provider, admission)
+	resp, err := h.clientPolicyRoundTripWithTransport(r, provider, admission, rt)
 	var blocked *policyError
 	if errors.As(err, &blocked) {
 		grant.attemptMu.Lock()

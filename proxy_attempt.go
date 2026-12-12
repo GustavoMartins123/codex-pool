@@ -133,7 +133,7 @@ func (h *proxyHandler) tryOnceWithAccountSlot(
 		acc.mu.Unlock()
 	}
 
-	resp, err := h.policyRoundTrip(outReq, provider.Type(), policyAdmissionFromRequest(in))
+	resp, err := h.policyRoundTripWithTransport(outReq, provider.Type(), policyAdmissionFromRequest(in), h.transportForAccount(acc))
 	captureCodexResponseState(h.pool.antigravity, acc, resp, reqID)
 	if resp != nil && len(claudeToolNameMapper) > 0 {
 		resp.Header.Del("Content-Length")

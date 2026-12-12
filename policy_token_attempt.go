@@ -383,8 +383,15 @@ func (b *policyCompletionBody) Read(p []byte) (int, error) {
 }
 
 func (h *proxyHandler) clientPolicyRoundTrip(r *http.Request, provider AccountType, admission *policyAdmission) (*http.Response, error) {
+	return h.clientPolicyRoundTripWithTransport(r, provider, admission, h.transport)
+}
+
+func (h *proxyHandler) clientPolicyRoundTripWithTransport(r *http.Request, provider AccountType, admission *policyAdmission, rt http.RoundTripper) (*http.Response, error) {
+	if rt == nil {
+		rt = h.transport
+	}
 	if !admission.hasTokenBudget() {
-		return h.transport.RoundTrip(r)
+		return rt.RoundTrip(r)
 	}
 	bound, err := policyRequestTokenBound(r, provider)
 	if err != nil {
@@ -394,7 +401,7 @@ func (h *proxyHandler) clientPolicyRoundTrip(r *http.Request, provider AccountTy
 	if err != nil {
 		return nil, err
 	}
-	resp, err := h.transport.RoundTrip(r)
+	resp, err := rt.RoundTrip(r)
 	if err == nil && resp != nil && resp.Body != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		resp.Body = &policyCompletionBody{ReadCloser: resp.Body, admission: admission, attempt: attempt, json: strings.Contains(resp.Header.Get("Content-Type"), "application/json")}
 		return resp, nil

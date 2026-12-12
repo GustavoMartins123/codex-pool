@@ -221,8 +221,9 @@ func TestProxyRequestRejectsAnUnknownRoutingProfile(t *testing.T) {
 
 // TestProxyRequestThinkingSuffix pins how a "(budget)" model suffix is
 // stripped before routing and turned into thinking settings per provider.
-// The settings are written before protocol translation, so a translated
-// request may lose them, and Claude gets none.
+// The settings are written before protocol translation: Codex Chat Completions
+// preserves reasoning in the translated Responses body, other translations may
+// drop them, and Claude gets none.
 func TestProxyRequestThinkingSuffix(t *testing.T) {
 	p := newRoutingProxy(t)
 	for _, tc := range []struct {
@@ -238,7 +239,7 @@ func TestProxyRequestThinkingSuffix(t *testing.T) {
 		{"Z.ai Messages effort", "/v1/messages", messagesBody("glm-5.2(4096)"), "zai", "glm-5.3", "output_config", map[string]any{"effort": "high"}},
 		{"Z.ai Chat Completions", "/v1/chat/completions", chatBody("glm-5.2(4096)"), "zai", "glm-5.3", "thinking", nil},
 		{"Codex Responses", "/v1/responses", responsesBody("gpt-5.4(high)"), "codex", "gpt-5.4", "reasoning", map[string]any{"effort": "high"}},
-		{"Codex Chat Completions", "/v1/chat/completions", chatBody("gpt-5.4(2048)"), "codex", "gpt-5.4", "reasoning", nil},
+		{"Codex Chat Completions", "/v1/chat/completions", chatBody("gpt-5.4(2048)"), "codex", "gpt-5.4", "reasoning", map[string]any{"effort": "medium"}},
 		{"Kimi", "/v1/chat/completions", chatBody("kimi-for-coding(2048)"), "kimi", "kimi-for-coding", "thinking", nil},
 		{"Claude", "/v1/messages", messagesBody("claude-sonnet-4-5(16384)"), "claude", "claude-sonnet-4-5", "thinking", nil},
 	} {

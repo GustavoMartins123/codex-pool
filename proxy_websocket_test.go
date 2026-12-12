@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -528,6 +529,248 @@ func TestProxyWebSocketForwardsCodexUpgradeMetadataHeaders(t *testing.T) {
 	}
 	if got := headers.Get("Set-Cookie"); got != "" {
 		t.Fatalf("upstream Set-Cookie leaked to downstream handshake: %q", got)
+	}
+}
+
+func TestProxyWebSocketCodexHandshakeParityAndCookieCapture(t *testing.T) {
+	t.Setenv("POOL_JWT_SECRET", "test-secret")
+
+	upstreamHeadersCh := make(chan http.Header, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHeadersCh <- r.Header.Clone()
+		writeWebSocketSwitchingProtocolsResponseWithHeaders(w, r, http.Header{
+			"Set-Cookie": []string{
+				"cf_clearance=updated_clearance; Path=/; HttpOnly",
+				"__cf_bm=updated_bm; Path=/",
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	baseURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+	codex := NewCodexProvider(baseURL, baseURL, baseURL)
+	registry := NewProviderRegistry(codex, NewClaudeProvider(baseURL), NewGeminiProvider(baseURL, baseURL))
+
+	acc := &Account{
+		Type:        AccountTypeCodex,
+		ID:          "codex_ws_parity",
+		AccessToken: "pool-access-token",
+		codex: codexAccountState{
+			AccountID: "acct_ws_parity",
+			Cookies:   map[string]string{"cf_clearance": "initial_clearance"},
+		},
+		PlanType: "pro",
+	}
+	h := &proxyHandler{
+		cfg:       &config{requestTimeout: 5 * time.Second, maxInMemoryBodyBytes: 1024, websocketReadLimit: 64 * 1024 * 1024},
+		transport: http.DefaultTransport,
+		pool:      newPoolState([]*Account{acc}, false),
+		registry:  registry,
+		metrics:   newMetrics(),
+		recent:    recenterrors.New(5),
+	}
+
+	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
+	defer proxy.Close()
+
+	statusLine, respHeaders := performRawWebSocketHandshakeWithResponseHeaders(t, proxy.URL, "/responses", map[string]string{
+		"Authorization":            "Bearer " + generateClaudePoolToken("test-secret", "ws-parity-user"),
+		"Accept":                   "application/json",
+		"Content-Type":             "application/json",
+		"X-Stainless-Os":           "Linux",
+		"X-Claude-Code-Session-Id": "claude-session",
+		"X-App":                    "cli",
+		"X-Goog-Api-Client":        "gl-node/22",
+		"OpenAI-Organization":      "org-foreign",
+		"OpenAI-Project":           "proj-foreign",
+		"X-Pool-Routing":           "balanced",
+		"Origin":                   "https://foreign.example",
+		"Referer":                  "https://foreign.example/chat",
+		"Sec-Ch-Ua":                `"Chromium";v="144"`,
+		"Accept-Language":          "en-US",
+		"session-id":               "ws-session-1",
+		"thread-id":                "ws-session-1",
+		"x-client-request-id":      "ws-session-1",
+		"x-codex-window-id":        "ws-session-1:0",
+		"x-codex-turn-metadata":    `{"turn_id":"t1"}`,
+		"x-codex-beta-features":    "feat_a",
+	})
+	if !strings.Contains(statusLine, "101") {
+		t.Fatalf("expected 101 response, got %q", statusLine)
+	}
+	if got := respHeaders.Get("Set-Cookie"); got != "" {
+		t.Fatalf("upstream Set-Cookie leaked to client: %q", got)
+	}
+
+	var got http.Header
+	select {
+	case got = <-upstreamHeadersCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for upstream websocket handshake")
+	}
+
+	if got.Get("OpenAI-Beta") != codexWebSocketsBetaHeader {
+		t.Fatalf("OpenAI-Beta = %q, want %q", got.Get("OpenAI-Beta"), codexWebSocketsBetaHeader)
+	}
+	if got.Get("originator") != "codex_cli_rs" {
+		t.Fatalf("originator = %q, want codex_cli_rs", got.Get("originator"))
+	}
+	if !strings.HasPrefix(got.Get("User-Agent"), "codex_cli_rs/0.177.1 (") || !strings.HasSuffix(got.Get("User-Agent"), " (codex_cli_rs; 0.177.1)") {
+		t.Fatalf("User-Agent = %q", got.Get("User-Agent"))
+	}
+	if !strings.Contains(got.Get("Sec-WebSocket-Extensions"), "permessage-deflate") {
+		t.Fatalf("Sec-WebSocket-Extensions = %q, want permessage-deflate offer", got.Get("Sec-WebSocket-Extensions"))
+	}
+	if got.Get("Cookie") != "cf_clearance=initial_clearance" {
+		t.Fatalf("Cookie = %q, want initial account cookie", got.Get("Cookie"))
+	}
+	for _, stripped := range []string{
+		"Accept", "Content-Type", "X-Stainless-Os", "X-Claude-Code-Session-Id",
+		"X-App", "X-Goog-Api-Client", "OpenAI-Organization", "OpenAI-Project",
+		"X-Pool-Routing", "Origin", "Referer", "Sec-Ch-Ua", "Sec-Fetch-Mode", "Accept-Language",
+	} {
+		if v := got.Get(stripped); v != "" {
+			t.Fatalf("unexpected header %s = %q on Codex WS upgrade", stripped, v)
+		}
+	}
+	for k, want := range map[string]string{
+		"session-id":                    "ws-session-1",
+		"thread-id":                     "ws-session-1",
+		"x-client-request-id":           "ws-session-1",
+		"x-codex-window-id":             "ws-session-1:0",
+		"x-codex-turn-metadata":         `{"turn_id":"t1"}`,
+		"x-codex-beta-features":         "feat_a",
+		"x-codex-exclude":               codexDefaultExclude,
+		"x-codex-exclude-stream-fields": codexDefaultExcludeStreamFields,
+	} {
+		if v := got.Get(k); v != want {
+			t.Fatalf("preserved WS header %s = %q, want %q", k, v, want)
+		}
+	}
+
+	acc.mu.Lock()
+	clearance := acc.codex.Cookies["cf_clearance"]
+	bm := acc.codex.Cookies["__cf_bm"]
+	acc.mu.Unlock()
+	if clearance != "updated_clearance" || bm != "updated_bm" {
+		t.Fatalf("initial WS upgrade did not capture account cookies: cf_clearance=%q __cf_bm=%q", clearance, bm)
+	}
+}
+
+func TestProxyWebSocketSynthesizesPrewarmMetadataAndNegotiatesDeflate(t *testing.T) {
+	t.Setenv("POOL_JWT_SECRET", "test-secret")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	upstreamHeadersCh := make(chan http.Header, 1)
+	largeDelta := strings.Repeat("compressed-delta-payload-", 64)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHeadersCh <- r.Header.Clone()
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			InsecureSkipVerify: true,
+			CompressionMode:    websocket.CompressionNoContextTakeover,
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.output_text.delta","delta":"`+largeDelta+`"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.completed","response":{"id":"resp_deflate","status":"completed"}}`))
+	}))
+	defer upstream.Close()
+
+	baseURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+	codex := NewCodexProvider(baseURL, baseURL, baseURL)
+	registry := NewProviderRegistry(codex, NewClaudeProvider(baseURL), NewGeminiProvider(baseURL, baseURL))
+	acc := &Account{
+		Type:        AccountTypeCodex,
+		ID:          "private-ws-account-id",
+		AccessToken: "pool-access-token",
+		codex:       codexAccountState{AccountID: "acct_deflate"},
+		PlanType:    "pro",
+	}
+	h := &proxyHandler{
+		cfg:       &config{requestTimeout: 5 * time.Second, maxInMemoryBodyBytes: 1024, websocketReadLimit: 64 * 1024 * 1024},
+		transport: http.DefaultTransport,
+		pool:      newPoolState([]*Account{acc}, false),
+		registry:  registry,
+		metrics:   newMetrics(),
+		recent:    recenterrors.New(5),
+	}
+
+	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
+	defer proxy.Close()
+
+	wsURL, _ := url.Parse(proxy.URL)
+	wsURL.Scheme = "ws"
+	wsURL.Path = "/responses"
+	conn, _, err := websocket.Dial(ctx, wsURL.String(), &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Authorization": []string{"Bearer " + generateClaudePoolToken("test-secret", "ws-prewarm-user")},
+			"session-id":    []string{"123e4567-e89b-12d3-a456-426614174000"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial proxy websocket: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.5","input":"`+strings.Repeat("hello ", 150)+`"}`)); err != nil {
+		t.Fatalf("write response.create: %v", err)
+	}
+	var gotPayload string
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read proxied frame: %v", err)
+		}
+		gotPayload += string(data)
+		if strings.Contains(string(data), "response.completed") {
+			break
+		}
+	}
+	if !strings.Contains(gotPayload, largeDelta) {
+		t.Fatalf("compressed upstream frame did not relay intact")
+	}
+
+	var got http.Header
+	select {
+	case got = <-upstreamHeadersCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for upstream WS headers")
+	}
+
+	if !strings.Contains(got.Get("Sec-WebSocket-Extensions"), "permessage-deflate") {
+		t.Fatalf("upstream Sec-WebSocket-Extensions = %q, want permessage-deflate", got.Get("Sec-WebSocket-Extensions"))
+	}
+	if got.Get("x-codex-beta-features") != codexDefaultBetaFeatures {
+		t.Fatalf("x-codex-beta-features = %q, want %q", got.Get("x-codex-beta-features"), codexDefaultBetaFeatures)
+	}
+	if got.Get("x-codex-exclude") != codexDefaultExclude {
+		t.Fatalf("x-codex-exclude = %q, want %q", got.Get("x-codex-exclude"), codexDefaultExclude)
+	}
+	if got.Get("x-codex-exclude-stream-fields") != codexDefaultExcludeStreamFields {
+		t.Fatalf("x-codex-exclude-stream-fields = %q, want %q", got.Get("x-codex-exclude-stream-fields"), codexDefaultExcludeStreamFields)
+	}
+	rawMeta := got.Get("x-codex-turn-metadata")
+	if rawMeta == "" || !isPrintableASCII(rawMeta) || strings.Contains(rawMeta, acc.ID) {
+		t.Fatalf("invalid synthesized WS x-codex-turn-metadata: %q", rawMeta)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(rawMeta), &meta); err != nil {
+		t.Fatalf("invalid JSON in WS x-codex-turn-metadata: %v (%q)", err, rawMeta)
+	}
+	if meta["request_kind"] != "prewarm" || meta["turn_id"] != "" || meta["session_id"] != "123e4567-e89b-12d3-a456-426614174000" || meta["window_id"] != "123e4567-e89b-12d3-a456-426614174000:0" {
+		t.Fatalf("unexpected WS prewarm x-codex-turn-metadata: %#v", meta)
 	}
 }
 

@@ -130,11 +130,6 @@ func OpenAIChatRequestToResponses(body []byte) ([]byte, error) {
 	// non-streaming by buffering SSE events and assembling a final response.
 	out["stream"] = true
 
-	// NOTE: max_tokens / max_completion_tokens and sampling params like
-	// temperature/top_p are intentionally not forwarded. The ChatGPT Codex
-	// backend rejects those OpenAI API fields instead of ignoring them.
-	SanitizeCodexResponsesParams(out)
-
 	// tools/functions -> Responses tools
 	if responsesTools := convertOpenAIToolsToResponses(req); len(responsesTools) > 0 {
 		out["tools"] = responsesTools
@@ -146,6 +141,18 @@ func OpenAIChatRequestToResponses(body []byte) ([]byte, error) {
 			out["tool_choice"] = choice
 		}
 	}
+
+	if v, ok := req["parallel_tool_calls"].(bool); ok {
+		out["parallel_tool_calls"] = v
+	}
+
+	if reasoning := extractOpenAIReasoning(req); reasoning != nil {
+		out["reasoning"] = reasoning
+	}
+	if include, ok := req["include"].([]any); ok && len(include) > 0 {
+		out["include"] = include
+	}
+	EnsureCodexReasoningInclude(out)
 
 	if format := convertOpenAIResponseFormatToResponses(req["response_format"]); format != nil {
 		out["text"] = map[string]any{"format": format}
@@ -162,6 +169,11 @@ func OpenAIChatRequestToResponses(body []byte) ([]byte, error) {
 			out[key] = v
 		}
 	}
+
+	// NOTE: max_tokens / max_completion_tokens and sampling params like
+	// temperature/top_p are intentionally not forwarded. The ChatGPT Codex
+	// backend rejects those OpenAI API fields instead of ignoring them.
+	SanitizeCodexResponsesParams(out)
 
 	return json.Marshal(out)
 }
@@ -389,6 +401,9 @@ func convertOpenAIToolChoiceToResponses(choice any) any {
 		}
 		fn, _ := c["function"].(map[string]any)
 		name, _ := fn["name"].(string)
+		if name == "" && c["type"] == "function" {
+			name, _ = c["name"].(string)
+		}
 		if name == "" {
 			return nil
 		}
@@ -1402,18 +1417,10 @@ func AnthropicRequestToResponses(body []byte) ([]byte, error) {
 	// Codex backend requires stream=true always
 	out["stream"] = true
 
-	model, _ := claude["model"].(string)
-	if !isOpenAIReasoningModel(model) {
-		if v, ok := claude["temperature"]; ok {
-			out["temperature"] = v
-		}
-		if v, ok := claude["top_p"]; ok {
-			out["top_p"] = v
-		}
-	}
-
-	if effort := extractClaudeReasoningEffort(claude); effort != "" {
-		out["reasoning"] = map[string]any{"effort": effort}
+	// Sampling params (temperature, top_p) and max_tokens are never forwarded
+	// because ChatGPT's /backend-api/codex/responses rejects them on all models.
+	if reasoning := extractClaudeReasoning(claude); reasoning != nil {
+		out["reasoning"] = reasoning
 	}
 
 	// tools -> convert from Claude format to Responses API format
@@ -1450,7 +1457,11 @@ func AnthropicRequestToResponses(body []byte) ([]byte, error) {
 		out["tools"] = responsesTools
 	}
 
+	parallelToolCalls := true
 	if toolChoice, ok := claude["tool_choice"].(map[string]any); ok {
+		if disableParallel, ok := toolChoice["disable_parallel_tool_use"].(bool); ok && disableParallel {
+			parallelToolCalls = false
+		}
 		switch choiceType, _ := toolChoice["type"].(string); choiceType {
 		case "auto":
 			out["tool_choice"] = "auto"
@@ -1465,18 +1476,15 @@ func AnthropicRequestToResponses(body []byte) ([]byte, error) {
 		}
 	}
 
-	out["include"] = []string{"reasoning.encrypted_content"}
-	out["parallel_tool_calls"] = true
+	out["include"] = []string{codexReasoningEncryptedContentInclude}
+	out["parallel_tool_calls"] = parallelToolCalls
 	out["text"] = map[string]any{"verbosity": "medium"}
 	// Codex backend requires store=false
 	out["store"] = false
 
-	return json.Marshal(out)
-}
+	SanitizeCodexResponsesParams(out)
 
-func isOpenAIReasoningModel(model string) bool {
-	model = strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(model, "gpt-5") || strings.Contains(model, "codex")
+	return json.Marshal(out)
 }
 
 func convertClaudeSystemToResponsesInput(system any) []any {
@@ -1500,6 +1508,51 @@ func convertClaudeSystemToResponsesInput(system any) []any {
 		}
 	}
 	return blocks
+}
+
+func extractOpenAIReasoning(req map[string]any) map[string]any {
+	out := map[string]any{}
+	if reasoning, ok := req["reasoning"].(map[string]any); ok {
+		if effort, ok := reasoning["effort"].(string); ok {
+			if normalized := normalizeResponsesReasoningEffort(effort); normalized != "" {
+				out["effort"] = normalized
+			}
+		}
+		if summary, ok := reasoning["summary"].(string); ok {
+			if summary = strings.TrimSpace(summary); summary != "" {
+				out["summary"] = summary
+			}
+		}
+	}
+	if _, hasEffort := out["effort"]; !hasEffort {
+		if effort, ok := req["reasoning_effort"].(string); ok {
+			if normalized := normalizeResponsesReasoningEffort(effort); normalized != "" {
+				out["effort"] = normalized
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func extractClaudeReasoning(claude map[string]any) map[string]any {
+	out := map[string]any{}
+	if effort := extractClaudeReasoningEffort(claude); effort != "" {
+		out["effort"] = effort
+	}
+	if reasoning, ok := claude["reasoning"].(map[string]any); ok {
+		if summary, ok := reasoning["summary"].(string); ok {
+			if summary = strings.TrimSpace(summary); summary != "" {
+				out["summary"] = summary
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func extractClaudeReasoningEffort(claude map[string]any) string {
@@ -1529,7 +1582,7 @@ func extractClaudeReasoningEffort(claude map[string]any) string {
 
 func normalizeResponsesReasoningEffort(effort string) string {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case "minimal", "low", "medium", "high":
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
 		return strings.ToLower(strings.TrimSpace(effort))
 	default:
 		return ""
@@ -1645,20 +1698,102 @@ func extractTextContent(msg map[string]any) string {
 	return ""
 }
 
+const codexReasoningEncryptedContentInclude = "reasoning.encrypted_content"
+
+// EnsureCodexReasoningInclude ensures that when a Responses request carries a
+// reasoning configuration (effort or summary), include contains
+// "reasoning.encrypted_content" to match official Codex CLI stateless turns.
+func EnsureCodexReasoningInclude(obj map[string]any) {
+	if obj == nil {
+		return
+	}
+	if v, ok := obj["include"]; ok && v == nil {
+		delete(obj, "include")
+	}
+	if !hasCodexReasoningConfig(obj["reasoning"]) {
+		return
+	}
+	switch existing := obj["include"].(type) {
+	case nil:
+		obj["include"] = []string{codexReasoningEncryptedContentInclude}
+	case []string:
+		for _, item := range existing {
+			if item == codexReasoningEncryptedContentInclude {
+				return
+			}
+		}
+		updated := make([]string, len(existing)+1)
+		copy(updated, existing)
+		updated[len(existing)] = codexReasoningEncryptedContentInclude
+		obj["include"] = updated
+	case []any:
+		for _, item := range existing {
+			if s, ok := item.(string); ok && s == codexReasoningEncryptedContentInclude {
+				return
+			}
+		}
+		updated := make([]any, len(existing)+1)
+		copy(updated, existing)
+		updated[len(existing)] = codexReasoningEncryptedContentInclude
+		obj["include"] = updated
+	default:
+		obj["include"] = []string{codexReasoningEncryptedContentInclude}
+	}
+}
+
+func hasCodexReasoningConfig(raw any) bool {
+	reasoning, ok := raw.(map[string]any)
+	if !ok || len(reasoning) == 0 {
+		return false
+	}
+	if effort, _ := reasoning["effort"].(string); strings.TrimSpace(effort) != "" {
+		return true
+	}
+	if summary, _ := reasoning["summary"].(string); strings.TrimSpace(summary) != "" {
+		return true
+	}
+	return false
+}
+
+// SanitizeCodexResponsesParams strips public OpenAI API and foreign provider
+// request fields that ChatGPT's /backend-api/codex/responses endpoint rejects
+// and official Codex CLI never sends.
 func SanitizeCodexResponsesParams(obj map[string]any) {
+	if obj == nil {
+		return
+	}
 	for _, key := range []string{
 		"temperature",
 		"top_p",
+		"top_k",
 		"presence_penalty",
 		"frequency_penalty",
 		"max_tokens",
 		"max_completion_tokens",
 		"max_output_tokens",
+		"max_tool_calls",
 		"seed",
+		"n",
+		"stop",
+		"logit_bias",
 		"logprobs",
 		"top_logprobs",
+		"user",
 		"metadata",
+		"safety_identifier",
 		"prompt_cache_scope",
+		"prompt_cache_retention",
+		"truncation",
+		"background",
+		"stream_options",
+		"response_format",
+		"prediction",
+		"modalities",
+		"audio",
+		"web_search_options",
+		"reasoning_effort",
+		"thinking",
+		"verbosity",
 	} {
 		delete(obj, key)
 	}

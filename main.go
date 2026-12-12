@@ -63,8 +63,10 @@ type proxyHandler struct {
 	requestQueue         *fairQueue
 	cfg                  *config
 	transport            http.RoundTripper
+	codexTransport       http.RoundTripper
 	antigravityTransport http.RoundTripper
 	refreshTransport     http.RoundTripper // Separate transport for refresh ops (may use proxy)
+	codexTransports      codexTransportPool
 	pool                 *poolState
 	passport             *PassportStore
 	registry             *ProviderRegistry
@@ -170,6 +172,7 @@ func extractConversationIDFromHeaders(headers http.Header) string {
 		"session_id",
 		"Session_id",
 		"Session-Id",
+		"Thread-Id",
 		"conversation_id",
 		"Conversation_id",
 		"prompt_cache_key",
@@ -272,26 +275,31 @@ func (h *proxyHandler) wrapBufferedSSEWithCyberDetector(under io.Writer, account
 }
 
 func removeConflictingProxyHeaders(h http.Header) {
-	// Remove ALL Cloudflare headers (Cf-*) — our own Cloudflare adds these,
-	// and they confuse upstream Cloudflare (e.g. chatgpt.com) into blocking us.
+	// Remove ALL Cloudflare headers (Cf-*), pool-internal control/auth headers
+	// (X-Pool-*, X-Codex-Pool-*), and reverse-proxy forwarding headers
+	// (X-Forwarded-*) so neither proxy infrastructure nor pool metadata leaks
+	// to upstream providers.
 	for key := range h {
-		if strings.HasPrefix(strings.ToLower(key), "cf-") {
+		lower := strings.ToLower(key)
+		if strings.HasPrefix(lower, "cf-") ||
+			strings.HasPrefix(lower, "x-pool-") ||
+			strings.HasPrefix(lower, "x-codex-pool-") ||
+			strings.HasPrefix(lower, "x-forwarded-") {
 			h.Del(key)
 		}
 	}
 	h.Del("Cdn-Loop")
 	// Remove proxy/forwarding headers added by Caddy or Cloudflare
-	h.Del("X-Forwarded-For")
-	h.Del("X-Forwarded-Proto")
-	h.Del("X-Forwarded-Host")
+	h.Del("Forwarded")
 	h.Del("X-Real-Ip")
 	h.Del("Via")
 	h.Del("True-Client-Ip")
-	// Pool credentials authenticate the client to the pool and never reach
-	// an upstream: the Passport session cookie and the X-Pool-Token carrier.
-	// Account cookies are added after this cleanup.
+	// Pool credentials and pool-internal selectors authenticate or route the
+	// client inside the pool and never reach an upstream. Account cookies are
+	// added after this cleanup.
 	h.Del("Cookie")
-	h.Del("X-Pool-Token")
+	h.Del("X-Admin-Token")
+	h.Del("X-Codex-Conversation-Id")
 }
 
 // removePoolQueryCredential drops a pool Gemini API key passed as ?key=,

@@ -197,17 +197,19 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	outReq.Header.Del("X-Api-Key")
 	outReq.Header.Del("x-goog-api-key")
 	outReq.Header.Del("ChatGPT-Account-ID")
-
-	// Remove Cloudflare/proxy headers that would cause issues with OpenAI's Cloudflare
-	outReq.Header.Del("Cdn-Loop")
-	outReq.Header.Del("Cf-Connecting-Ip")
-	outReq.Header.Del("Cf-Ray")
-	outReq.Header.Del("Cf-Visitor")
-	outReq.Header.Del("Cf-Warp-Tag-Id")
-	outReq.Header.Del("Cf-Ipcountry")
-	outReq.Header.Del("X-Forwarded-For")
-	outReq.Header.Del("X-Forwarded-Proto")
-	outReq.Header.Del("X-Real-Ip")
+	if provider.Type() == AccountTypeCodex {
+		sanitizeCodexUpstreamHeaders(outReq.Header, r.URL.Path, false)
+		if classifyCodexRequest(outReq, false) == codexRequestResponsesHTTP {
+			convID := extractConversationIDFromHeaders(r.Header)
+			if convID == "" {
+				convID = contextSession
+			}
+			seedCodexResponsesSessionFromConversation(outReq.Header, convID)
+		}
+		if requestedModel != "" {
+			outReq = withCodexRequestedModel(outReq, requestedModel)
+		}
+	}
 
 	// Register and authenticate with the same credential snapshot.
 	provider.SetAuthHeaders(outReq, authAccount)
@@ -221,7 +223,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	}
 
 	outReq.GetBody = r.GetBody
-	resp, err := h.policyRoundTrip(outReq, provider.Type(), policyAdmissionFromRequest(r))
+	resp, err := h.policyRoundTripWithTransport(outReq, provider.Type(), policyAdmissionFromRequest(r), h.transportForAccount(acc))
 	captureCodexResponseState(h.pool.antigravity, acc, resp, reqID)
 	if err != nil {
 		var blocked *policyError
@@ -257,7 +259,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		provider.SetAuthHeaders(retry, authAccount)
-		resp, err = h.policyRoundTrip(retry, provider.Type(), policyAdmissionFromRequest(r))
+		resp, err = h.policyRoundTripWithTransport(retry, provider.Type(), policyAdmissionFromRequest(r), h.transportForAccount(acc))
 		captureCodexResponseState(h.pool.antigravity, acc, resp, reqID)
 		if err != nil {
 			http.Error(w, "upstream request failed after authentication recovery", http.StatusBadGateway)

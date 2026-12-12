@@ -366,11 +366,11 @@ func TestProxyRequestPolicyAdmission(t *testing.T) {
 			t.Fatalf("status = %d body = %s", status, body)
 		}
 		headers := p.upstreamHeaders()
-		if got := headers.Get("X-Pool-Priority"); got != "30" {
-			t.Fatalf("upstream X-Pool-Priority = %q", got)
+		if got := headers.Get("X-Pool-Priority"); got != "" {
+			t.Fatalf("upstream leaked X-Pool-Priority = %q", got)
 		}
-		if got := headers.Get("X-Pool-Routing"); got != "quota-saver" {
-			t.Fatalf("upstream X-Pool-Routing = %q", got)
+		if got := headers.Get("X-Pool-Routing"); got != "" {
+			t.Fatalf("upstream leaked X-Pool-Routing = %q", got)
 		}
 		entries := policyAuditEntries(t, p.handler.passport, clientID)
 		if len(entries) != 1 || entries[0].Action != "policy.request_admitted" || entries[0].Detail != "client="+clientID+" priority=30" {
@@ -384,11 +384,11 @@ func TestProxyRequestPolicyAdmission(t *testing.T) {
 			t.Fatalf("status = %d body = %s", status, body)
 		}
 		headers := p.upstreamHeaders()
-		if got := headers.Get("X-Pool-Priority"); got != "50" {
-			t.Fatalf("upstream X-Pool-Priority = %q", got)
+		if got := headers.Get("X-Pool-Priority"); got != "" {
+			t.Fatalf("upstream leaked X-Pool-Priority = %q", got)
 		}
 		if got := headers.Get("X-Pool-Routing"); got != "" {
-			t.Fatalf("upstream X-Pool-Routing = %q", got)
+			t.Fatalf("upstream leaked X-Pool-Routing = %q", got)
 		}
 		if entries := policyAuditEntries(t, p.handler.passport, clientID); len(entries) != 0 {
 			t.Fatalf("audit = %+v", entries)

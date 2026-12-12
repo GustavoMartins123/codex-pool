@@ -94,16 +94,22 @@ func (c *accountRefreshCoordinator) waitForSlot(ctx context.Context) error {
 // account share a single call, and refreshes across the pool start at most
 // once per refreshMinInterval.
 type accountRefresher struct {
-	coordinator *accountRefreshCoordinator
-	registry    *ProviderRegistry
-	transport   http.RoundTripper   // the refresh transport, which may use a proxy
-	files       *antigravityRuntime // where refreshed accounts are saved
+	coordinator       *accountRefreshCoordinator
+	registry          *ProviderRegistry
+	transport         http.RoundTripper // the refresh transport, which may use a proxy
+	codexTransportFor func(*Account, http.RoundTripper) http.RoundTripper
+	files             *antigravityRuntime // where refreshed accounts are saved
 }
 
 // refresher returns the handler's account refresher. Every refresher it
 // returns shares the handler's refresh coordinator.
 func (h *proxyHandler) refresher() *accountRefresher {
-	r := &accountRefresher{coordinator: &h.refreshCoordinator, registry: h.registry, transport: h.refreshTransport}
+	r := &accountRefresher{
+		coordinator:       &h.refreshCoordinator,
+		registry:          h.registry,
+		transport:         h.refreshTransport,
+		codexTransportFor: h.codexRefreshRoundTripper,
+	}
 	if h.pool != nil {
 		r.files = h.pool.antigravity
 	}
@@ -271,7 +277,11 @@ func (r *accountRefresher) refreshOnce(ctx context.Context, a *Account) error {
 	if provider == nil {
 		return fmt.Errorf("no provider for account type %s", accType)
 	}
-	err := provider.RefreshToken(ctx, a, r.transport)
+	refreshRT := r.transport
+	if accType == AccountTypeCodex && r.codexTransportFor != nil {
+		refreshRT = r.codexTransportFor(a, r.transport)
+	}
+	err := provider.RefreshToken(ctx, a, refreshRT)
 
 	if err == nil {
 		a.mu.Lock()

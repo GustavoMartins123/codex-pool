@@ -131,6 +131,15 @@ func (a *accountAttempt) buildUpstreamRequest() (*http.Request, error) {
 	outReq.Header.Del("X-Api-Key") // Remove Claude API key from client (might be pool token)
 	// Remove Gemini API key header (we use Bearer auth for pool accounts)
 	outReq.Header.Del("x-goog-api-key")
+	if provider.Type() == AccountTypeCodex {
+		sanitizeCodexUpstreamHeaders(outReq.Header, in.URL.Path, false)
+		if classifyCodexRequest(outReq, false) == codexRequestResponsesHTTP {
+			seedCodexResponsesSessionFromConversation(outReq.Header, conversationID)
+		}
+		if requestedModel != "" {
+			outReq = withCodexRequestedModel(outReq, requestedModel)
+		}
+	}
 
 	authAccount.mu.Lock()
 	access := authAccount.AccessToken

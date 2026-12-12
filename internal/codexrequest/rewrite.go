@@ -69,13 +69,21 @@ func EnsureInstructions(body []byte) []byte {
 }
 
 func PrepareResponsesObject(obj map[string]any) {
-	if _, ok := obj["instructions"]; !ok {
-		obj["instructions"] = ""
+	if obj == nil {
+		return
+	}
+	if v, ok := obj["instructions"]; !ok || v == nil {
+		if hasDeveloperMessage(obj["input"]) {
+			delete(obj, "instructions")
+		} else {
+			obj["instructions"] = ""
+		}
 	}
 	obj["store"] = false
 	obj["stream"] = true
 	prepareSchemas(obj)
 	wire.SanitizeCodexResponsesParams(obj)
+	wire.EnsureCodexReasoningInclude(obj)
 	if input, ok := obj["input"].(string); ok {
 		obj["input"] = []any{
 			map[string]any{
@@ -88,6 +96,27 @@ func PrepareResponsesObject(obj map[string]any) {
 		}
 	}
 	hostedmcp.StripFromRequest(obj)
+}
+
+func hasDeveloperMessage(input any) bool {
+	items, ok := input.([]any)
+	if !ok {
+		return false
+	}
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		itemType, _ := item["type"].(string)
+		if itemType != "" && itemType != "message" {
+			continue
+		}
+		if role, _ := item["role"].(string); role == "developer" {
+			return true
+		}
+	}
+	return false
 }
 
 func prepareSchemas(obj map[string]any) {
@@ -123,20 +152,35 @@ func Rewrite(path string, body []byte) (rewrittenPath string, rewrittenBody []by
 		if err != nil {
 			return path, nil, err
 		}
-		return "/v1/responses", rewritten, nil
+		return "/v1/responses", sanitizeRewrittenBody(rewritten), nil
 	case strings.HasPrefix(path, "/v1/chat/completions"):
 		rewritten, err := wire.OpenAIChatRequestToResponses(body)
 		if err != nil {
 			return path, nil, err
 		}
-		return "/v1/responses", rewritten, nil
+		return "/v1/responses", sanitizeRewrittenBody(rewritten), nil
 	case strings.HasPrefix(path, "/v1/completions"):
 		rewritten, err := wire.OpenAICompletionsRequestToResponses(body)
 		if err != nil {
 			return path, nil, err
 		}
-		return "/v1/responses", rewritten, nil
+		return "/v1/responses", sanitizeRewrittenBody(rewritten), nil
 	default:
 		return path, body, nil
 	}
+}
+
+func sanitizeRewrittenBody(body []byte) []byte {
+	var obj map[string]any
+	if len(body) == 0 || json.Unmarshal(body, &obj) != nil {
+		return body
+	}
+	prepareSchemas(obj)
+	wire.SanitizeCodexResponsesParams(obj)
+	wire.EnsureCodexReasoningInclude(obj)
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return body
+	}
+	return out
 }

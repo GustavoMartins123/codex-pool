@@ -27,6 +27,7 @@ type fakeCodexUpstream struct {
 	server  *httptest.Server
 	mu      sync.Mutex
 	hits    map[string]int
+	headers map[string][]http.Header
 	scripts map[string]func(ctx context.Context, conn *websocket.Conn)
 	wg      sync.WaitGroup
 }
@@ -35,12 +36,14 @@ func newFakeCodexUpstream(t *testing.T) *fakeCodexUpstream {
 	t.Helper()
 	f := &fakeCodexUpstream{
 		hits:    map[string]int{},
+		headers: map[string][]http.Header{},
 		scripts: map[string]func(context.Context, *websocket.Conn){},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		acctID := r.Header.Get("ChatGPT-Account-ID")
 		f.mu.Lock()
 		f.hits[acctID]++
+		f.headers[acctID] = append(f.headers[acctID], r.Header.Clone())
 		script, ok := f.scripts[acctID]
 		f.mu.Unlock()
 		if !ok {
@@ -76,6 +79,16 @@ func (f *fakeCodexUpstream) hitCount(acctID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.hits[acctID]
+}
+
+func (f *fakeCodexUpstream) headersFor(acctID string) []http.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]http.Header, len(f.headers[acctID]))
+	for i, h := range f.headers[acctID] {
+		out[i] = h.Clone()
+	}
+	return out
 }
 
 type codexProxyFixture struct {
@@ -1000,4 +1013,146 @@ func TestQuotaSwapAfterRejectedRequest(t *testing.T) {
 		t.Fatalf("quota swap did not run after the rejected request; frames: %s", joined)
 	}
 	waitForZeroInflight(t, fx.handler, []*Account{drain, fresh})
+}
+
+func TestCyberSwapDoesNotLeakPreviousAccountCookies(t *testing.T) {
+	t.Setenv("POOL_JWT_SECRET", "test-secret")
+
+	upstream := newFakeCodexUpstream(t)
+	upstream.on("acct_cookie_a", func(ctx context.Context, conn *websocket.Conn) {
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"usage_limit_reached","message":"You've hit your usage limit"}}`))
+		_, _, _ = conn.Read(ctx)
+	})
+	upstream.on("acct_cookie_b", func(ctx context.Context, conn *websocket.Conn) {
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.completed","response":{"id":"resp_cookie_b","status":"completed"}}`))
+	})
+
+	upURL, _ := url.Parse(upstream.server.URL)
+	accA := &Account{
+		Type:        AccountTypeCodex,
+		ID:          "cookie-a",
+		AccessToken: "tok-a",
+		codex: codexAccountState{
+			AccountID: "acct_cookie_a",
+			Cookies:   map[string]string{"cf_clearance": "secret_a", "__cf_bm": "bm_a"},
+		},
+		PlanType: "pro",
+	}
+	accB := &Account{
+		Type:        AccountTypeCodex,
+		ID:          "cookie-b",
+		AccessToken: "tok-b",
+		codex: codexAccountState{
+			AccountID: "acct_cookie_b",
+			Cookies:   map[string]string{"__cf_bm": "bm_b"},
+		},
+		PlanType: "pro",
+	}
+	fx := newCodexProxyFixture(t, upURL, []*Account{accA, accB})
+	fx.handler.pool.pin("conv-cookie-swap", "cookie-a")
+
+	conn := dialClientWS(t, fx, http.Header{
+		"Authorization": []string{"Bearer " + generateClaudePoolToken("test-secret", "cookie-swap-user")},
+		"session_id":    []string{"conv-cookie-swap"},
+	})
+	if err := conn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.5","input":[]}`)); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+	frames := mustReadUntil(t, conn, `"resp_cookie_b"`, 5*time.Second)
+	if !strings.Contains(strings.Join(frames, "\n"), "resp_cookie_b") {
+		t.Fatalf("swap to account B did not complete; frames: %v", frames)
+	}
+	waitForZeroInflight(t, fx.handler, []*Account{accA, accB})
+
+	headersA := upstream.headersFor("acct_cookie_a")
+	headersB := upstream.headersFor("acct_cookie_b")
+	if len(headersA) == 0 || len(headersB) == 0 {
+		t.Fatalf("expected dials on both accounts: A=%d B=%d", len(headersA), len(headersB))
+	}
+	if got := headersA[0].Get("Cookie"); got != "__cf_bm=bm_a; cf_clearance=secret_a" {
+		t.Fatalf("account A Cookie = %q", got)
+	}
+	if got := headersB[0].Get("Cookie"); got != "__cf_bm=bm_b" {
+		t.Fatalf("account B Cookie leaked previous account cookie: %q", got)
+	}
+	if got := headersB[0].Get("OpenAI-Beta"); got != codexWebSocketsBetaHeader {
+		t.Fatalf("account B OpenAI-Beta = %q", got)
+	}
+	if headersB[0].Get("Accept") != "" || headersB[0].Get("Content-Type") != "" {
+		t.Fatalf("account B WS upgrade carried Accept=%q Content-Type=%q", headersB[0].Get("Accept"), headersB[0].Get("Content-Type"))
+	}
+	if !strings.Contains(headersA[0].Get("Sec-WebSocket-Extensions"), "permessage-deflate") || !strings.Contains(headersB[0].Get("Sec-WebSocket-Extensions"), "permessage-deflate") {
+		t.Fatalf("expected permessage-deflate offer on initial and swapped WS upgrades: A=%q B=%q", headersA[0].Get("Sec-WebSocket-Extensions"), headersB[0].Get("Sec-WebSocket-Extensions"))
+	}
+	var metaA, metaB map[string]any
+	if err := json.Unmarshal([]byte(headersA[0].Get("x-codex-turn-metadata")), &metaA); err != nil {
+		t.Fatalf("account A x-codex-turn-metadata invalid JSON: %v", err)
+	}
+	if err := json.Unmarshal([]byte(headersB[0].Get("x-codex-turn-metadata")), &metaB); err != nil {
+		t.Fatalf("account B x-codex-turn-metadata invalid JSON: %v", err)
+	}
+	if metaA["installation_id"] == "" || metaB["installation_id"] == "" || metaA["installation_id"] == metaB["installation_id"] {
+		t.Fatalf("swap leaked synthesized installation_id across accounts: A=%v B=%v", metaA["installation_id"], metaB["installation_id"])
+	}
+	if metaA["request_kind"] != "prewarm" || metaB["request_kind"] != "prewarm" || metaA["turn_id"] != "" || metaB["turn_id"] != "" {
+		t.Fatalf("unexpected swap WS turn metadata: A=%#v B=%#v", metaA, metaB)
+	}
+}
+
+func TestCyberSwapPreservesClientSentTurnMetadata(t *testing.T) {
+	t.Setenv("POOL_JWT_SECRET", "test-secret")
+
+	upstream := newFakeCodexUpstream(t)
+	upstream.on("acct_meta_a", func(ctx context.Context, conn *websocket.Conn) {
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"usage_limit_reached","message":"You've hit your usage limit"}}`))
+		_, _, _ = conn.Read(ctx)
+	})
+	upstream.on("acct_meta_b", func(ctx context.Context, conn *websocket.Conn) {
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.completed","response":{"id":"resp_meta_b","status":"completed"}}`))
+	})
+
+	upURL, _ := url.Parse(upstream.server.URL)
+	accA := &Account{Type: AccountTypeCodex, ID: "meta-a", AccessToken: "tok-a", codex: codexAccountState{AccountID: "acct_meta_a"}, PlanType: "pro"}
+	accB := &Account{Type: AccountTypeCodex, ID: "meta-b", AccessToken: "tok-b", codex: codexAccountState{AccountID: "acct_meta_b"}, PlanType: "pro"}
+	fx := newCodexProxyFixture(t, upURL, []*Account{accA, accB})
+	fx.handler.pool.pin("conv-meta-swap", "meta-a")
+
+	const clientMeta = `{"installation_id":"client-install-1","turn_id":"client-turn-1","request_kind":"prewarm"}`
+	conn := dialClientWS(t, fx, http.Header{
+		"Authorization":         []string{"Bearer " + generateClaudePoolToken("test-secret", "meta-swap-user")},
+		"session_id":            []string{"conv-meta-swap"},
+		"x-codex-turn-metadata": []string{clientMeta},
+	})
+	if err := conn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.5","input":[]}`)); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+	frames := mustReadUntil(t, conn, `"resp_meta_b"`, 5*time.Second)
+	if !strings.Contains(strings.Join(frames, "\n"), "resp_meta_b") {
+		t.Fatalf("swap to account B did not complete; frames: %v", frames)
+	}
+	waitForZeroInflight(t, fx.handler, []*Account{accA, accB})
+
+	headersA := upstream.headersFor("acct_meta_a")
+	headersB := upstream.headersFor("acct_meta_b")
+	if len(headersA) == 0 || len(headersB) == 0 {
+		t.Fatalf("expected dials on both accounts: A=%d B=%d", len(headersA), len(headersB))
+	}
+	if got := headersA[0].Get("x-codex-turn-metadata"); got != clientMeta {
+		t.Fatalf("account A x-codex-turn-metadata = %q, want %q", got, clientMeta)
+	}
+	if got := headersB[0].Get("x-codex-turn-metadata"); got != clientMeta {
+		t.Fatalf("account B x-codex-turn-metadata = %q, want %q", got, clientMeta)
+	}
 }
