@@ -400,7 +400,7 @@ func (h *proxyHandler) startProviderModelPoller(ctx context.Context) {
 			if accountNeedsRefresh(account) {
 				_ = h.refresher().refresh(checkCtx, account)
 			}
-			_ = syncProviderModels(checkCtx, h.pool.antigravity, h.transport, h.registry, account)
+			_ = syncProviderModels(checkCtx, h.pool.antigravity, h.transportForAccount(account), h.registry, account)
 			cancel()
 		}
 	}

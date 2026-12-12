@@ -117,7 +117,7 @@ func (h *proxyHandler) relayCodexWithCyberSwap(
 ) codexCyberSwapResult {
 	ctx := clientReq.Context()
 
-	upstreamConn, upstreamResp, subprotocols, err := dialUpstreamWebSocket(ctx, opts.InitialOutURL, opts.InitialUpstreamHeaders, clientReq.Header, opts.ReadLimit, opts.CompressionEnabled)
+	upstreamConn, upstreamResp, subprotocols, err := dialUpstreamWebSocketWithClient(ctx, opts.InitialOutURL, opts.InitialUpstreamHeaders, clientReq.Header, opts.ReadLimit, opts.CompressionEnabled, h.codexWebSocketClient(opts.InitialAccount))
 	if err != nil {
 		// A rejected account credential is recoverable: refresh and redial the
 		// same account once, then fall over to another eligible account
@@ -1461,7 +1461,7 @@ func (h *proxyHandler) dialSwappedUpstream(
 	// did not mint, a contradiction real Codex never produces.
 	h.guardCodexTurnStateEcho(opts.UserID, opts.ConversationID, acc, tmpReq.Header)
 
-	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocols(ctx, opts.InitialOutURL, tmpReq.Header, subprotocols, opts.ReadLimit, opts.CompressionEnabled)
+	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocolsClient(ctx, opts.InitialOutURL, tmpReq.Header, subprotocols, opts.ReadLimit, opts.CompressionEnabled, h.codexWebSocketClient(acc))
 	if err != nil {
 		return nil, resp, nil, err
 	}
@@ -1479,8 +1479,20 @@ func dialUpstreamWebSocket(
 	readLimit int64,
 	compressionEnabled bool,
 ) (*websocket.Conn, *http.Response, []string, error) {
+	return dialUpstreamWebSocketWithClient(ctx, upstreamURL, upstreamHeaders, clientHeaders, readLimit, compressionEnabled, nil)
+}
+
+func dialUpstreamWebSocketWithClient(
+	ctx context.Context,
+	upstreamURL *url.URL,
+	upstreamHeaders http.Header,
+	clientHeaders http.Header,
+	readLimit int64,
+	compressionEnabled bool,
+	httpClient *http.Client,
+) (*websocket.Conn, *http.Response, []string, error) {
 	subprotocols := extractWebSocketSubprotocols(clientHeaders)
-	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocols(ctx, upstreamURL, upstreamHeaders, subprotocols, readLimit, compressionEnabled)
+	conn, resp, _, err := dialUpstreamWebSocketWithSubprotocolsClient(ctx, upstreamURL, upstreamHeaders, subprotocols, readLimit, compressionEnabled, httpClient)
 	return conn, resp, subprotocols, err
 }
 
@@ -1491,6 +1503,18 @@ func dialUpstreamWebSocketWithSubprotocols(
 	subprotocols []string,
 	readLimit int64,
 	compressionEnabled bool,
+) (*websocket.Conn, *http.Response, []string, error) {
+	return dialUpstreamWebSocketWithSubprotocolsClient(ctx, upstreamURL, upstreamHeaders, subprotocols, readLimit, compressionEnabled, nil)
+}
+
+func dialUpstreamWebSocketWithSubprotocolsClient(
+	ctx context.Context,
+	upstreamURL *url.URL,
+	upstreamHeaders http.Header,
+	subprotocols []string,
+	readLimit int64,
+	compressionEnabled bool,
+	httpClient *http.Client,
 ) (*websocket.Conn, *http.Response, []string, error) {
 	wsURL := *upstreamURL
 	switch wsURL.Scheme {
@@ -1513,6 +1537,7 @@ func dialUpstreamWebSocketWithSubprotocols(
 	}
 
 	dialOpts := &websocket.DialOptions{
+		HTTPClient:   httpClient,
 		HTTPHeader:   dialHeaders,
 		Subprotocols: subprotocols,
 	}

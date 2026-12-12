@@ -63,8 +63,10 @@ type proxyHandler struct {
 	requestQueue         *fairQueue
 	cfg                  *config
 	transport            http.RoundTripper
+	codexTransport       http.RoundTripper
 	antigravityTransport http.RoundTripper
 	refreshTransport     http.RoundTripper // Separate transport for refresh ops (may use proxy)
+	codexTransports      codexTransportPool
 	pool                 *poolState
 	passport             *PassportStore
 	registry             *ProviderRegistry

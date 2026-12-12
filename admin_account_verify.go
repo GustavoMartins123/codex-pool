@@ -264,7 +264,7 @@ func (h *proxyHandler) probeAccountAccess(ctx context.Context, acc *Account, now
 	case AccountTypeGemini:
 		return h.verifyGeminiToken(ctx, acc, now)
 	}
-	return syncProviderModels(ctx, h.pool.antigravity, h.transport, h.registry, acc)
+	return syncProviderModels(ctx, h.pool.antigravity, h.transportForAccount(acc), h.registry, acc)
 }
 
 func (h *proxyHandler) verifyGeminiToken(ctx context.Context, acc *Account, now time.Time) error {

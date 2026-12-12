@@ -54,7 +54,7 @@ func (a *accountAttempt) retryAfterAuthFailure(outReq *http.Request, resp *http.
 				logger.InfoContext(ctx, "retry after refresh", "method", outReq.Method, "url", outReq.URL.String(), "account", acc.ID, "account_id", acc.codex.AccountID)
 				acc.mu.Unlock()
 			}
-			resp, err = h.policyRoundTrip(outReq, provider.Type(), policyAdmissionFromRequest(in))
+			resp, err = h.policyRoundTripWithTransport(outReq, provider.Type(), policyAdmissionFromRequest(in), h.transportForAccount(acc))
 			captureCodexResponseState(h.pool.antigravity, acc, resp, reqID)
 			if resp != nil && len(claudeToolNameMapper) > 0 {
 				resp.Header.Del("Content-Length")

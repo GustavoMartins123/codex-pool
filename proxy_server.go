@@ -325,10 +325,13 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 	antigravityTransport := transport.CloneAntigravityHTTP11(standardTransport)
 
 	// Anthropic traffic defaults to the Node.js 24.x uTLS profile used by Claude
-	// Code. Other providers retain their existing transports.
+	// Code. Codex uses its own per-account transport clones derived from
+	// codexTransport so accounts never share TLS connections.
 	var upstream http.RoundTripper = transport.NewBunHybrid(standardTransport)
+	var codexTransport *http.Transport = transport.NewStandardCodex(standardTransport)
 	switch strings.ToLower(os.Getenv("CODEX_TLS_FINGERPRINT")) {
 	case "rustls":
+		codexTransport = transport.NewRustls()
 		upstream = transport.NewRustlsHybrid(standardTransport)
 		log.Printf("codex rustls/uTLS hybrid transport enabled")
 	case "off", "go", "standard":
@@ -338,7 +341,9 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		upstream = transport.NewBunHybrid(standardTransport)
 		log.Printf("Node.js/uTLS hybrid transport enabled (Anthropic traffic only)")
 	case "bun-all":
-		upstream = transport.NewBun()
+		bunTransport := transport.NewBun()
+		codexTransport = bunTransport
+		upstream = bunTransport
 		log.Printf("Node.js/uTLS transport enabled (all traffic)")
 	default:
 		log.Printf("Node.js/uTLS hybrid transport enabled by default (Anthropic traffic only)")
@@ -450,6 +455,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		passportConfig:       cfg.passport,
 		cfg:                  cfg,
 		transport:            upstream,
+		codexTransport:       codexTransport,
 		antigravityTransport: antigravityTransport,
 		refreshTransport:     refreshTransport,
 		pool:                 pool,
@@ -501,7 +507,7 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		if err != nil {
 			return nil, fmt.Errorf("initialize native context store: %w", err)
 		}
-		h.nativeContext = &nativeContext{store: contextStore, pool: pool, provider: registry.ForType(AccountTypeCodex), transport: h.transport, refresh: h.refresher().refreshAfterAuthFailure}
+		h.nativeContext = &nativeContext{store: contextStore, pool: pool, provider: registry.ForType(AccountTypeCodex), transport: h.transport, transportFor: h.codexRoundTripper, refresh: h.refresher().refreshAfterAuthFailure}
 	}
 	if err := h.bruteForce.PersistBans(passportBanStore{passport: passport, namespace: "ip"}, time.Now()); err != nil {
 		return nil, fmt.Errorf("restore brute-force bans: %w", err)

@@ -42,11 +42,12 @@ type nativeContextProvider interface {
 }
 
 type nativeContext struct {
-	store     *ctxstore.Store
-	pool      *poolState
-	provider  nativeContextProvider
-	transport http.RoundTripper
-	refresh   func(context.Context, *Account) error
+	store        *ctxstore.Store
+	pool         *poolState
+	provider     nativeContextProvider
+	transport    http.RoundTripper
+	transportFor func(*Account) http.RoundTripper
+	refresh      func(context.Context, *Account) error
 }
 
 func nativeContextPath(path string) string {
@@ -369,7 +370,16 @@ func (s *nativeContext) send(ctx context.Context, owner ctxstore.Account, client
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Accept-Encoding", "identity")
-		resp, err := s.transport.RoundTrip(req)
+		rt := s.transport
+		if s.transportFor != nil {
+			if scoped := s.transportFor(acc); scoped != nil {
+				rt = scoped
+			}
+		}
+		resp, err := rt.RoundTrip(req)
+		if s.pool != nil {
+			captureCodexResponseState(s.pool.antigravity, acc, resp, "native-context")
+		}
 		if err != nil {
 			return nil, errContextUnavailable
 		}

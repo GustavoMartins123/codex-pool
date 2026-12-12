@@ -36,29 +36,40 @@ func codexResetCreditRedeemRequestID(creditID string) string {
 // usagePoller reads account usage, rate limits and reset credits from the
 // upstream usage endpoints, and refreshes credentials that are due on the way.
 type usagePoller struct {
-	cfg         *config
-	pool        *poolState
-	registry    *ProviderRegistry
-	transport   http.RoundTripper
-	refresher   *accountRefresher
-	claude      *claudecode.Identity
-	qwenCredits func(context.Context, *QwenTokenPlanConfig, time.Time) (*QwenCreditSnapshot, error)
-	polling     *sync.Mutex // held while a poll runs, so polls never overlap
+	cfg               *config
+	pool              *poolState
+	registry          *ProviderRegistry
+	transport         http.RoundTripper
+	codexTransportFor func(*Account) http.RoundTripper
+	refresher         *accountRefresher
+	claude            *claudecode.Identity
+	qwenCredits       func(context.Context, *QwenTokenPlanConfig, time.Time) (*QwenCreditSnapshot, error)
+	polling           *sync.Mutex // held while a poll runs, so polls never overlap
 }
 
 // usagePoller returns the handler's usage poller. Every poller it returns
 // shares the handler's poll lock and refresh coordinator.
 func (h *proxyHandler) usagePoller() *usagePoller {
 	return &usagePoller{
-		cfg:         h.cfg,
-		pool:        h.pool,
-		registry:    h.registry,
-		transport:   h.transport,
-		refresher:   h.refresher(),
-		claude:      &h.claudeIdentity,
-		qwenCredits: h.queryQwenCredits,
-		polling:     &h.usagePollMu,
+		cfg:               h.cfg,
+		pool:              h.pool,
+		registry:          h.registry,
+		transport:         h.transport,
+		codexTransportFor: h.codexRoundTripper,
+		refresher:         h.refresher(),
+		claude:            &h.claudeIdentity,
+		qwenCredits:       h.queryQwenCredits,
+		polling:           &h.usagePollMu,
 	}
+}
+
+func (u *usagePoller) codexRoundTripper(a *Account) http.RoundTripper {
+	if u != nil && u.codexTransportFor != nil {
+		if rt := u.codexTransportFor(a); rt != nil {
+			return rt
+		}
+	}
+	return u.transport
 }
 
 func (u *usagePoller) antigravityRuntime() *antigravityRuntime {
@@ -460,7 +471,7 @@ func (u *usagePoller) fetchUsage(now time.Time, a *Account) error {
 	doReq := func() (*http.Response, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
 		u.applyCodexWHAMHeaders(req, a)
-		resp, err := u.transport.RoundTrip(req)
+		resp, err := u.codexRoundTripper(a).RoundTrip(req)
 		captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-usage")
 		return resp, err
 	}
@@ -601,7 +612,7 @@ func (u *usagePoller) fetchCodexResetCredits(a *Account) error {
 	}
 	u.applyCodexWHAMHeaders(req, a)
 
-	resp, err := u.transport.RoundTrip(req)
+	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-reset-credits")
 	if err != nil {
 		return err
@@ -751,7 +762,7 @@ func (u *usagePoller) consumeCodexResetCredit(a *Account, credit RateLimitResetC
 	u.applyCodexWHAMHeaders(req, a)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := u.transport.RoundTrip(req)
+	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-reset-credit-consume")
 	if err != nil {
 		return "", 0, err
@@ -1042,7 +1053,7 @@ func (u *usagePoller) fetchDailyBreakdownData(a *Account) ([]DailyBreakdownDay, 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	u.applyCodexWHAMHeaders(req, a)
 
-	resp, err := u.transport.RoundTrip(req)
+	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "wham-daily-breakdown")
 	if err != nil {
 		return nil, err

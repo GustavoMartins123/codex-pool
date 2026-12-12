@@ -216,7 +216,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	}
 
 	outReq.GetBody = r.GetBody
-	resp, err := h.policyRoundTrip(outReq, provider.Type(), policyAdmissionFromRequest(r))
+	resp, err := h.policyRoundTripWithTransport(outReq, provider.Type(), policyAdmissionFromRequest(r), h.transportForAccount(acc))
 	captureCodexResponseState(h.pool.antigravity, acc, resp, reqID)
 	if err != nil {
 		var blocked *policyError
@@ -252,7 +252,7 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		provider.SetAuthHeaders(retry, authAccount)
-		resp, err = h.policyRoundTrip(retry, provider.Type(), policyAdmissionFromRequest(r))
+		resp, err = h.policyRoundTripWithTransport(retry, provider.Type(), policyAdmissionFromRequest(r), h.transportForAccount(acc))
 		captureCodexResponseState(h.pool.antigravity, acc, resp, reqID)
 		if err != nil {
 			http.Error(w, "upstream request failed after authentication recovery", http.StatusBadGateway)

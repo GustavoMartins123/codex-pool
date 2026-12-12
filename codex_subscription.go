@@ -105,7 +105,7 @@ func (u *usagePoller) fetchCodexSubscription(a *Account) error {
 	}
 	u.applyCodexWHAMHeaders(req, a)
 
-	resp, err := u.transport.RoundTrip(req)
+	resp, err := u.codexRoundTripper(a).RoundTrip(req)
 	captureCodexResponseState(u.antigravityRuntime(), a, resp, "codex-subscription")
 	if err != nil {
 		return err

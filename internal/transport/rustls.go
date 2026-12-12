@@ -174,6 +174,11 @@ func (d *rustlsDialer) DialTLSContext(ctx context.Context, network, addr string)
 	return &rustlsConn{UConn: uConn}, nil
 }
 
+// NewRustls creates an http.Transport with rustls-like TLS fingerprint.
+func NewRustls() *http.Transport {
+	return createRustlsTransport()
+}
+
 // createRustlsTransport creates an http.Transport with rustls-like TLS fingerprint
 func createRustlsTransport() *http.Transport {
 	dialer := newRustlsDialer()

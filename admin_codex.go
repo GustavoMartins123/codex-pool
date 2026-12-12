@@ -299,8 +299,11 @@ func (h *proxyHandler) handleCodexExchange(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Exchange code for tokens
-	tokens, err := codexExchangeCode(code, verifier)
+	// Exchange code for tokens on a dedicated isolated transport so sign-in
+	// never shares a TLS connection with any existing pooled account.
+	loginTransport, closeLoginTransport := h.codexLoginTransport()
+	defer closeLoginTransport()
+	tokens, err := codexExchangeCodeWithClient(code, verifier, &http.Client{Transport: loginTransport, Timeout: 30 * time.Second})
 	if err != nil {
 		log.Printf("Codex token exchange failed: %v", err)
 		httpwire.RespondJSONError(w, http.StatusInternalServerError, "token exchange failed: "+err.Error())
@@ -461,11 +464,6 @@ func (h *proxyHandler) replaceCodexAccountCredentials(accountID string, tokens *
 
 	log.Printf("codex relogin: replaced credentials for account %s (%s)", accountID, authFile)
 	return nil
-}
-
-// codexExchangeCode exchanges an authorization code for tokens
-func codexExchangeCode(code, verifier string) (*CodexTokenResponse, error) {
-	return codexExchangeCodeWithClient(code, verifier, &http.Client{Timeout: 30 * time.Second})
 }
 
 // codexExchangeCodeWithClient is the testable seam of the OAuth token
