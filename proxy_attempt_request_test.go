@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -205,7 +206,7 @@ func TestBuildUpstreamRequestSanitizesCodexHeaders(t *testing.T) {
 	if got := out.Header.Get("originator"); got != "codex_cli_rs" {
 		t.Fatalf("originator = %q, want codex_cli_rs", got)
 	}
-	if !strings.HasPrefix(out.Header.Get("User-Agent"), "codex_cli_rs/0.177.1 (") {
+	if !strings.HasPrefix(out.Header.Get("User-Agent"), "codex_cli_rs/0.177.1 (") || !strings.HasSuffix(out.Header.Get("User-Agent"), " (codex_cli_rs; 0.177.1)") {
 		t.Fatalf("User-Agent = %q", out.Header.Get("User-Agent"))
 	}
 	if got := out.Header.Get("Accept"); got != "text/event-stream" {
@@ -213,6 +214,51 @@ func TestBuildUpstreamRequestSanitizesCodexHeaders(t *testing.T) {
 	}
 	if got := out.Header.Get("X-Codex-Turn-State"); got != "turn-blob" {
 		t.Fatalf("X-Codex-Turn-State = %q, want turn-blob", got)
+	}
+	if got := out.Header.Get("x-codex-beta-features"); got != codexDefaultBetaFeatures {
+		t.Fatalf("x-codex-beta-features = %q, want %q", got, codexDefaultBetaFeatures)
+	}
+	if got := out.Header.Get("x-codex-exclude"); got != codexDefaultExclude {
+		t.Fatalf("x-codex-exclude = %q, want %q", got, codexDefaultExclude)
+	}
+	if got := out.Header.Get("x-codex-exclude-stream-fields"); got != codexDefaultExcludeStreamFields {
+		t.Fatalf("x-codex-exclude-stream-fields = %q, want %q", got, codexDefaultExcludeStreamFields)
+	}
+	rawMeta := out.Header.Get("x-codex-turn-metadata")
+	if rawMeta == "" || !isPrintableASCII(rawMeta) || strings.Contains(rawMeta, acc.ID) {
+		t.Fatalf("invalid synthesized x-codex-turn-metadata: %q", rawMeta)
+	}
+	var turnMeta map[string]any
+	if err := json.Unmarshal([]byte(rawMeta), &turnMeta); err != nil {
+		t.Fatalf("unmarshal x-codex-turn-metadata: %v", err)
+	}
+	if turnMeta["request_kind"] != "turn" || turnMeta["model"] != "gpt-6.2-astra" {
+		t.Fatalf("x-codex-turn-metadata = %#v, want request_kind=turn model=gpt-6.2-astra", turnMeta)
+	}
+}
+
+func TestBuildUpstreamRequestPreservesClientCodexMetadataHeaders(t *testing.T) {
+	h := newAttemptHandler(nil, nil)
+	acc := &Account{ID: "codex-preserve", Type: AccountTypeCodex, AccessToken: "account-access", codex: codexAccountState{AccountID: "acct-preserve"}}
+	attempt := newBuildAttempt(t, h, acc, "/v1/responses", attemptResponsesBody, wire.TranslateNone)
+	attempt.in.Header.Set("x-codex-beta-features", "client_beta")
+	attempt.in.Header.Set("x-codex-exclude", "tools")
+	attempt.in.Header.Set("x-codex-exclude-stream-fields", "delta.sequence_number")
+	attempt.in.Header.Set("X-Codex-Turn-Metadata", `{"turn_id":"turn-client","request_kind":"turn"}`)
+
+	out, err := attempt.buildUpstreamRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"x-codex-beta-features":         "client_beta",
+		"x-codex-exclude":               "tools",
+		"x-codex-exclude-stream-fields": "delta.sequence_number",
+		"x-codex-turn-metadata":         `{"turn_id":"turn-client","request_kind":"turn"}`,
+	} {
+		if got := out.Header.Get(key); got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
 	}
 }
 

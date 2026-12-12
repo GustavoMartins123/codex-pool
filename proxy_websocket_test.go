@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -617,8 +618,11 @@ func TestProxyWebSocketCodexHandshakeParityAndCookieCapture(t *testing.T) {
 	if got.Get("originator") != "codex_cli_rs" {
 		t.Fatalf("originator = %q, want codex_cli_rs", got.Get("originator"))
 	}
-	if !strings.HasPrefix(got.Get("User-Agent"), "codex_cli_rs/0.177.1 (") {
+	if !strings.HasPrefix(got.Get("User-Agent"), "codex_cli_rs/0.177.1 (") || !strings.HasSuffix(got.Get("User-Agent"), " (codex_cli_rs; 0.177.1)") {
 		t.Fatalf("User-Agent = %q", got.Get("User-Agent"))
+	}
+	if !strings.Contains(got.Get("Sec-WebSocket-Extensions"), "permessage-deflate") {
+		t.Fatalf("Sec-WebSocket-Extensions = %q, want permessage-deflate offer", got.Get("Sec-WebSocket-Extensions"))
 	}
 	if got.Get("Cookie") != "cf_clearance=initial_clearance" {
 		t.Fatalf("Cookie = %q, want initial account cookie", got.Get("Cookie"))
@@ -633,12 +637,14 @@ func TestProxyWebSocketCodexHandshakeParityAndCookieCapture(t *testing.T) {
 		}
 	}
 	for k, want := range map[string]string{
-		"session-id":            "ws-session-1",
-		"thread-id":             "ws-session-1",
-		"x-client-request-id":   "ws-session-1",
-		"x-codex-window-id":     "ws-session-1:0",
-		"x-codex-turn-metadata": `{"turn_id":"t1"}`,
-		"x-codex-beta-features": "feat_a",
+		"session-id":                    "ws-session-1",
+		"thread-id":                     "ws-session-1",
+		"x-client-request-id":           "ws-session-1",
+		"x-codex-window-id":             "ws-session-1:0",
+		"x-codex-turn-metadata":         `{"turn_id":"t1"}`,
+		"x-codex-beta-features":         "feat_a",
+		"x-codex-exclude":               codexDefaultExclude,
+		"x-codex-exclude-stream-fields": codexDefaultExcludeStreamFields,
 	} {
 		if v := got.Get(k); v != want {
 			t.Fatalf("preserved WS header %s = %q, want %q", k, v, want)
@@ -651,6 +657,120 @@ func TestProxyWebSocketCodexHandshakeParityAndCookieCapture(t *testing.T) {
 	acc.mu.Unlock()
 	if clearance != "updated_clearance" || bm != "updated_bm" {
 		t.Fatalf("initial WS upgrade did not capture account cookies: cf_clearance=%q __cf_bm=%q", clearance, bm)
+	}
+}
+
+func TestProxyWebSocketSynthesizesPrewarmMetadataAndNegotiatesDeflate(t *testing.T) {
+	t.Setenv("POOL_JWT_SECRET", "test-secret")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	upstreamHeadersCh := make(chan http.Header, 1)
+	largeDelta := strings.Repeat("compressed-delta-payload-", 64)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHeadersCh <- r.Header.Clone()
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			InsecureSkipVerify: true,
+			CompressionMode:    websocket.CompressionNoContextTakeover,
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.output_text.delta","delta":"`+largeDelta+`"}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.completed","response":{"id":"resp_deflate","status":"completed"}}`))
+	}))
+	defer upstream.Close()
+
+	baseURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+	codex := NewCodexProvider(baseURL, baseURL, baseURL)
+	registry := NewProviderRegistry(codex, NewClaudeProvider(baseURL), NewGeminiProvider(baseURL, baseURL))
+	acc := &Account{
+		Type:        AccountTypeCodex,
+		ID:          "private-ws-account-id",
+		AccessToken: "pool-access-token",
+		codex:       codexAccountState{AccountID: "acct_deflate"},
+		PlanType:    "pro",
+	}
+	h := &proxyHandler{
+		cfg:       &config{requestTimeout: 5 * time.Second, maxInMemoryBodyBytes: 1024, websocketReadLimit: 64 * 1024 * 1024},
+		transport: http.DefaultTransport,
+		pool:      newPoolState([]*Account{acc}, false),
+		registry:  registry,
+		metrics:   newMetrics(),
+		recent:    recenterrors.New(5),
+	}
+
+	proxy := httptest.NewServer(testPoolAuthenticatedHandler(t, h))
+	defer proxy.Close()
+
+	wsURL, _ := url.Parse(proxy.URL)
+	wsURL.Scheme = "ws"
+	wsURL.Path = "/responses"
+	conn, _, err := websocket.Dial(ctx, wsURL.String(), &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Authorization": []string{"Bearer " + generateClaudePoolToken("test-secret", "ws-prewarm-user")},
+			"session-id":    []string{"123e4567-e89b-12d3-a456-426614174000"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial proxy websocket: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.5","input":"`+strings.Repeat("hello ", 150)+`"}`)); err != nil {
+		t.Fatalf("write response.create: %v", err)
+	}
+	var gotPayload string
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read proxied frame: %v", err)
+		}
+		gotPayload += string(data)
+		if strings.Contains(string(data), "response.completed") {
+			break
+		}
+	}
+	if !strings.Contains(gotPayload, largeDelta) {
+		t.Fatalf("compressed upstream frame did not relay intact")
+	}
+
+	var got http.Header
+	select {
+	case got = <-upstreamHeadersCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for upstream WS headers")
+	}
+
+	if !strings.Contains(got.Get("Sec-WebSocket-Extensions"), "permessage-deflate") {
+		t.Fatalf("upstream Sec-WebSocket-Extensions = %q, want permessage-deflate", got.Get("Sec-WebSocket-Extensions"))
+	}
+	if got.Get("x-codex-beta-features") != codexDefaultBetaFeatures {
+		t.Fatalf("x-codex-beta-features = %q, want %q", got.Get("x-codex-beta-features"), codexDefaultBetaFeatures)
+	}
+	if got.Get("x-codex-exclude") != codexDefaultExclude {
+		t.Fatalf("x-codex-exclude = %q, want %q", got.Get("x-codex-exclude"), codexDefaultExclude)
+	}
+	if got.Get("x-codex-exclude-stream-fields") != codexDefaultExcludeStreamFields {
+		t.Fatalf("x-codex-exclude-stream-fields = %q, want %q", got.Get("x-codex-exclude-stream-fields"), codexDefaultExcludeStreamFields)
+	}
+	rawMeta := got.Get("x-codex-turn-metadata")
+	if rawMeta == "" || !isPrintableASCII(rawMeta) || strings.Contains(rawMeta, acc.ID) {
+		t.Fatalf("invalid synthesized WS x-codex-turn-metadata: %q", rawMeta)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(rawMeta), &meta); err != nil {
+		t.Fatalf("invalid JSON in WS x-codex-turn-metadata: %v (%q)", err, rawMeta)
+	}
+	if meta["request_kind"] != "prewarm" || meta["turn_id"] != "" || meta["session_id"] != "123e4567-e89b-12d3-a456-426614174000" || meta["window_id"] != "123e4567-e89b-12d3-a456-426614174000:0" {
+		t.Fatalf("unexpected WS prewarm x-codex-turn-metadata: %#v", meta)
 	}
 }
 

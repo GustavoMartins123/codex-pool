@@ -156,6 +156,10 @@ func (h *proxyHandler) proxyRequestWebSocket(
 	}
 
 	// Build upstream headers: clone client headers, replace auth.
+	clientSentTurnMetadata := false
+	if raw, ok := rawFirstHeaderValue(r.Header, "x-codex-turn-metadata"); ok {
+		clientSentTurnMetadata = sanitizeCodexTurnMetadataHeaderValue(raw) != ""
+	}
 	upstreamHeaders := httpwire.CloneHeader(r.Header)
 	upstreamHeaders.Del("Authorization")
 	upstreamHeaders.Del("ChatGPT-Account-ID")
@@ -172,6 +176,11 @@ func (h *proxyHandler) proxyRequestWebSocket(
 	// Use a temporary request carrying method and URL so endpoint-aware auth
 	// shaping applies exact WebSocket upgrade headers.
 	tmpReq := &http.Request{Method: http.MethodGet, URL: outURL, Header: upstreamHeaders}
+	if provider.Type() == AccountTypeCodex {
+		if model := strings.TrimSpace(r.URL.Query().Get("model")); model != "" {
+			tmpReq = withCodexRequestedModel(tmpReq, model)
+		}
+	}
 	authAccount := acc
 	if provider.WireFormat() == WireResponses {
 		authAccount = contextAuthSnapshot(acc)
@@ -226,6 +235,8 @@ func (h *proxyHandler) proxyRequestWebSocket(
 			DownstreamHeartbeatInterval: downstreamHeartbeatInterval,
 			ReadLimit:                   readLimit,
 			CompressionEnabled:          h.cfg.websocketCompression,
+			UpstreamCompressionEnabled:  provider.Type() == AccountTypeCodex && !isCodexRealtimeUpstreamPath(r.URL.Path),
+			ClientSentTurnMetadata:      clientSentTurnMetadata,
 			LogLabel:                    relayLabel,
 			PrepareAccount: func(next *Account) (func(bool), error) {
 				return h.prepareWebSocketAccountChange(userID, conversationPinKey(userID, conversationID), &inflightAcc, &releaseAccount, next)

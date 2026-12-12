@@ -200,7 +200,14 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	if provider.Type() == AccountTypeCodex {
 		sanitizeCodexUpstreamHeaders(outReq.Header, r.URL.Path, false)
 		if classifyCodexRequest(outReq, false) == codexRequestResponsesHTTP {
-			seedCodexResponsesSessionFromConversation(outReq.Header, extractConversationIDFromHeaders(r.Header))
+			convID := extractConversationIDFromHeaders(r.Header)
+			if convID == "" {
+				convID = contextSession
+			}
+			seedCodexResponsesSessionFromConversation(outReq.Header, convID)
+		}
+		if requestedModel != "" {
+			outReq = withCodexRequestedModel(outReq, requestedModel)
 		}
 	}
 

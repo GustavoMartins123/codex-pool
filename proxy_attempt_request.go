@@ -136,6 +136,9 @@ func (a *accountAttempt) buildUpstreamRequest() (*http.Request, error) {
 		if classifyCodexRequest(outReq, false) == codexRequestResponsesHTTP {
 			seedCodexResponsesSessionFromConversation(outReq.Header, conversationID)
 		}
+		if requestedModel != "" {
+			outReq = withCodexRequestedModel(outReq, requestedModel)
+		}
 	}
 
 	authAccount.mu.Lock()

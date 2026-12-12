@@ -1,24 +1,33 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"codex-pool-proxy/internal/httpwire"
 	"github.com/google/uuid"
 )
 
 const (
-	codexDefaultOriginator    = "codex_cli_rs"
-	codexDefaultClientVersion = "0.177.1"
-	codexDefaultTerminal      = "xterm-256color"
-	codexWebSocketsBetaHeader = "responses_websockets=2026-02-06"
+	codexDefaultOriginator          = "codex_cli_rs"
+	codexDefaultClientVersion       = "0.177.1"
+	codexDefaultTerminal            = "xterm-256color"
+	codexWebSocketsBetaHeader       = "responses_websockets=2026-02-06"
+	codexDefaultBetaFeatures        = "remote_compaction_v2"
+	codexDefaultExclude             = "tools,usage.attribution"
+	codexDefaultExcludeStreamFields = "delta.sequence_number,reasoning.added.encrypted_content"
 )
 
 // codexSessionUUIDNamespace derives stable UUID v5 values when a non-Codex
@@ -26,6 +35,15 @@ const (
 // client), so Codex upstream session headers always carry valid UUIDs without
 // leaking foreign session identifiers.
 var codexSessionUUIDNamespace = uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+
+// codexInstallationUUIDNamespace derives deterministic per-account UUID v5
+// installation IDs for synthesized x-codex-turn-metadata without exposing
+// internal account IDs or host details.
+var codexInstallationUUIDNamespace = uuid.MustParse("c0de4177-1a57-4a11-9001-000000000177")
+
+// codexContextWindowUUIDNamespace derives stable per-window UUID v5 context
+// window identifiers for synthesized x-codex-turn-metadata.
+var codexContextWindowUUIDNamespace = uuid.MustParse("c0de4177-c07e-4a11-9002-000000000177")
 
 type codexFingerprintState struct {
 	Originator    string `json:"originator"`
@@ -127,6 +145,52 @@ func codexCLIUserAgent(fp codexFingerprintState) string {
 	return fmt.Sprintf("%s/%s (%s; %s) %s", originator, version, osInfo, arch, terminal)
 }
 
+// codexResponsesUserAgent formats the post-init User-Agent sent by official
+// Codex CLI 0.177.1 on session-scoped Responses HTTP and WebSocket requests:
+// "<originator>/<version> (<os_info>; <arch>) <terminal> (<originator>; <version>)".
+// Boot, OAuth, WHAM, and model discovery requests continue using codexCLIUserAgent.
+func codexResponsesUserAgent(fp codexFingerprintState) string {
+	if ua := strings.TrimSpace(os.Getenv("CODEX_USER_AGENT")); ua != "" {
+		return ua
+	}
+	originator := strings.TrimSpace(fp.Originator)
+	if originator == "" {
+		originator = codexDefaultOriginator
+	}
+	version := strings.TrimSpace(fp.ClientVersion)
+	if version == "" {
+		version = codexDefaultClientVersion
+	}
+	return fmt.Sprintf("%s (%s; %s)", codexCLIUserAgent(fp), originator, version)
+}
+
+type codexRequestedModelContextKey struct{}
+
+func withCodexRequestedModel(req *http.Request, model string) *http.Request {
+	model = strings.TrimSpace(model)
+	if req == nil || model == "" {
+		return req
+	}
+	return req.WithContext(context.WithValue(req.Context(), codexRequestedModelContextKey{}, model))
+}
+
+func codexRequestedModelFromRequest(req *http.Request) string {
+	if req == nil {
+		return ""
+	}
+	if model, ok := req.Context().Value(codexRequestedModelContextKey{}).(string); ok {
+		if model = strings.TrimSpace(model); model != "" {
+			return model
+		}
+	}
+	if req.URL != nil {
+		if model := strings.TrimSpace(req.URL.Query().Get("model")); model != "" {
+			return model
+		}
+	}
+	return ""
+}
+
 type codexRequestKind int
 
 const (
@@ -161,7 +225,7 @@ func classifyCodexRequest(req *http.Request, isWebSocket bool) codexRequestKind 
 	if isWebSocket || (req != nil && httpwire.IsWebSocketUpgradeRequest(req)) {
 		return codexRequestResponsesWebSocket
 	}
-	if strings.Contains(path, "/alpha/history/") {
+	if strings.Contains(path, "/alpha/history/") || strings.Contains(path, "/alpha/notes/") {
 		return codexRequestNativeContext
 	}
 	if path == "/models" || strings.HasSuffix(path, "/models") {
@@ -276,6 +340,278 @@ func ensureCodexResponsesSessionHeaders(h http.Header) {
 	}
 }
 
+type codexTurnMetadata struct {
+	InstallationID        string `json:"installation_id"`
+	SessionID             string `json:"session_id"`
+	ThreadID              string `json:"thread_id"`
+	AgentName             string `json:"agent_name"`
+	TurnID                string `json:"turn_id"`
+	RequestKind           string `json:"request_kind"`
+	WindowID              string `json:"window_id"`
+	WindowNumber          int    `json:"window_number"`
+	ContextWindowID       string `json:"context_window_id"`
+	HistoryInitialization string `json:"history_initialization"`
+	ThreadSource          string `json:"thread_source"`
+	Sandbox               string `json:"sandbox"`
+	SandboxMode           string `json:"sandbox_mode"`
+	AnalyticsEnabled      bool   `json:"analytics_enabled"`
+	Model                 string `json:"model,omitempty"`
+}
+
+func rawFirstHeaderValue(h http.Header, key string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	for _, value := range h.Values(key) {
+		if strings.TrimSpace(value) != "" {
+			return value, true
+		}
+	}
+	for actualKey, values := range h {
+		if !strings.EqualFold(actualKey, key) {
+			continue
+		}
+		for _, value := range values {
+			if strings.TrimSpace(value) != "" {
+				return value, true
+			}
+		}
+	}
+	return "", false
+}
+
+func deleteHeaderFold(h http.Header, key string) {
+	if h == nil {
+		return
+	}
+	h.Del(key)
+	for actualKey := range h {
+		if strings.EqualFold(actualKey, key) {
+			delete(h, actualKey)
+		}
+	}
+}
+
+func codexInstallationID(acc *Account) string {
+	seed := ""
+	if acc != nil {
+		seed = strings.TrimSpace(acc.ID)
+		if seed == "" {
+			acc.mu.Lock()
+			seed = strings.TrimSpace(acc.codex.AccountID)
+			if seed == "" {
+				seed = strings.TrimSpace(acc.codex.IDTokenChatGPTAccountID)
+			}
+			acc.mu.Unlock()
+		}
+	}
+	if seed == "" {
+		seed = "default"
+	}
+	return uuid.NewSHA1(codexInstallationUUIDNamespace, []byte("installation:"+seed)).String()
+}
+
+func stripASCIIControlChars(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func writeJSONASCIIUnicodeEscape(b *strings.Builder, r rune) {
+	if r <= 0xFFFF {
+		fmt.Fprintf(b, "\\u%04x", r)
+		return
+	}
+	r1, r2 := utf16.EncodeRune(r)
+	fmt.Fprintf(b, "\\u%04x\\u%04x", r1, r2)
+}
+
+// sanitizeCodexTurnMetadataHeaderValue guarantees that x-codex-turn-metadata
+// contains only printable ASCII (0x20..0x7E) so upstream HTTP/2 and proxy
+// gateways never reject the request with 400 on non-ASCII workspace paths or
+// control characters. Valid printable-ASCII values are returned verbatim.
+func sanitizeCodexTurnMetadataHeaderValue(raw string) string {
+	if isPrintableASCII(raw) {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw) + 16)
+	inString := false
+	escaped := false
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if c < utf8.RuneSelf {
+			i++
+			if !inString {
+				if c < 0x20 || c == 0x7f {
+					continue
+				}
+				if c == '"' {
+					inString = true
+				}
+				b.WriteByte(c)
+				continue
+			}
+			if escaped {
+				escaped = false
+				if c < 0x20 || c == 0x7f {
+					fmt.Fprintf(&b, "\\u%04x", c)
+					continue
+				}
+				b.WriteByte(c)
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				b.WriteByte(c)
+				continue
+			}
+			if c == '"' {
+				inString = false
+				b.WriteByte(c)
+				continue
+			}
+			if c < 0x20 || c == 0x7f {
+				fmt.Fprintf(&b, "\\u%04x", c)
+				continue
+			}
+			b.WriteByte(c)
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(raw[i:])
+		i += size
+		if !inString {
+			continue
+		}
+		if escaped {
+			escaped = false
+		}
+		if r == utf8.RuneError && size == 1 {
+			continue
+		}
+		writeJSONASCIIUnicodeEscape(&b, r)
+	}
+	return b.String()
+}
+
+func marshalCodexTurnMetadata(meta codexTurnMetadata) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(meta); err != nil {
+		return "", err
+	}
+	raw := strings.TrimSuffix(buf.String(), "\n")
+	return sanitizeCodexTurnMetadataHeaderValue(raw), nil
+}
+
+func ensureCodexTurnMetadata(req *http.Request, acc *Account, kind codexRequestKind) {
+	if req == nil {
+		return
+	}
+	h := req.Header
+	if raw, ok := rawFirstHeaderValue(h, "x-codex-turn-metadata"); ok {
+		sanitized := sanitizeCodexTurnMetadataHeaderValue(raw)
+		if sanitized != "" {
+			if sanitized != raw {
+				deleteHeaderFold(h, "x-codex-turn-metadata")
+				h.Set("x-codex-turn-metadata", sanitized)
+			}
+			return
+		}
+		deleteHeaderFold(h, "x-codex-turn-metadata")
+	}
+
+	sessionID := stripASCIIControlChars(firstHeaderValue(h, "session-id", "session_id"))
+	threadID := stripASCIIControlChars(firstHeaderValue(h, "thread-id"))
+	if threadID == "" {
+		threadID = sessionID
+	}
+	windowID := stripASCIIControlChars(firstHeaderValue(h, "x-codex-window-id"))
+	if windowID == "" && sessionID != "" {
+		windowID = sessionID + ":0"
+	}
+	windowNumber := 0
+	if idx := strings.LastIndexByte(windowID, ':'); idx >= 0 && idx+1 < len(windowID) {
+		if n, err := strconv.Atoi(windowID[idx+1:]); err == nil && n >= 0 {
+			windowNumber = n
+		}
+	}
+
+	requestKind := "turn"
+	turnID := uuid.NewString()
+	if kind == codexRequestResponsesWebSocket {
+		requestKind = "prewarm"
+		turnID = ""
+	}
+
+	contextWindowSeed := windowID
+	if contextWindowSeed == "" {
+		contextWindowSeed = sessionID
+	}
+	contextWindowID := uuid.NewString()
+	if contextWindowSeed != "" {
+		contextWindowID = uuid.NewSHA1(codexContextWindowUUIDNamespace, []byte("context-window:"+contextWindowSeed)).String()
+	}
+
+	meta := codexTurnMetadata{
+		InstallationID:        codexInstallationID(acc),
+		SessionID:             sessionID,
+		ThreadID:              threadID,
+		AgentName:             "/root",
+		TurnID:                turnID,
+		RequestKind:           requestKind,
+		WindowID:              windowID,
+		WindowNumber:          windowNumber,
+		ContextWindowID:       contextWindowID,
+		HistoryInitialization: "new",
+		ThreadSource:          "user",
+		Sandbox:               "none",
+		SandboxMode:           "read-only",
+		AnalyticsEnabled:      true,
+		Model:                 stripASCIIControlChars(codexRequestedModelFromRequest(req)),
+	}
+	if encoded, err := marshalCodexTurnMetadata(meta); err == nil && encoded != "" {
+		h.Set("x-codex-turn-metadata", encoded)
+	}
+}
+
+func ensureCodexResponsesMetadataHeaders(req *http.Request, acc *Account, kind codexRequestKind) {
+	if req == nil {
+		return
+	}
+	h := req.Header
+	if firstHeaderValue(h, "x-codex-beta-features") == "" {
+		h.Set("x-codex-beta-features", codexDefaultBetaFeatures)
+	}
+	if firstHeaderValue(h, "x-codex-exclude") == "" {
+		h.Set("x-codex-exclude", codexDefaultExclude)
+	}
+	if firstHeaderValue(h, "x-codex-exclude-stream-fields") == "" {
+		h.Set("x-codex-exclude-stream-fields", codexDefaultExcludeStreamFields)
+	}
+	ensureCodexTurnMetadata(req, acc, kind)
+}
+
 func (s *codexFingerprintStore) applyRequest(req *http.Request, acc *Account) {
 	s.applyRequestKind(req, acc, classifyCodexRequest(req, httpwire.IsWebSocketUpgradeRequest(req)))
 }
@@ -290,7 +626,11 @@ func (s *codexFingerprintStore) applyRequestKind(req *http.Request, acc *Account
 	}
 
 	fp := s.current()
-	req.Header.Set("User-Agent", codexCLIUserAgent(fp))
+	if kind == codexRequestResponsesHTTP || kind == codexRequestResponsesWebSocket {
+		req.Header.Set("User-Agent", codexResponsesUserAgent(fp))
+	} else {
+		req.Header.Set("User-Agent", codexCLIUserAgent(fp))
+	}
 	for _, key := range []string{
 		"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
 		"sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
@@ -314,6 +654,7 @@ func (s *codexFingerprintStore) applyRequestKind(req *http.Request, acc *Account
 		req.Header.Del("Accept")
 		req.Header.Del("Content-Type")
 		ensureCodexResponsesSessionHeaders(req.Header)
+		ensureCodexResponsesMetadataHeaders(req, acc, kind)
 	case codexRequestResponsesHTTP:
 		req.Header.Del("OpenAI-Beta")
 		req.Header.Set("Accept", "text/event-stream")
@@ -321,6 +662,7 @@ func (s *codexFingerprintStore) applyRequestKind(req *http.Request, acc *Account
 			req.Header.Set("Content-Type", "application/json")
 		}
 		ensureCodexResponsesSessionHeaders(req.Header)
+		ensureCodexResponsesMetadataHeaders(req, acc, kind)
 	case codexRequestModels:
 		req.Header.Del("OpenAI-Beta")
 		req.Header.Set("Accept", "*/*")
