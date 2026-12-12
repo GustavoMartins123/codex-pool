@@ -169,6 +169,53 @@ func TestBuildUpstreamRequestTranslationHeaders(t *testing.T) {
 	})
 }
 
+func TestBuildUpstreamRequestSanitizesCodexHeaders(t *testing.T) {
+	h := newAttemptHandler(nil, nil)
+	acc := &Account{ID: "codex-clean", Type: AccountTypeCodex, AccessToken: "account-access", codex: codexAccountState{AccountID: "acct-clean"}}
+	attempt := newBuildAttempt(t, h, acc, "/v1/responses", attemptResponsesBody, wire.TranslateNone)
+	attempt.in.Header.Set("X-Stainless-Lang", "typescript")
+	attempt.in.Header.Set("Anthropic-Version", "2023-06-01")
+	attempt.in.Header.Set("X-Claude-Code-Session-Id", "claude-session")
+	attempt.in.Header.Set("X-App", "cli")
+	attempt.in.Header.Set("X-Goog-Api-Client", "gl-node/22")
+	attempt.in.Header.Set("Origin", "https://foreign.example")
+	attempt.in.Header.Set("Referer", "https://foreign.example/")
+	attempt.in.Header.Set("Sec-Ch-Ua", `"Chromium";v="144"`)
+	attempt.in.Header.Set("Sec-Fetch-Mode", "cors")
+	attempt.in.Header.Set("Accept-Language", "en-US")
+	attempt.in.Header.Set("OpenAI-Organization", "org-foreign")
+	attempt.in.Header.Set("OpenAI-Project", "proj-foreign")
+	attempt.in.Header.Set("OpenAI-Beta", "responses_websockets=2026-02-06")
+	attempt.in.Header.Set("X-Codex-Turn-State", "turn-blob")
+
+	out, err := attempt.buildUpstreamRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stripped := range []string{
+		"X-Stainless-Lang", "Anthropic-Version", "X-Claude-Code-Session-Id",
+		"X-App", "X-Goog-Api-Client", "Origin", "Referer",
+		"Sec-Ch-Ua", "Sec-Fetch-Mode", "Accept-Language",
+		"OpenAI-Organization", "OpenAI-Project", "OpenAI-Beta",
+	} {
+		if got := out.Header.Get(stripped); got != "" {
+			t.Fatalf("foreign header %s leaked to Codex upstream: %q", stripped, got)
+		}
+	}
+	if got := out.Header.Get("originator"); got != "codex_cli_rs" {
+		t.Fatalf("originator = %q, want codex_cli_rs", got)
+	}
+	if !strings.HasPrefix(out.Header.Get("User-Agent"), "codex_cli_rs/0.177.1 (") {
+		t.Fatalf("User-Agent = %q", out.Header.Get("User-Agent"))
+	}
+	if got := out.Header.Get("Accept"); got != "text/event-stream" {
+		t.Fatalf("Accept = %q, want text/event-stream", got)
+	}
+	if got := out.Header.Get("X-Codex-Turn-State"); got != "turn-blob" {
+		t.Fatalf("X-Codex-Turn-State = %q, want turn-blob", got)
+	}
+}
+
 func TestBuildUpstreamRequestDropsBetaOnRealtime(t *testing.T) {
 	h := newAttemptHandler(nil, nil)
 	acc := &Account{ID: "codex-realtime", Type: AccountTypeCodex, AccessToken: "account-access"}

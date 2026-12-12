@@ -542,7 +542,6 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		return nil, fmt.Errorf("failed to start file watcher: %w", err)
 	}
 	app.release = append(app.release, watcher.close)
-	codexProvider.fingerprint.startUpdater(shutdownCtx)
 
 	routes := &proxyRoutes{proxyHandler: h, runtime: requestlog.System()}
 	srv := newPublicHTTPServer(cfg.listenAddr, routes.newHTTPApp())

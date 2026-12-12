@@ -76,7 +76,7 @@ func (p *CodexProvider) ModelDiscoveryURL() *url.URL {
 		return nil
 	}
 	query := target.Query()
-	query.Set("client_version", p.fingerprint.current().AppVersion)
+	query.Set("client_version", p.fingerprint.current().ClientVersion)
 	target.RawQuery = query.Encode()
 	return target
 }
@@ -148,9 +148,9 @@ func (p *CodexProvider) LoadAccount(name, path string, data []byte) (*Account, e
 	return acc, nil
 }
 
-func (p *CodexProvider) SetAuthHeaders(req *http.Request, acc *Account) {
+func (p *CodexProvider) setCodexCredentials(req *http.Request, acc *Account) {
 	req.Header.Set("Authorization", "Bearer "+acc.AccessToken)
-	// ChatGPT Account ID needed for some endpoints
+	// ChatGPT Account ID needed for ChatGPT backend endpoints.
 	chatgptAccID := acc.codex.AccountID
 	if chatgptAccID == "" {
 		chatgptAccID = acc.codex.IDTokenChatGPTAccountID
@@ -158,7 +158,16 @@ func (p *CodexProvider) SetAuthHeaders(req *http.Request, acc *Account) {
 	if chatgptAccID != "" {
 		req.Header.Set("ChatGPT-Account-ID", chatgptAccID)
 	}
+}
+
+func (p *CodexProvider) SetAuthHeaders(req *http.Request, acc *Account) {
+	p.setCodexCredentials(req, acc)
 	p.fingerprint.applyRequest(req, acc)
+}
+
+func (p *CodexProvider) SetWebSocketAuthHeaders(req *http.Request, acc *Account) {
+	p.setCodexCredentials(req, acc)
+	p.fingerprint.applyWebSocketRequest(req, acc)
 }
 
 func (p *CodexProvider) RefreshToken(ctx context.Context, acc *Account, transport http.RoundTripper) error {

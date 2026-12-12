@@ -197,17 +197,12 @@ func (h *proxyHandler) proxyRequestStreamed(w http.ResponseWriter, r *http.Reque
 	outReq.Header.Del("X-Api-Key")
 	outReq.Header.Del("x-goog-api-key")
 	outReq.Header.Del("ChatGPT-Account-ID")
-
-	// Remove Cloudflare/proxy headers that would cause issues with OpenAI's Cloudflare
-	outReq.Header.Del("Cdn-Loop")
-	outReq.Header.Del("Cf-Connecting-Ip")
-	outReq.Header.Del("Cf-Ray")
-	outReq.Header.Del("Cf-Visitor")
-	outReq.Header.Del("Cf-Warp-Tag-Id")
-	outReq.Header.Del("Cf-Ipcountry")
-	outReq.Header.Del("X-Forwarded-For")
-	outReq.Header.Del("X-Forwarded-Proto")
-	outReq.Header.Del("X-Real-Ip")
+	if provider.Type() == AccountTypeCodex {
+		sanitizeCodexUpstreamHeaders(outReq.Header, r.URL.Path, false)
+		if classifyCodexRequest(outReq, false) == codexRequestResponsesHTTP {
+			seedCodexResponsesSessionFromConversation(outReq.Header, extractConversationIDFromHeaders(r.Header))
+		}
+	}
 
 	// Register and authenticate with the same credential snapshot.
 	provider.SetAuthHeaders(outReq, authAccount)

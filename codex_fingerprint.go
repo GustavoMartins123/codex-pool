@@ -1,40 +1,38 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
+	"codex-pool-proxy/internal/httpwire"
 	"github.com/google/uuid"
 )
 
 const (
-	codexDefaultOriginator     = "Codex Desktop"
-	codexDefaultAppVersion     = "26.1209.22210"
-	codexDefaultBuildNumber    = "38863"
-	codexDefaultChromium       = "144"
-	codexDefaultResidency      = "us"
-	codexAppcastURL            = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml"
-	codexFingerprintPollPeriod = 6 * time.Hour
+	codexDefaultOriginator    = "codex_cli_rs"
+	codexDefaultClientVersion = "0.177.1"
+	codexDefaultTerminal      = "xterm-256color"
+	codexWebSocketsBetaHeader = "responses_websockets=2026-02-06"
 )
 
+// codexSessionUUIDNamespace derives stable UUID v5 values when a non-Codex
+// caller supplies a non-UUID conversation key (for example from a translated
+// client), so Codex upstream session headers always carry valid UUIDs without
+// leaking foreign session identifiers.
+var codexSessionUUIDNamespace = uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+
 type codexFingerprintState struct {
-	Originator      string `json:"originator"`
-	AppVersion      string `json:"app_version"`
-	BuildNumber     string `json:"build_number"`
-	ChromiumVersion string `json:"chromium_version"`
-	Platform        string `json:"platform"`
-	Arch            string `json:"arch"`
+	Originator    string `json:"originator"`
+	ClientVersion string `json:"client_version"`
+	OSInfo        string `json:"os_info"`
+	Arch          string `json:"arch"`
+	Terminal      string `json:"terminal"`
 }
 
 type codexFingerprintStore struct {
@@ -49,23 +47,22 @@ func (s *codexFingerprintStore) ensure() {
 
 func defaultCodexFingerprintState() codexFingerprintState {
 	return codexFingerprintState{
-		Originator:      getenv("CODEX_ORIGINATOR", codexDefaultOriginator),
-		AppVersion:      getenv("CODEX_APP_VERSION", codexDefaultAppVersion),
-		BuildNumber:     getenv("CODEX_BUILD_NUMBER", codexDefaultBuildNumber),
-		ChromiumVersion: getenv("CODEX_CHROMIUM_VERSION", codexDefaultChromium),
-		Platform:        getenv("CODEX_PLATFORM", codexPlatform()),
-		Arch:            getenv("CODEX_ARCH", codexArch()),
+		Originator:    getenv("CODEX_ORIGINATOR", codexDefaultOriginator),
+		ClientVersion: getenv("CODEX_CLIENT_VERSION", codexDefaultClientVersion),
+		OSInfo:        getenv("CODEX_OS_INFO", codexOSInfo()),
+		Arch:          getenv("CODEX_ARCH", codexArch()),
+		Terminal:      getenv("CODEX_TERMINAL", codexDefaultTerminal),
 	}
 }
 
-func codexPlatform() string {
+func codexOSInfo() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "darwin"
+		return "Mac OS 15.4.0"
 	case "windows":
-		return "win32"
+		return "Windows 10.0.26100"
 	case "linux":
-		return "linux"
+		return "Debian 12"
 	default:
 		return runtime.GOOS
 	}
@@ -74,9 +71,11 @@ func codexPlatform() string {
 func codexArch() string {
 	switch runtime.GOARCH {
 	case "amd64":
-		return "x64"
+		return "x86_64"
 	case "arm64":
-		return "arm64"
+		return "aarch64"
+	case "386":
+		return "x86"
 	default:
 		return runtime.GOARCH
 	}
@@ -89,56 +88,278 @@ func (s *codexFingerprintStore) current() codexFingerprintState {
 	return s.state
 }
 
-func codexDesktopUserAgent(fp codexFingerprintState) string {
+func (s *codexFingerprintStore) userAgent() string {
+	return codexCLIUserAgent(s.current())
+}
+
+func (s *codexFingerprintStore) originator() string {
+	originator := strings.TrimSpace(s.current().Originator)
+	if originator == "" {
+		return codexDefaultOriginator
+	}
+	return originator
+}
+
+func codexCLIUserAgent(fp codexFingerprintState) string {
 	if ua := strings.TrimSpace(os.Getenv("CODEX_USER_AGENT")); ua != "" {
 		return ua
 	}
-	return fmt.Sprintf("Codex Desktop/%s (%s; %s)", fp.AppVersion, fp.Platform, fp.Arch)
+	originator := strings.TrimSpace(fp.Originator)
+	if originator == "" {
+		originator = codexDefaultOriginator
+	}
+	version := strings.TrimSpace(fp.ClientVersion)
+	if version == "" {
+		version = codexDefaultClientVersion
+	}
+	osInfo := strings.TrimSpace(fp.OSInfo)
+	if osInfo == "" {
+		osInfo = codexOSInfo()
+	}
+	arch := strings.TrimSpace(fp.Arch)
+	if arch == "" {
+		arch = codexArch()
+	}
+	terminal := strings.TrimSpace(fp.Terminal)
+	if terminal == "" {
+		terminal = codexDefaultTerminal
+	}
+	return fmt.Sprintf("%s/%s (%s; %s) %s", originator, version, osInfo, arch, terminal)
+}
+
+type codexRequestKind int
+
+const (
+	codexRequestResponsesHTTP codexRequestKind = iota
+	codexRequestResponsesWebSocket
+	codexRequestModels
+	codexRequestWHAM
+	codexRequestRealtime
+	codexRequestNativeContext
+	codexRequestOther
+)
+
+func isCodexRealtimeUpstreamPath(path string) bool {
+	normalized := httpwire.NormalizePath(path)
+	if isCodexRealtimePath(normalized) {
+		return true
+	}
+	return normalized == "/realtime" ||
+		strings.HasPrefix(normalized, "/realtime/") ||
+		strings.HasSuffix(normalized, "/realtime") ||
+		strings.Contains(normalized, "/realtime/")
+}
+
+func classifyCodexRequest(req *http.Request, isWebSocket bool) codexRequestKind {
+	path := ""
+	if req != nil && req.URL != nil {
+		path = httpwire.NormalizePath(req.URL.Path)
+	}
+	if isCodexRealtimeUpstreamPath(path) {
+		return codexRequestRealtime
+	}
+	if isWebSocket || (req != nil && httpwire.IsWebSocketUpgradeRequest(req)) {
+		return codexRequestResponsesWebSocket
+	}
+	if strings.Contains(path, "/alpha/history/") {
+		return codexRequestNativeContext
+	}
+	if path == "/models" || strings.HasSuffix(path, "/models") {
+		return codexRequestModels
+	}
+	if strings.Contains(path, "/wham/") || path == "/subscriptions" || strings.HasSuffix(path, "/subscriptions") {
+		return codexRequestWHAM
+	}
+	if path == "" || path == "/responses" || strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/responses/compact") {
+		return codexRequestResponsesHTTP
+	}
+	return codexRequestOther
+}
+
+// sanitizeCodexUpstreamHeaders drops every incoming header that official Codex
+// CLI does not send to OpenAI backends, preventing foreign SDK/browser/pool
+// headers (for example x-stainless-*, anthropic-*, x-claude-code-*, x-app,
+// x-goog-*, sec-ch-ua*, sec-fetch-*, Origin, Referer, OpenAI-Organization) from
+// reaching chatgpt.com or api.openai.com.
+func sanitizeCodexUpstreamHeaders(h http.Header, reqPath string, isWebSocket bool) {
+	for key := range h {
+		if !isAllowedCodexClientHeader(key, reqPath, isWebSocket) {
+			delete(h, key)
+		}
+	}
+}
+
+func isAllowedCodexClientHeader(key, reqPath string, isWebSocket bool) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	if lower == "" {
+		return false
+	}
+	if strings.HasPrefix(lower, "x-codex-pool-") || lower == "x-codex-conversation-id" {
+		return false
+	}
+	if strings.HasPrefix(lower, "x-codex-") || strings.HasPrefix(lower, "x-openai-") {
+		return true
+	}
+	switch lower {
+	case "accept", "accept-encoding", "content-type", "content-length", "content-encoding":
+		if isWebSocket && lower != "accept-encoding" {
+			return false
+		}
+		return true
+	case "x-client-request-id", "session-id", "session_id", "thread-id",
+		"conversation-id", "conversation_id", "prompt_cache_key",
+		"openai-subagent":
+		return true
+	case "openai-alpha":
+		return isCodexRealtimeUpstreamPath(reqPath)
+	case "openai-beta":
+		return isWebSocket && !isCodexRealtimeUpstreamPath(reqPath)
+	default:
+		return false
+	}
+}
+
+func firstHeaderValue(h http.Header, keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(h.Get(key)); v != "" {
+			return v
+		}
+		for actualKey, values := range h {
+			if !strings.EqualFold(actualKey, key) {
+				continue
+			}
+			for _, value := range values {
+				if value = strings.TrimSpace(value); value != "" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// seedCodexResponsesSessionFromConversation populates a stable UUID session
+// header when a non-Codex caller has a conversation ID (such as from a
+// translated session or prompt_cache_key) but did not send Codex session
+// headers.
+func seedCodexResponsesSessionFromConversation(h http.Header, conversationID string) {
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return
+	}
+	if firstHeaderValue(h, "session-id", "session_id", "thread-id", "x-client-request-id") != "" {
+		return
+	}
+	sessionUUID := conversationID
+	if _, err := uuid.Parse(sessionUUID); err != nil {
+		sessionUUID = uuid.NewSHA1(codexSessionUUIDNamespace, []byte(conversationID)).String()
+	}
+	h.Set("session-id", sessionUUID)
+}
+
+func ensureCodexResponsesSessionHeaders(h http.Header) {
+	sessionID := firstHeaderValue(h, "session-id", "session_id", "thread-id", "x-client-request-id", "conversation_id", "conversation-id")
+	if sessionID == "" {
+		sessionID = uuid.NewString()
+	}
+	if firstHeaderValue(h, "x-client-request-id") == "" {
+		h.Set("x-client-request-id", sessionID)
+	}
+	if firstHeaderValue(h, "session-id", "session_id") == "" {
+		h.Set("session-id", sessionID)
+	}
+	if firstHeaderValue(h, "thread-id") == "" {
+		h.Set("thread-id", sessionID)
+	}
+	if firstHeaderValue(h, "x-codex-window-id") == "" {
+		h.Set("x-codex-window-id", sessionID+":0")
+	}
 }
 
 func (s *codexFingerprintStore) applyRequest(req *http.Request, acc *Account) {
+	s.applyRequestKind(req, acc, classifyCodexRequest(req, httpwire.IsWebSocketUpgradeRequest(req)))
+}
+
+func (s *codexFingerprintStore) applyWebSocketRequest(req *http.Request, acc *Account) {
+	s.applyRequestKind(req, acc, classifyCodexRequest(req, true))
+}
+
+func (s *codexFingerprintStore) applyRequestKind(req *http.Request, acc *Account, kind codexRequestKind) {
 	if req == nil || acc == nil || acc.Type != AccountTypeCodex {
 		return
 	}
 
 	fp := s.current()
-	req.Header.Set("originator", fp.Originator)
-	req.Header.Set("x-openai-internal-codex-residency", getenv("CODEX_RESIDENCY", codexDefaultResidency))
-	if req.Header.Get("x-client-request-id") == "" {
-		req.Header.Set("x-client-request-id", uuid.NewString())
+	req.Header.Set("User-Agent", codexCLIUserAgent(fp))
+	for _, key := range []string{
+		"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+		"sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
+		"Accept-Language",
+	} {
+		req.Header.Del(key)
 	}
-	req.Header.Set("OpenAI-Beta", "responses_websockets=2026-02-06")
-	req.Header.Set("User-Agent", codexDesktopUserAgent(fp))
-	req.Header.Set("sec-ch-ua", fmt.Sprintf(`"Chromium";v="%s", "Not:A-Brand";v="24"`, fp.ChromiumVersion))
-	req.Header.Set("sec-ch-ua-mobile", "?0")
-	req.Header.Set("sec-ch-ua-platform", fmt.Sprintf(`"%s"`, codexSecCHPlatform(fp.Platform)))
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	req.Header.Set("sec-fetch-site", "same-origin")
-	req.Header.Set("sec-fetch-mode", "cors")
-	req.Header.Set("sec-fetch-dest", "empty")
-	if req.Header.Get("Accept") == "" {
-		req.Header.Set("Accept", "application/json, text/event-stream")
+
+	if kind != codexRequestWHAM {
+		req.Header.Set("originator", s.originator())
+		if residency := strings.TrimSpace(os.Getenv("CODEX_RESIDENCY")); residency != "" {
+			req.Header.Set("x-openai-internal-codex-residency", residency)
+		}
+	} else {
+		req.Header.Del("originator")
 	}
-	if req.Header.Get("Content-Type") == "" && req.Body != nil {
-		req.Header.Set("Content-Type", "application/json")
+
+	switch kind {
+	case codexRequestResponsesWebSocket:
+		req.Header.Set("OpenAI-Beta", codexWebSocketsBetaHeader)
+		req.Header.Del("Accept")
+		req.Header.Del("Content-Type")
+		ensureCodexResponsesSessionHeaders(req.Header)
+	case codexRequestResponsesHTTP:
+		req.Header.Del("OpenAI-Beta")
+		req.Header.Set("Accept", "text/event-stream")
+		if req.Header.Get("Content-Type") == "" && req.Body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		ensureCodexResponsesSessionHeaders(req.Header)
+	case codexRequestModels:
+		req.Header.Del("OpenAI-Beta")
+		req.Header.Set("Accept", "*/*")
+	case codexRequestWHAM:
+		req.Header.Del("OpenAI-Beta")
+		req.Header.Set("Accept", "*/*")
+		if req.Header.Get("Content-Type") == "" && req.Body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+	case codexRequestRealtime:
+		req.Header.Del("OpenAI-Beta")
+	case codexRequestNativeContext:
+		req.Header.Del("OpenAI-Beta")
+		if req.Header.Get("Accept") == "" {
+			req.Header.Set("Accept", "application/json")
+		}
+		if req.Header.Get("Content-Type") == "" && req.Body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+	default:
+		req.Header.Del("OpenAI-Beta")
+		if req.Header.Get("Accept") == "" {
+			req.Header.Set("Accept", "*/*")
+		}
+		if req.Header.Get("Content-Type") == "" && req.Body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 	}
+
 	applyCodexCookies(req, acc)
 }
 
-func codexSecCHPlatform(platform string) string {
-	switch strings.ToLower(platform) {
-	case "darwin", "macos":
-		return "macOS"
-	case "win32", "windows":
-		return "Windows"
-	case "linux":
-		return "Linux"
-	default:
-		return platform
-	}
-}
-
 func applyCodexCookies(req *http.Request, acc *Account) {
+	// Always clear any pre-existing Cookie header so cookies from a client or a
+	// previous pooled account can never merge onto this account's request.
+	req.Header.Del("Cookie")
+	if acc == nil {
+		return
+	}
 	acc.mu.Lock()
 	cookies := make(map[string]string, len(acc.codex.Cookies))
 	for k, v := range acc.codex.Cookies {
@@ -149,11 +370,6 @@ func applyCodexCookies(req *http.Request, acc *Account) {
 	acc.mu.Unlock()
 	if len(cookies) == 0 {
 		return
-	}
-	for _, existing := range req.Cookies() {
-		if _, ok := cookies[existing.Name]; !ok {
-			cookies[existing.Name] = existing.Value
-		}
 	}
 	names := make([]string, 0, len(cookies))
 	for name := range cookies {
@@ -199,114 +415,5 @@ func isPersistedCodexCookie(name string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func (s *codexFingerprintStore) startUpdater(ctx context.Context) {
-	if getenv("CODEX_FINGERPRINT_AUTO_UPDATE", "1") == "0" {
-		return
-	}
-	go func() {
-		s.checkUpdate(ctx)
-		period := codexFingerprintPollPeriod
-		if raw := strings.TrimSpace(os.Getenv("CODEX_FINGERPRINT_UPDATE_SECONDS")); raw != "" {
-			if n, err := parseInt64(raw); err == nil && n > 0 {
-				period = time.Duration(n) * time.Second
-			}
-		}
-		ticker := time.NewTicker(period)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				s.checkUpdate(ctx)
-			}
-		}
-	}()
-}
-
-func (s *codexFingerprintStore) checkUpdate(ctx context.Context) {
-	url := getenv("CODEX_APPCAST_URL", codexAppcastURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		log.Printf("codex fingerprint update check failed: %v", err)
-		return
-	}
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		log.Printf("codex fingerprint update check failed: %v", err)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		log.Printf("codex fingerprint update check returned %s", resp.Status)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		log.Printf("codex fingerprint update read failed: %v", err)
-		return
-	}
-	version, build := parseCodexAppcastVersion(string(body))
-	if version == "" || build == "" {
-		return
-	}
-	// Seed the defaults first: a later current() must not overwrite this update.
-	s.ensure()
-	s.mu.Lock()
-	changed := s.state.AppVersion != version || s.state.BuildNumber != build
-	if changed {
-		s.state.AppVersion = version
-		s.state.BuildNumber = build
-	}
-	state := s.state
-	s.mu.Unlock()
-	if changed {
-		log.Printf("codex fingerprint updated from appcast: version=%s build=%s", state.AppVersion, state.BuildNumber)
-	}
-	persistCodexFingerprintState(state)
-}
-
-var (
-	codexAppcastItemRegex      = regexp.MustCompile(`(?is)<item>(.*?)</item>`)
-	codexAppcastShortVerAttrRe = regexp.MustCompile(`sparkle:shortVersionString="([^"]+)"`)
-	codexAppcastShortVerTagRe  = regexp.MustCompile(`(?is)<sparkle:shortVersionString>([^<]+)</sparkle:shortVersionString>`)
-	codexAppcastVerAttrRe      = regexp.MustCompile(`sparkle:version="([^"]+)"`)
-	codexAppcastVerTagRe       = regexp.MustCompile(`(?is)<sparkle:version>([^<]+)</sparkle:version>`)
-)
-
-func parseCodexAppcastVersion(xml string) (string, string) {
-	item := codexAppcastItemRegex.FindStringSubmatch(xml)
-	if len(item) < 2 {
-		return "", ""
-	}
-	version := firstCompiledRegexpGroup(item[1], codexAppcastShortVerAttrRe, codexAppcastShortVerTagRe)
-	build := firstCompiledRegexpGroup(item[1], codexAppcastVerAttrRe, codexAppcastVerTagRe)
-	return strings.TrimSpace(version), strings.TrimSpace(build)
-}
-
-func firstCompiledRegexpGroup(s string, regexes ...*regexp.Regexp) string {
-	for _, re := range regexes {
-		if re == nil {
-			continue
-		}
-		m := re.FindStringSubmatch(s)
-		if len(m) > 1 {
-			return m[1]
-		}
-	}
-	return ""
-}
-
-func persistCodexFingerprintState(state codexFingerprintState) {
-	path := strings.TrimSpace(os.Getenv("CODEX_FINGERPRINT_STATE_PATH"))
-	if path == "" {
-		return
-	}
-	if b, err := json.MarshalIndent(state, "", "  "); err == nil {
-		_ = os.WriteFile(path, b, 0600)
 	}
 }

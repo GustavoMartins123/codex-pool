@@ -364,6 +364,7 @@ func (s *nativeContext) send(ctx context.Context, owner ctxstore.Account, client
 		for _, key := range []string{"Authorization", "ChatGPT-Account-ID", "X-Api-Key", "X-Goog-Api-Key", "Cookie", "Content-Length", "Content-Encoding"} {
 			req.Header.Del(key)
 		}
+		sanitizeCodexUpstreamHeaders(req.Header, outURL.Path, false)
 		s.provider.SetAuthHeaders(req, snapshot)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")

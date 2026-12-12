@@ -26,7 +26,7 @@ func TestParseProviderModelsReadsSlugWhenIDMissing(t *testing.T) {
 	}
 }
 
-func TestCodexModelsURLUsesDesktopClientVersion(t *testing.T) {
+func TestCodexModelsURLUsesCLIClientVersion(t *testing.T) {
 	wham, _ := url.Parse("https://chatgpt.com/backend-api")
 	codex := NewCodexProvider(wham, wham, nil)
 	target, ok := providerModelsURL(codex)
@@ -34,9 +34,9 @@ func TestCodexModelsURLUsesDesktopClientVersion(t *testing.T) {
 		t.Fatal("expected Codex model discovery URL")
 	}
 	got := target.Query().Get("client_version")
-	want := codex.fingerprint.current().AppVersion
-	if got != want {
-		t.Fatalf("client_version = %q, want desktop app version %q", got, want)
+	want := codex.fingerprint.current().ClientVersion
+	if got != want || got != codexDefaultClientVersion {
+		t.Fatalf("client_version = %q, want CLI version %q", got, want)
 	}
 }
 
@@ -51,7 +51,7 @@ func TestSyncCodexModelsSetsCyberFromDaybreak(t *testing.T) {
 	registry := NewProviderRegistry(codex, nil, nil)
 	account := &Account{ID: "cont", Type: AccountTypeCodex, vault: plainTestVault(), File: path, AccessToken: "a"}
 	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Query().Get("client_version") != codex.fingerprint.current().AppVersion {
+		if req.URL.Query().Get("client_version") != codex.fingerprint.current().ClientVersion {
 			t.Fatalf("client_version = %q", req.URL.Query().Get("client_version"))
 		}
 		return &http.Response{

@@ -170,6 +170,7 @@ func extractConversationIDFromHeaders(headers http.Header) string {
 		"session_id",
 		"Session_id",
 		"Session-Id",
+		"Thread-Id",
 		"conversation_id",
 		"Conversation_id",
 		"prompt_cache_key",
