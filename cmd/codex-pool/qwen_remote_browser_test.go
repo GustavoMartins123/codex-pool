@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -42,7 +41,7 @@ func TestQwenRemoteBrowserLogin(t *testing.T) {
 	target.Host = "pool.example.test:" + target.Port()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, node, filepath.Join("web", "qwen-remote.browser.mjs"))
+	command := exec.CommandContext(ctx, node, repositoryPath(t, "web", "qwen-remote.browser.mjs"))
 	command.Env = append(os.Environ(), "QWEN_TEST_ORIGIN="+target.String(), "QWEN_TEST_SESSION="+session, "QWEN_TEST_CSRF="+csrf, "QWEN_TEST_TLS_SPKI="+base64.StdEncoding.EncodeToString(certificateKey[:]))
 	output, err := command.CombinedOutput()
 	if err != nil {

@@ -57,7 +57,7 @@ func TestConfigRejectsUnknownAndInvalidSecuritySettings(t *testing.T) {
 			}
 		})
 	}
-	if _, err := loadConfigFile("config.toml.example"); err != nil {
+        if _, err := loadConfigFile(repositoryPath(t, "config.toml.example")); err != nil {
 		t.Fatalf("documented configuration rejected: %v", err)
 	}
 }

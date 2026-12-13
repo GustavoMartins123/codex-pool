@@ -80,7 +80,7 @@ printf 'version=%s\ncl=%s\n' "$version" "$cl"
 [[ "$apply" -eq 1 ]] || exit 0
 
 version_file="internal/antigravityversion/version.go"
-ua_test_file="admin_antigravity_test.go"
+ua_test_file="cmd/codex-pool/admin_antigravity_test.go"
 [[ -f "$root/$version_file" && -f "$root/$ua_test_file" ]] || fail "$root is not a codex-pool checkout"
 old_version="$(sed -nE 's/^[[:space:]]*FallbackClientVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$root/$version_file")"
 old_cl="$(sed -nE 's/^[[:space:]]*FallbackClientCL[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$root/$version_file")"

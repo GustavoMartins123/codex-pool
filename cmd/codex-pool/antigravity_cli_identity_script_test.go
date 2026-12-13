@@ -73,12 +73,19 @@ func identityManifestServer(t *testing.T, release identityRelease) string {
 func identityCheckout(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	for _, name := range []string{"internal/antigravityversion/version.go", "admin_antigravity_test.go"} {
-		content, err := os.ReadFile(name)
+	files := []struct {
+		source string
+		target string
+	}{
+		{source: repositoryPath(t, "internal", "antigravityversion", "version.go"), target: "internal/antigravityversion/version.go"},
+		{source: repositoryPath(t, "cmd", "codex-pool", "admin_antigravity_test.go"), target: "cmd/codex-pool/admin_antigravity_test.go"},
+	}
+	for _, file := range files {
+		content, err := os.ReadFile(file.source)
 		if err != nil {
 			t.Fatal(err)
 		}
-		target := filepath.Join(root, name)
+		target := filepath.Join(root, file.target)
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -117,10 +124,7 @@ func identityGit(t *testing.T, root string, args ...string) string {
 
 func runIdentityScript(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	script, err := filepath.Abs("scripts/antigravity-cli-identity.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := repositoryPath(t, "scripts", "antigravity-cli-identity.sh")
 	cmd := exec.Command("bash", append([]string{script}, args...)...)
 	cmd.Env = identityGitEnv(t)
 	output, err := cmd.CombinedOutput()
@@ -171,7 +175,7 @@ func TestAntigravityCLIIdentityScript(t *testing.T) {
 	t.Run("applies the pair and commits it on a new branch", func(t *testing.T) {
 		root := identityCheckout(t)
 		oldUA := fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; cl=%s;", antigravityversion.FallbackClientVersion, antigravityversion.FallbackClientCL)
-		before, err := os.ReadFile(filepath.Join(root, "admin_antigravity_test.go"))
+		before, err := os.ReadFile(filepath.Join(root, "cmd", "codex-pool", "admin_antigravity_test.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +193,7 @@ func TestAntigravityCLIIdentityScript(t *testing.T) {
 		if !strings.Contains(string(version), `FallbackClientVersion = "9.9.9"`) || !strings.Contains(string(version), `FallbackClientCL      = "2000000001"`) {
 			t.Fatalf("version.go not updated:\n%s", version)
 		}
-		after, _ := os.ReadFile(filepath.Join(root, "admin_antigravity_test.go"))
+		after, _ := os.ReadFile(filepath.Join(root, "cmd", "codex-pool", "admin_antigravity_test.go"))
 		newUA := "antigravity/cli/9.9.9 (aidev_client; os_type=linux; arch=amd64; cl=2000000001;"
 		if strings.Contains(string(after), oldUA) || strings.Count(string(after), newUA) != occurrences {
 			t.Fatal("User-Agent assertions not updated")
@@ -212,7 +216,7 @@ func TestAntigravityCLIIdentityScript(t *testing.T) {
 
 	t.Run("refuses to commit over local changes", func(t *testing.T) {
 		root := identityCheckout(t)
-		path := filepath.Join(root, "admin_antigravity_test.go")
+		path := filepath.Join(root, "cmd", "codex-pool", "admin_antigravity_test.go")
 		if err := os.WriteFile(path, []byte("package main\n// local edit\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -45,7 +45,7 @@ jobs:
           BROWSER_NO_SANDBOX: "1"
         run: |
           npm --prefix web run test:browser
-          go test . -run '^TestQwenRemoteBrowserLogin$' -count=1
+          go test ./cmd/codex-pool -run '^TestQwenRemoteBrowserLogin$' -count=1
 
       - name: Dependency audits and CycloneDX SBOMs
         id: dependency_checks

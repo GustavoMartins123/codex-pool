@@ -723,7 +723,7 @@ func psSingleQuote(value string) string {
 
 func TestSetupExamplesUseAstra(t *testing.T) {
 	for _, path := range []string{"web/src/pages/Setup.tsx"} {
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(repositoryPath(t, filepath.FromSlash(path)))
 		if err != nil {
 			t.Fatal(err)
 		}

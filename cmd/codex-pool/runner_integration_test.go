@@ -27,7 +27,7 @@ func TestRunnerSessionEndToEnd(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	build := exec.Command("go", "test", "-c", "-o", exe, "./internal/runner")
+	build := exec.Command("go", "test", "-c", "-o", exe, "../../internal/runner")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI fixture: %v %s", err, output)
 	}

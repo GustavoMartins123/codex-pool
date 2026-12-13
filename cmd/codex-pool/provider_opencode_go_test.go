@@ -685,7 +685,7 @@ func TestOpencodeGoLiveProbe(t *testing.T) {
 		t.Skip("set OPENCODE_GO_LIVE=1 to run the live OpenCode Go probe")
 	}
 
-	raw, err := os.ReadFile(filepath.Join("pool", "opencode_go", "main.json"))
+        raw, err := os.ReadFile(repositoryPath(t, "pool", "opencode_go", "main.json"))
 	if err != nil {
 		t.Fatalf("read Go account: %v", err)
 	}

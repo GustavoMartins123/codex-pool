@@ -30,7 +30,7 @@ func setupDeployFixture(t *testing.T) deployFixture {
 		statePath: filepath.Join(dir, "docker-shim.state"),
 	}
 	for _, name := range []string{"scripts/deploy.sh", "scripts/windows/deploy.ps1"} {
-		data, err := os.ReadFile(name)
+		data, err := os.ReadFile(repositoryPath(t, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
 		}

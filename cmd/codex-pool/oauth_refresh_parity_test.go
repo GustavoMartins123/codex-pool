@@ -127,7 +127,7 @@ func runOAuthRefreshParity(t *testing.T, tc oauthRefreshParityCase) oauthRefresh
 }
 
 func TestOAuthRefreshParity(t *testing.T) {
-	data, err := os.ReadFile("testdata/oauth_refresh_parity.json")
+	data, err := os.ReadFile(filepath.Join("testdata", "oauth_refresh_parity.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,7 +43,7 @@ try {
     $env:CGO_ENABLED = '1'
     $env:CC = $compiler
     $env:PATH = "$CompilerBin;$env:PATH"
-    & go build -trimpath -ldflags '-s -w' -o $output .
+    & go build -trimpath -ldflags '-s -w' -o $output ./cmd/codex-pool
     if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
 } finally {
     foreach ($name in $previous.Keys) {
