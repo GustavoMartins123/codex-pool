@@ -5,7 +5,7 @@ root = "."
 tmp_dir = "tmp"
 
 [build]
-  cmd = "go build -o ./tmp/codex-pool ."
+  cmd = "go build -o ./tmp/codex-pool ./cmd/codex-pool"
   bin = "tmp/codex-pool"
   full_bin = "PROXY_DEBUG=1 POOL_DIR=./pool ./tmp/codex-pool"
   delay = 200

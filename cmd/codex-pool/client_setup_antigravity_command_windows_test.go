@@ -13,7 +13,7 @@ import (
 // The Setup page's Windows agy-pool one-liner, run as an operator would paste
 // it, against a stand-in for the one-time JSON config.
 func TestAntigravityCommandPowerShellInstallsAgyPool(t *testing.T) {
-	snippet, err := os.ReadFile(filepath.Join("web", "src", "pages", "setup-snippets", "antigravity-command.ps1"))
+	snippet, err := os.ReadFile(repositoryPath(t, "web", "src", "pages", "setup-snippets", "antigravity-command.ps1"))
 	if err != nil {
 		t.Fatal(err)
 	}

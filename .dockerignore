@@ -22,7 +22,7 @@ node_modules
 *.db-wal
 *.sqlite
 *.log
-codex-pool
+/codex-pool
 codex-pool-proxy
 codex-pool-linux
 codex-pool-linux-*

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -81,7 +82,7 @@ func geminiRequestParityJSON(t *testing.T, value any) string {
 }
 
 func TestGeminiRequestTranslationParity(t *testing.T) {
-	data, err := os.ReadFile("testdata/gemini_request_parity.json")
+	data, err := os.ReadFile(filepath.Join("testdata", "gemini_request_parity.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

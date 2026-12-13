@@ -59,7 +59,7 @@ func setupFixture(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{setupScriptName, ".env.example"} {
-		data, err := os.ReadFile(name)
+		data, err := os.ReadFile(repositoryPath(t, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
 		}

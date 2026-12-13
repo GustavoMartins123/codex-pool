@@ -11,13 +11,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	webassets "codex-pool-proxy/web"
 )
 
 //go:embed templates/cute_code_landing.html templates/og-image.png templates/og-image-transparent.webp templates/favicon.png
 var friendContent embed.FS
 
-//go:embed web/dist/index.html web/dist/assets/*
-var signalRoomContent embed.FS
+var signalRoomContent = webassets.Dist
 
 func (h *proxyHandler) serveFavicon(w http.ResponseWriter, r *http.Request) {
 	data, err := friendContent.ReadFile("templates/favicon.png")
@@ -31,7 +32,7 @@ func (h *proxyHandler) serveFavicon(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *proxyHandler) servePassportSPA(w http.ResponseWriter, r *http.Request) {
-	data, err := signalRoomContent.ReadFile("web/dist/index.html")
+        data, err := signalRoomContent.ReadFile("dist/index.html")
 	if err != nil {
 		http.Error(w, "internal error: signal room missing", http.StatusInternalServerError)
 		return
@@ -44,7 +45,7 @@ func (h *proxyHandler) servePassportSPA(w http.ResponseWriter, r *http.Request) 
 
 func (h *proxyHandler) serveSignalRoomAsset(w http.ResponseWriter, r *http.Request) {
 	assetPath := strings.TrimPrefix(r.URL.Path, "/")
-	data, err := signalRoomContent.ReadFile("web/dist/" + assetPath)
+        data, err := signalRoomContent.ReadFile("dist/" + assetPath)
 	if err != nil {
 		http.NotFound(w, r)
 		return

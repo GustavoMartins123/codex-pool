@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -174,7 +175,7 @@ func runProviderRoutingParity(t *testing.T, providers map[string]ProviderDriver,
 }
 
 func TestProviderSharedBehaviorParity(t *testing.T) {
-	data, err := os.ReadFile("testdata/provider_parity.json")
+	data, err := os.ReadFile(filepath.Join("testdata", "provider_parity.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

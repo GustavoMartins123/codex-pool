@@ -109,7 +109,7 @@ func TestStartupEnvNativeProcess(t *testing.T) {
 }
 
 func TestStartupEnvTemplateParses(t *testing.T) {
-	template, err := os.ReadFile(".env.example")
+	template, err := os.ReadFile(repositoryPath(t, ".env.example"))
 	if err != nil {
 		t.Fatal(err)
 	}

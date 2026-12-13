@@ -50,7 +50,7 @@ config.toml
 *.key
 
 # Build artifacts
-codex-pool
+/codex-pool
 codex-pool-proxy
 codex-pool-linux
 codex-pool-linux-*
