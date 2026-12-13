@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"codex-pool-proxy/internal/admission"
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/httpwire"
 )
@@ -31,11 +33,24 @@ func (h *proxyHandler) admitProxyRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}()
 	userID, principalID, clientID := caller.userID, caller.principalID, caller.clientID
-	if internalShadow && shadow.principal != userID {
+	decision, err := admission.Decide(admission.Request{
+		Method:           r.Method,
+		Path:             httpwire.NormalizePath(r.URL.Path),
+		WebSocketUpgrade: httpwire.IsWebSocketUpgradeRequest(r),
+		ContextPath:      isContextRequestPath(r.URL.Path),
+		UserID:           userID,
+		ShadowPrincipal:  shadow.principal,
+		InternalShadow:   internalShadow,
+	})
+	if errors.Is(err, admission.ErrShadowPrincipalMismatch) {
 		http.Error(w, "traffic shadow principal mismatch", http.StatusForbidden)
 		return nil, nil, nil, false
 	}
-	if r.Method != http.MethodGet && !httpwire.IsWebSocketUpgradeRequest(r) {
+	if err != nil {
+		http.Error(w, "admission unavailable", http.StatusServiceUnavailable)
+		return nil, nil, nil, false
+	}
+	if decision.Queue {
 		releaseQueue, err := h.admitQueuedRequest(r, principalID)
 		if err != nil {
 			respondPolicyError(w, err)
@@ -43,19 +58,17 @@ func (h *proxyHandler) admitProxyRequest(w http.ResponseWriter, r *http.Request,
 		}
 		releases = append(releases, releaseQueue)
 	}
-	if isContextRequestPath(r.URL.Path) {
+	switch decision.EarlyResponse {
+	case admission.EarlyResponseContext:
 		h.proxyNativeContext(w, r, userID)
 		return nil, nil, nil, false
-	}
-	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/api/pool/models" {
+	case admission.EarlyResponsePoolModels:
 		serveClientPoolModels(w, h.catalogPool(userID))
 		return nil, nil, nil, false
-	}
-	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1/models" {
+	case admission.EarlyResponseOpenAIModels:
 		serveUnifiedOpenAIModels(w, h.catalogPool(userID))
 		return nil, nil, nil, false
-	}
-	if r.Method == http.MethodGet && httpwire.NormalizePath(r.URL.Path) == "/v1beta/models" {
+	case admission.EarlyResponseGeminiModels:
 		serveUnifiedGeminiModels(w, h.catalogPool(userID))
 		return nil, nil, nil, false
 	}
@@ -70,7 +83,7 @@ func (h *proxyHandler) admitProxyRequest(w http.ResponseWriter, r *http.Request,
 	{
 		var candidateAdmission *policyAdmission
 		var policyErr error
-		if internalShadow {
+		if decision.ReadOnlyPolicy {
 			candidateAdmission, policyErr = h.passport.beginPolicyRequestReadOnly(principalID, clientID, h.cfg.hotClientPolicies())
 		} else {
 			candidateAdmission, policyErr = h.passport.beginPolicyRequest(principalID, clientID, h.cfg.hotClientPolicies(), time.Now())
