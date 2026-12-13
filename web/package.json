@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "vitest run",
+    "test": "vitest run --configLoader native --pool=threads",
     "test:browser": "node run-browser-tests.mjs"
   },
   "dependencies": {
