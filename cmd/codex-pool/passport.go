@@ -23,6 +23,7 @@ import (
 	"go.etcd.io/bbolt"
 	"golang.org/x/crypto/argon2"
 
+	"codex-pool-proxy/internal/bruteforce"
 	"codex-pool-proxy/internal/clientip"
 	"codex-pool-proxy/internal/poolid"
 	"codex-pool-proxy/internal/secrethash"
@@ -312,7 +313,7 @@ func newPassportStoreWithAEAD(db passportRepository, aead cipher.AEAD) (*Passpor
 		if _, err := tx.CreateBucketIfNotExists([]byte(bucketModelVerifications)); err != nil {
 			return err
 		}
-		for _, n := range []string{bucketAccountGrants, bucketContributionAttempts, bucketAccountResources, bucketPrincipals, bucketPassportSessions, bucketClientCredentials, bucketConfigNonces, bucketPassportAvatars, bucketJoinLinks, bucketJoinLinksByToken, bucketMemberRecoveryLinks, bucketMemberRecoveryLinksByToken, bucketPassportAudit, bucketWebAuthnCredentials, bucketWebAuthnChallenges, bucketPassportPolicyUsage, bucketAuthBans, bucketAccountQuotaLedger} {
+		for _, n := range []string{bucketAccountGrants, bucketContributionAttempts, bucketAccountResources, bucketPrincipals, bucketPassportSessions, bucketClientCredentials, bucketConfigNonces, bucketPassportAvatars, bucketJoinLinks, bucketJoinLinksByToken, bucketMemberRecoveryLinks, bucketMemberRecoveryLinksByToken, bucketPassportAudit, bucketWebAuthnCredentials, bucketWebAuthnChallenges, bucketPassportPolicyUsage, bruteforce.BanBucket, bucketAccountQuotaLedger} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(n)); err != nil {
 				return err
 			}

@@ -509,10 +509,10 @@ func buildProxyServer(parent context.Context, cfg *config) (_ *proxyServer, err 
 		}
 		h.nativeContext = &nativeContext{store: contextStore, pool: pool, provider: registry.ForType(AccountTypeCodex), transport: h.transport, transportFor: h.codexRoundTripper, refresh: h.refresher().refreshAfterAuthFailure}
 	}
-	if err := h.bruteForce.PersistBans(passportBanStore{passport: passport, namespace: "ip"}, time.Now()); err != nil {
+	if err := h.bruteForce.PersistBans(newPassportBanStore(passport, "ip"), time.Now()); err != nil {
 		return nil, fmt.Errorf("restore brute-force bans: %w", err)
 	}
-	if err := h.signIn.accounts.PersistBans(passportBanStore{passport: passport, namespace: "account"}, time.Now()); err != nil {
+	if err := h.signIn.accounts.PersistBans(newPassportBanStore(passport, "account"), time.Now()); err != nil {
 		return nil, fmt.Errorf("restore account sign-in locks: %w", err)
 	}
 	h.usagePoller().start(shutdownCtx)

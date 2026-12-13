@@ -55,7 +55,7 @@ func TestAdminTokenRefusedFromBannedPeer(t *testing.T) {
 
 func TestBruteForceBansSurviveRestartWithoutRawAddresses(t *testing.T) {
 	passport, _ := newNonceTestPassport(t)
-	store := passportBanStore{passport: passport, namespace: "ip"}
+	store := newPassportBanStore(passport, "ip")
 	first := newTestBruteForceTracker(t)
 	if err := first.PersistBans(store, time.Now()); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestBruteForceBansSurviveRestartWithoutRawAddresses(t *testing.T) {
 		t.Fatalf("persisted bans = %d (expired kept: %v), want the 2 active ones", len(bans), ok)
 	}
 	if err := passport.db.View(func(tx *bbolt.Tx) error {
-		return tx.Bucket([]byte(bucketAuthBans)).ForEach(func(k, v []byte) error {
+		return tx.Bucket([]byte(bruteforce.BanBucket)).ForEach(func(k, v []byte) error {
 			if strings.Contains(string(k), "198.51.100") || strings.Contains(string(k), "2001:db8") {
 				t.Fatalf("raw client address persisted: %s", k)
 			}
