@@ -1,7 +1,7 @@
-import { type CSSProperties, type FormEvent, useState } from "react";
-import { saveWorkspaceLabel } from "../api";
+import { type CSSProperties, type FormEvent } from "react";
 import { WORKSPACE_COLORS, WORKSPACE_COLOR_NAMES } from "../workspaceGroups";
 import { classNames } from "../ui";
+import { useWorkspaceLabelEditorViewModel } from "./WorkspaceLabelEditor.viewmodel";
 
 export function WorkspaceLabelEditor({ workspaceID, name, color, onSaved, onCancel }: {
   workspaceID: string;
@@ -10,32 +10,15 @@ export function WorkspaceLabelEditor({ workspaceID, name, color, onSaved, onCanc
   onSaved: () => Promise<void>;
   onCancel?: () => void;
 }) {
-  const [draftName, setDraftName] = useState(name ?? "");
-  const [draftColor, setDraftColor] = useState(color ?? "");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const save = async (label: { name: string; color: string }) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await saveWorkspaceLabel(workspaceID, label);
-      // The label is stored; a failed list refresh must not read as a failed save.
-      await onSaved().catch(() => {});
-      onCancel?.();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save the workspace label");
-    } finally {
-      setSaving(false);
-    }
-  };
-  const submit = (event: FormEvent) => {
+  const { draftName, draftColor, saving, error, setDraftName, setDraftColor, submit, clear } =
+    useWorkspaceLabelEditorViewModel({ workspaceID, name, color, onSaved, onCancel });
+  const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    void save({ name: draftName.trim(), color: draftColor });
+    void submit();
   };
 
   return (
-    <form className="workspace-editor" onSubmit={submit} aria-label="Workspace label">
+    <form className="workspace-editor" onSubmit={handleSubmit} aria-label="Workspace label">
       <label>
         <span>Workspace name</span>
         <input value={draftName} maxLength={40} onChange={(event) => setDraftName(event.target.value)} placeholder="e.g. Team Alpha" disabled={saving} />
@@ -59,7 +42,7 @@ export function WorkspaceLabelEditor({ workspaceID, name, color, onSaved, onCanc
       </div>
       <div className="workspace-editor-actions">
         <button type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</button>
-        {(name || color) && <button type="button" disabled={saving} onClick={() => void save({ name: "", color: "" })}>Clear</button>}
+        {(name || color) && <button type="button" disabled={saving} onClick={() => void clear()}>Clear</button>}
         {onCancel && <button type="button" disabled={saving} onClick={onCancel}>Cancel</button>}
       </div>
       {error && <small className="workspace-editor-error" role="alert">{error}</small>}

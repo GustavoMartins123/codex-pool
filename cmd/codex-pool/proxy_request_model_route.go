@@ -10,6 +10,7 @@ import (
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/modelalias"
 	"codex-pool-proxy/internal/requestjson"
+	"codex-pool-proxy/internal/routing"
 )
 
 // resolveRequestedModel maps the client's model to the one the pool routes:
@@ -156,7 +157,7 @@ func (h *proxyHandler) selectProviderForModel(w http.ResponseWriter, path string
 	// Parse thinking budget suffix before routing (e.g. "claude-sonnet-4-5(16384)").
 	// Strip suffix so routing sees the base model name.
 	if requestedModel != "" {
-		baseName, _, hasSuffix := parseThinkingSuffix(requestedModel)
+		baseName, _, hasSuffix := routing.ParseThinkingSuffix(requestedModel)
 		if hasSuffix {
 			requestedModel = baseName
 			// Rewrite model in body to the base name for model routing to work.
