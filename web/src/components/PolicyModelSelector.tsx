@@ -1,6 +1,6 @@
-import { useState } from "react";
 import type { ModelDescriptor } from "../types";
 import { providerDisplay } from "../ui";
+import { usePolicyModelSelectorViewModel } from "./PolicyModelSelector.viewmodel";
 
 export function PolicyModelSelector({ label, values, models, loading, includeAliases = true, onChange }: {
   label: "Allowed models" | "Denied models" | "Granted models";
@@ -10,26 +10,8 @@ export function PolicyModelSelector({ label, values, models, loading, includeAli
   includeAliases?: boolean;
   onChange: (values: string[]) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState("");
-  const options = new Map<string, { id: string; providers: string[]; terms: string[]; saved?: boolean }>();
-  for (const model of models) {
-    for (const id of [model.id, ...(includeAliases ? model.aliases ?? [] : [])]) {
-      const option = options.get(id) ?? { id, providers: [], terms: [] };
-      if (!option.providers.includes(model.provider)) option.providers.push(model.provider);
-      option.terms.push(model.name ?? "", model.upstream_id ?? "", ...(model.aliases ?? []));
-      options.set(id, option);
-    }
-  }
-  for (const id of values) {
-    if (!options.has(id)) options.set(id, { id, providers: [], terms: [], saved: true });
-  }
-  const providers = [...new Set(models.map((model) => model.provider))].sort();
-  const search = query.trim().toLowerCase();
-  const filtered = [...options.values()].filter((option) => (
-    (!provider || option.providers.includes(provider) || option.saved)
-    && [option.id, ...option.terms].some((term) => term.toLowerCase().includes(search))
-  )).sort((a, b) => a.id.localeCompare(b.id));
+  const { query, provider, setQuery, setProvider, providers, filtered, toggle, clear } =
+    usePolicyModelSelectorViewModel({ values, models, includeAliases, onChange });
 
   return <fieldset className="policy-model-selector" aria-label={label}>
     <legend>{label}</legend>
@@ -41,11 +23,11 @@ export function PolicyModelSelector({ label, values, models, loading, includeAli
     {loading && <p role="status">Loading models…</p>}
     <div className="policy-model-options">
       {filtered.map((option) => <label key={option.id} className="policy-model-option">
-        <input type="checkbox" aria-label={option.id} checked={values.includes(option.id)} onChange={(event) => onChange(event.target.checked ? [...values, option.id] : values.filter((id) => id !== option.id))} />
+        <input type="checkbox" aria-label={option.id} checked={values.includes(option.id)} onChange={(event) => toggle(option.id, event.target.checked)} />
         <span><strong>{option.id}</strong><small>{option.saved ? "Saved selector" : option.providers.map((id) => providerDisplay(id).label).join(" · ")}</small></span>
       </label>)}
       {!loading && !filtered.length && <p>No models match this filter.</p>}
     </div>
-    <button type="button" className="quiet-button" disabled={!values.length} onClick={() => onChange([])}>Clear {label.toLowerCase()}</button>
+    <button type="button" className="quiet-button" disabled={!values.length} onClick={clear}>Clear {label.toLowerCase()}</button>
   </fieldset>;
 }
