@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"math"
 	"net/http"
@@ -13,6 +12,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"codex-pool-proxy/internal/governance"
 
 	"codex-pool-proxy/internal/poolid"
 )
@@ -37,7 +38,6 @@ const (
 	quotaShareWindowFiveHour = "five_hour"
 	quotaShareWindowWeekly   = "weekly"
 
-	quotaShareMaxClients = 32
 	// quotaShareRateSmoothing weights the newest percent-per-unit sample
 	// that estimates traffic the upstream has not reported yet.
 	quotaShareRateSmoothing = 0.3
@@ -86,37 +86,22 @@ func (s *accountQuotaShare) limit() quotaShareLimit {
 	return quotaShareLimit{FiveHourPercent: s.FiveHourPercent, WeeklyPercent: s.WeeklyPercent}
 }
 
-func validQuotaSharePercent(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 100
-}
-
 func (s *accountQuotaShare) validate() error {
 	if s == nil {
 		return nil
 	}
-	if !validQuotaSharePercent(s.FiveHourPercent) || !validQuotaSharePercent(s.WeeklyPercent) {
-		return errors.New("quota share percentages must be between 0 and 100")
-	}
-	if s.limit().empty() && len(s.Clients) == 0 {
-		return errors.New("a quota share needs a 5-hour or weekly percentage")
-	}
-	if len(s.Clients) > quotaShareMaxClients {
-		return fmt.Errorf("a quota share allows at most %d client limits", quotaShareMaxClients)
-	}
+	clients := make(map[string]governance.ClientQuotaLimit, len(s.Clients))
 	for id, client := range s.Clients {
-		if id == "" || len(id) > 80 || strings.TrimSpace(id) != id {
-			return errors.New("invalid client credential in quota share")
-		}
-		if !validQuotaSharePercent(client.FiveHourPercent) || !validQuotaSharePercent(client.WeeklyPercent) || client.empty() {
-			return errors.New("client quota limits must be between 0 and 100 and set at least one window")
-		}
-		for _, window := range quotaShareWindows {
-			if parent := s.limit().percent(window); parent > 0 && client.percent(window) > parent {
-				return errors.New("a client quota limit cannot exceed the recipient's share")
-			}
+		clients[id] = governance.ClientQuotaLimit{
+			FiveHourPercent: client.FiveHourPercent,
+			WeeklyPercent:   client.WeeklyPercent,
 		}
 	}
-	return nil
+	return governance.ValidateQuotaShare(governance.QuotaShare{
+		FiveHourPercent: s.FiveHourPercent,
+		WeeklyPercent:   s.WeeklyPercent,
+		Clients:         clients,
+	})
 }
 
 func quotaShareProviderSupported(provider AccountType) bool {
