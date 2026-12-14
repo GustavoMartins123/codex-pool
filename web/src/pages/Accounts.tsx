@@ -1,4 +1,3 @@
-import { consumeResetCredit, deleteAccount, exportAccounts, importAccounts, mutateAccount, reloadAccounts, verifyAccount, verifyAllAccounts, type AccountVerifyResult } from "../api";
 import { PlanSharingControl } from "../components/PlanSharingControl";
 import { familyPlan, planLabel } from "../planDisplay";
 import { AccountContribution } from "../components/AccountContribution";
@@ -8,17 +7,17 @@ import { OwnedAccountOperatorAccess } from "../components/OperatorAccountAccess"
 import { QwenCreditBalance, QwenCreditManager } from "../components/QwenTokenPlan";
 import { WorkspaceLabelEditor } from "../components/WorkspaceLabelEditor";
 import { Sparkline } from "../charts";
-import { type AccountStats, type AdminAccount, type PoolStats, type Provider } from "../types";
-import { type AccountSort, type AccountSortKey, loadStoredAccountSort, nextAccountSort, parseAccountSort, sortAccounts, storeAccountSort } from "../accountSort";
-import { queryValue, updateURL } from "../navigation";
+import { type AccountStats, type AdminAccount, type PoolStats } from "../types";
+import { type AccountSortKey } from "../accountSort";
+import { updateURL } from "../navigation";
 import { zaiAccountHint, zaiAccountSummary, zaiCanRelogin } from "../zaiAccount";
-import { type AccountListEntry, type WorkspaceGroup, groupAccountsByWorkspace, loadCollapsedWorkspaces, loadWorkspaceGrouping, storeCollapsedWorkspaces, storeWorkspaceGrouping, summarizeWorkspace, workspaceColor, workspaceDisplayName } from "../workspaceGroups";
+import { type WorkspaceGroup, summarizeWorkspace, workspaceColor, workspaceDisplayName } from "../workspaceGroups";
 import { AccountQuotaWindows, AccountResetWindows, CodexBillingCycle, Instrument, QuotaFamilyBreakdown, ResetCreditExpirations, SignalSkeleton, WeeklyPace, accountThroughput, classNames, compact, focusedQuotaAccount, formatAPIValue, formatAdmission, formatReset, formatTokens, money, providerDisplay, accountEmailLabel } from "../ui";
-import { type ChangeEvent, type CSSProperties, type UIEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type UIEvent, useEffect, useLayoutEffect, useRef } from "react";
 
-const QUOTA_SHARE_PROVIDERS = new Set(["codex", "claude", "antigravity"]);
+import { QUOTA_SHARE_PROVIDERS, useAccountsViewModel, type AccountAction } from "./Accounts.viewmodel";
 
-type AccountAction = "enable" | "disable" | "resurrect" | "refresh" | "consume-reset" | "delete";
+
 
 const VERIFY_STATUS_LABELS: Record<string, string> = {
   healthy: "Access healthy",
@@ -47,28 +46,66 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
   operator?: boolean;
   canContribute?: boolean;
 }) {
-  const [selected, setSelected] = useState<string | null>(() => queryValue("account"));
-  const [query, setQuery] = useState("");
-  const [attentionOnly, setAttentionOnly] = useState(() => queryValue("accounts") === "attention");
-  const [sort, setSort] = useState<AccountSort | null>(() => parseAccountSort(queryValue("sort"), queryValue("dir")) ?? loadStoredAccountSort());
-  const [groupByWorkspace, setGroupByWorkspace] = useState(loadWorkspaceGrouping);
-  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState(loadCollapsedWorkspaces);
-  const [editingWorkspace, setEditingWorkspace] = useState<string | null>(null);
-  const [mobileInspector, setMobileInspector] = useState(() => window.matchMedia("(max-width: 1300px)").matches);
-  const [contributing, setContributing] = useState(false);
-  const [reloginAccountID, setReloginAccountID] = useState<string | null>(null);
-  const [reloginProvider, setReloginProvider] = useState<"codex" | "claude" | "antigravity" | "zai">("codex");
-  const [action, setAction] = useState<ArmedAccountAction>(null);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-  const [verifying, setVerifying] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [importing, setImporting] = useState(false);
   const importInput = useRef<HTMLInputElement | null>(null);
-  const [verifyResults, setVerifyResults] = useState<Record<string, AccountVerifyResult>>({});
   const inspectorRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const {
+    selected,
+    query,
+    attentionOnly,
+    sort,
+    groupByWorkspace,
+    collapsedWorkspaces,
+    editingWorkspace,
+    mobileInspector,
+    contributing,
+    reloginAccountID,
+    reloginProvider,
+    action,
+    busy,
+    message,
+    verifying,
+    exporting,
+    importing,
+    verifyResults,
+    setQuery,
+    setAttentionOnly,
+    setGroupByWorkspace,
+    setEditingWorkspace,
+    setContributing,
+    setReloginAccountID,
+    setReloginProvider,
+    selectAccount,
+    closeInspector,
+    toggleWorkspace,
+    setSort,
+    adminFor,
+    displayID,
+    filteredAccounts,
+    listEntries,
+    attentionCount,
+    selectedAdmin,
+    selectedAccount,
+    selectedVerificationURL,
+    selectedVerifyResult,
+    selectedVerifyLink,
+    canVerifyAll,
+    toggleAction,
+    perform,
+    reloadPool,
+    exportAccountList,
+    importAccountList,
+    verifyAccess,
+    verifyAll,
+    awaitVerification,
+    nextAccountSort,
+  } = useAccountsViewModel({
+    stats,
+    adminAccounts,
+    onAccountsChanged,
+    focusAccountTrigger: () => window.requestAnimationFrame(() => accountTriggerRef.current?.focus()),
+  });
   // Inspector scroll lives in memory only, per account, so a refresh or a switch between profiles keeps the reader's place.
   const inspectorScroll = useRef(new Map<string, number>());
   const rememberInspectorScroll = (event: UIEvent<HTMLElement>) => {
@@ -81,41 +118,6 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
     if (node.scrollTop !== saved) node.scrollTop = saved;
   });
 
-  const selectAccount = useCallback((accountID: string | null) => {
-    if (accountID === selected) return;
-    setSelected(accountID);
-    setAction(null);
-    setMessage(null);
-  }, [selected]);
-
-  const closeInspector = useCallback(() => {
-    updateURL({ account: null }, "replace");
-    selectAccount(null);
-    window.requestAnimationFrame(() => accountTriggerRef.current?.focus());
-  }, [selectAccount]);
-
-  useEffect(() => updateURL({ account: selected }, "replace"), [selected]);
-  useEffect(() => updateURL({ accounts: attentionOnly ? "attention" : null }, "replace"), [attentionOnly]);
-  useEffect(() => {
-    updateURL({ sort: sort?.key ?? null, dir: sort?.direction ?? null }, "replace");
-    storeAccountSort(sort);
-  }, [sort]);
-  useEffect(() => storeWorkspaceGrouping(groupByWorkspace), [groupByWorkspace]);
-  useEffect(() => storeCollapsedWorkspaces(collapsedWorkspaces), [collapsedWorkspaces]);
-  useEffect(() => {
-    const restoreAccountState = () => {
-      selectAccount(queryValue("account"));
-      setAttentionOnly(queryValue("accounts") === "attention");
-    };
-    window.addEventListener("popstate", restoreAccountState);
-    return () => window.removeEventListener("popstate", restoreAccountState);
-  }, [selectAccount]);
-  useEffect(() => {
-    const media = window.matchMedia("(max-width: 1300px)");
-    const update = () => setMobileInspector(media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
   useEffect(() => {
     if (!selected || !mobileInspector) return;
 
@@ -162,29 +164,6 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
   }, [closeInspector, mobileInspector, selected]);
 
   if (!stats) return <SignalSkeleton />;
-
-  const needsAttention = (account: AccountStats) => {
-    const quota = focusedQuotaAccount(account);
-    return account.status !== "healthy" || (quota.secondary_window_available && quota.secondary_window_used_pct >= 80);
-  };
-  const normalizedQuery = query.trim().toLowerCase();
-  const adminFor = (account: AccountStats) => adminAccounts.find((candidate) => candidate.public_id === account.id);
-  const displayID = (account: AccountStats) => adminFor(account)?.id ?? account.id;
-  const filteredAccounts = sortAccounts(stats.accounts.filter((account) => {
-    if (attentionOnly && !needsAttention(account)) return false;
-    if (!normalizedQuery) return true;
-    const provider = providerDisplay(account.type);
-    return [provider.label, account.type, account.plan_type, account.id, adminFor(account)?.workspace_name].some((value) => value?.toLowerCase().includes(normalizedQuery));
-  }), sort, displayID);
-  const listEntries: AccountListEntry[] = groupByWorkspace
-    ? groupAccountsByWorkspace(filteredAccounts, adminFor)
-    : filteredAccounts.map((account) => ({ kind: "account", account }));
-  const toggleWorkspace = (workspaceID: string) => setCollapsedWorkspaces((current) => {
-    const next = new Set(current);
-    if (next.has(workspaceID)) next.delete(workspaceID);
-    else next.add(workspaceID);
-    return next;
-  });
   const sortHeader = (key: AccountSortKey, label: string) => {
     const active = sort?.key === key;
     return (
@@ -192,7 +171,7 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
         type="button"
         className={classNames("sort-header", active && "active")}
         aria-label={`Sort by ${label.toLowerCase()}`}
-        onClick={() => setSort(nextAccountSort(sort, key))}
+        onClick={() => setSort(nextAccountSort(key))}
       >{label}<i aria-hidden="true">{active ? (sort.direction === "asc" ? "▲" : "▼") : "↕"}</i></button>
     );
   };
@@ -253,192 +232,6 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
       </section>
     );
   };
-  const attentionCount = stats.accounts.filter(needsAttention).length;
-  const selectedAdmin = adminAccounts.find((account) => account.id === selected) ?? null;
-  const selectedAccount = stats.accounts.find((account) => {
-    const adminMatch = adminAccounts.find((candidate) => candidate.public_id === account.id);
-    return (adminMatch?.id ?? account.id) === selected;
-  }) ?? null;
-  const selectedVerificationURL = selectedAdmin
-    ? safeVerificationURL(selectedAdmin.account_verification_url) || safeVerificationURL(selectedAdmin.verification_url)
-    : "";
-  const selectedVerifyResult = selectedAdmin ? verifyResults[selectedAdmin.id] : undefined;
-  const selectedVerifyLink = selectedVerifyResult
-    ? safeVerificationURL(selectedVerifyResult.appeal_url) || safeVerificationURL(selectedVerifyResult.verification_url)
-    : "";
-  const canVerifyAll = adminAccounts.some((account) => account.can_verify && account.can_manage);
-  const toggleAction: AccountAction | null = selectedAdmin ? selectedAdmin.disabled ? "enable" : "disable" : null;
-
-  // The reset is already spent once the request succeeds, so a failed list
-  // refresh must never read as a failed consume.
-  const consumeReset = async (accountID: string) => {
-    let result;
-    try {
-      result = await consumeResetCredit(accountID);
-    } catch (cause) {
-      setAction(null);
-      throw cause;
-    }
-    const spent = `${accountID} banked reset consumed${result.windows_reset > 0 ? ` · ${result.windows_reset} window${result.windows_reset === 1 ? "" : "s"} reset` : ""}`;
-    setAction(null);
-    if (result.refresh_error) {
-      setMessage({ tone: "success", text: `${spent} · usage numbers may be stale until the next refresh` });
-    } else {
-      setMessage({ tone: "success", text: spent });
-    }
-    try {
-      await onAccountsChanged();
-    } catch {
-      setMessage({ tone: "success", text: `${spent} · reload the pool to see the new numbers` });
-    }
-  };
-
-  const perform = async (nextAction: AccountAction) => {
-    if (!selectedAdmin) return;
-    if (!isArmedAccountAction(action, selectedAdmin.id, nextAction)) {
-      setAction({ accountID: selectedAdmin.id, kind: nextAction });
-      return;
-    }
-    setBusy(true);
-    try {
-      if (nextAction === "consume-reset") {
-        await consumeReset(selectedAdmin.id);
-        return;
-      }
-      if (nextAction === "delete") {
-        // The account is already gone once the request succeeds, so a failed
-        // list refresh must never read as a failed delete.
-        const result = await deleteAccount(selectedAdmin.id);
-        const deleted = `${selectedAdmin.id} deleted${result.partial_purge ? " · some stored usage could not be purged; check the server logs" : ""}`;
-        closeInspector();
-        setMessage({ tone: "success", text: deleted });
-        try {
-          await onAccountsChanged();
-        } catch {
-          setMessage({ tone: "success", text: `${deleted} · reload the pool to refresh the list` });
-        }
-        return;
-      }
-      await mutateAccount(selectedAdmin.id, nextAction);
-      setMessage({ tone: "success", text: `${selectedAdmin.id} ${nextAction} complete` });
-      setAction(null);
-      await onAccountsChanged();
-    } catch (cause) {
-      setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Action failed" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const reloadPool = async () => {
-    setBusy(true);
-    setMessage(null);
-    try {
-      await reloadAccounts();
-      await onAccountsChanged();
-      setMessage({ tone: "success", text: "Pool accounts reloaded" });
-    } catch (cause) {
-      setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Unable to reload pool accounts" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const exportAccountList = async () => {
-    setExporting(true);
-    setMessage(null);
-    try {
-      await exportAccounts();
-      setMessage({ tone: "success", text: "Account list exported. It is encrypted and holds no credential; only a pool with this pool's secret can open it." });
-    } catch (cause) {
-      setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Export failed" });
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const importAccountList = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    setImporting(true);
-    setMessage(null);
-    try {
-      const result = await importAccounts(file);
-      const summary = [`${result.imported.length} imported, waiting for sign-in`, `${result.skipped.length} already present`];
-      if (result.invalid.length > 0) summary.push(`${result.invalid.length} rejected`);
-      setMessage({ tone: result.invalid.length > 0 ? "error" : "success", text: summary.join(" · ") });
-      await onAccountsChanged().catch(() => {});
-    } catch (cause) {
-      setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Import failed" });
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const verifyAccess = async (accountID: string) => {
-    setVerifying(accountID);
-    try {
-      const result = await verifyAccount(accountID);
-      setVerifyResults((current) => ({ ...current, [accountID]: result }));
-      // The chip already reports the probe; a failed list refresh must not read as a failed check.
-      await onAccountsChanged().catch(() => {});
-    } catch (cause) {
-      setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Verification failed" });
-    } finally {
-      setVerifying(null);
-    }
-  };
-
-  // Google finishes an account verification in its own tab, often with just a
-  // fresh sign-in ("auth successful"), and nothing tells the pool. The account
-  // stays marked until a check succeeds, and idle accounts are never checked
-  // on their own, so check it again once the operator comes back to this tab.
-  const pendingVerification = useRef<string | null>(null);
-  const verifyAccessRef = useRef(verifyAccess);
-  verifyAccessRef.current = verifyAccess;
-  useEffect(() => {
-    const recheck = () => {
-      const accountID = pendingVerification.current;
-      if (!accountID || document.visibilityState === "hidden") return;
-      pendingVerification.current = null;
-      void verifyAccessRef.current(accountID);
-    };
-    window.addEventListener("focus", recheck);
-    document.addEventListener("visibilitychange", recheck);
-    return () => {
-      window.removeEventListener("focus", recheck);
-      document.removeEventListener("visibilitychange", recheck);
-    };
-  }, []);
-  const awaitVerification = (accountID: string, canVerify: boolean) => {
-    if (canVerify) pendingVerification.current = accountID;
-  };
-
-  const verifyAll = async () => {
-    setVerifying("all");
-    setMessage(null);
-    try {
-      const { accounts } = await verifyAllAccounts();
-      setVerifyResults((current) => {
-        const next = { ...current };
-        for (const result of accounts) next[result.account_id] = result;
-        return next;
-      });
-      const banned = accounts.filter((result) => result.status === "banned").length;
-      const healthy = accounts.filter((result) => result.status === "healthy").length;
-      setMessage({
-        tone: banned > 0 ? "error" : "success",
-        text: `${accounts.length} account${accounts.length === 1 ? "" : "s"} checked · ${healthy} healthy · ${banned} banned`,
-      });
-      await onAccountsChanged().catch(() => {});
-    } catch (cause) {
-      setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "Verification failed" });
-    } finally {
-      setVerifying(null);
-    }
-  };
-
   return (
     <div className="signal-view accounts-view">
       <div className="view-title account-title">
@@ -602,22 +395,4 @@ export function Accounts({ stats, adminAccounts, onAccountsChanged, operator = f
       {contributing && <AccountContribution reloginAccountID={reloginAccountID ?? undefined} reloginProvider={reloginProvider} onClose={() => setContributing(false)} onAdded={async () => { await onAccountsChanged(); setContributing(false); }} />}
     </div>
   );
-}
-
-
-// Google serves verification and appeal links from these hosts only; the
-// links carry continuation tokens, so anything off-list never reaches an href.
-const VERIFICATION_HOSTS = new Set(["accounts.google.com", "forms.gle", "docs.google.com"]);
-
-function safeVerificationURL(raw: string | undefined) {
-  if (!raw) return "";
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return "";
-    if (!VERIFICATION_HOSTS.has(parsed.hostname)) return "";
-    if (parsed.port && parsed.port !== "443") return "";
-    return parsed.toString();
-  } catch {
-    return "";
-  }
 }

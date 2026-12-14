@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"codex-pool-proxy/internal/codexrequest"
+	"codex-pool-proxy/internal/dispatch"
 	"codex-pool-proxy/internal/errclass"
 	"codex-pool-proxy/internal/httpwire"
 	"codex-pool-proxy/internal/logredact"
@@ -47,18 +48,7 @@ func (h *proxyHandler) dispatchProxyHTTP(
 	conversationID, requestedModel := response.conversationID, response.model
 	imageGenerationRequest := inputs.imageGeneration
 
-	attempts := h.cfg.maxAttempts
-	if attempts <= 0 {
-		attempts = 1
-	}
-	// Try at least all accounts of this type, up to configured max
-	if n := h.pool.countByType(accountType); n > attempts {
-		attempts = n
-	}
-	// But don't exceed total pool size
-	if n := h.pool.count(); n > 0 && attempts > n {
-		attempts = n
-	}
+	attempts := dispatch.AttemptBudget(h.cfg.maxAttempts, h.pool.countByType(accountType), h.pool.count())
 
 	// hardExclude holds restrictions that must survive every retry/fallback
 	// reset below (traffic-experiment account allowlist; policy and ownership
@@ -606,38 +596,46 @@ type proxyHTTPAccountRouting struct {
 
 func (h *proxyHandler) selectProxyHTTPAccount(options proxyHTTPAccountRouting, attempt int, cyberAccessRetry bool) routeSelection {
 	request := options.request
-	if options.imageGeneration && attempt == 1 {
-		if options.imageFanout {
-			acc := h.pool.selectRoute(routing.Request{
+	plan := dispatch.PlanSelection(dispatch.SelectionRequest{
+		ImageGeneration:  options.imageGeneration,
+		ImageFanout:      options.imageFanout,
+		Attempt:          attempt,
+		CyberAccessRetry: cyberAccessRetry,
+	})
+	for index, mode := range plan.Modes {
+		var acc *Account
+		switch mode {
+		case dispatch.SelectionImageFanout:
+			acc = h.pool.selectRoute(routing.Request{
 				Mode: routing.MatchImageFanout, Index: options.imageFanoutIndex, Exclude: request.Exclude,
 				RequiredPlan: request.RequiredPlan, ClientIP: request.ClientIP,
 			}).Account
-			if acc != nil {
-				return routeSelection{Policy: "balanced", Account: acc}
-			}
-		} else {
+		case dispatch.SelectionPreferredImage:
 			const preferredImageCodexAccountID = "neon"
-			acc := h.pool.selectRoute(routing.Request{
+			acc = h.pool.selectRoute(routing.Request{
 				Mode: routing.MatchAccountID, AccountID: preferredImageCodexAccountID, UserID: request.UserID,
 				Provider: request.Provider, RequiredPlan: request.RequiredPlan, ClientIP: request.ClientIP,
 			}).Account
-			if acc != nil {
-				if h.cfg.debug.Load() {
-					logger.Info("routing image generation request to codex account", "request_id", options.requestID, "account", acc.ID)
-				}
-				return routeSelection{Policy: "balanced", Account: acc}
+			if acc != nil && h.cfg.debug.Load() {
+				logger.Info("routing image generation request to codex account", "request_id", options.requestID, "account", acc.ID)
 			}
+		case dispatch.SelectionCyberAccess:
+			acc = h.pool.selectRoute(routing.Request{
+				Mode: routing.MatchCyberAccess, UserID: request.UserID, Exclude: request.Exclude,
+				Provider: request.Provider, RequiredPlan: request.RequiredPlan, ClientIP: request.ClientIP,
+			}).Account
+			if acc != nil && h.cfg.debug.Load() {
+				logger.Info("routing cyber_policy retry", "request_id", options.requestID, "provider", string(request.Provider), "account", acc.ID)
+			}
+		case dispatch.SelectionRegular:
+			return h.pool.selectRoute(request)
+		}
+		if acc != nil {
+			return routeSelection{Policy: "balanced", Account: acc}
+		}
+		if index == len(plan.Modes)-1 {
+			return routeSelection{Policy: "balanced"}
 		}
 	}
-	if cyberAccessRetry {
-		acc := h.pool.selectRoute(routing.Request{
-			Mode: routing.MatchCyberAccess, UserID: request.UserID, Exclude: request.Exclude,
-			Provider: request.Provider, RequiredPlan: request.RequiredPlan, ClientIP: request.ClientIP,
-		}).Account
-		if acc != nil && h.cfg.debug.Load() {
-			logger.Info("routing cyber_policy retry", "request_id", options.requestID, "provider", string(request.Provider), "account", acc.ID)
-		}
-		return routeSelection{Policy: "balanced", Account: acc}
-	}
-	return h.pool.selectRoute(request)
+	return routeSelection{Policy: "none"}
 }
