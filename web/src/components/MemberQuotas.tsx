@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { loadMemberQuotas, type MemberModelQuota, type MemberQuotaWindow } from "../api";
+import type { MemberQuotaWindow } from "../api";
 import { providerDisplay } from "../ui";
 import type { Provider } from "../types";
 import { ModelCompatibility } from "../components/ModelCompatibility";
+import { useMemberQuotasViewModel } from "./MemberQuotas.viewmodel";
 
 function QuotaWindow({ label, window, total }: { label: string; window: MemberQuotaWindow | null; total: number }) {
   return <div className="member-quota-window"><span>{label}</span>{window ? <>
@@ -13,42 +13,7 @@ function QuotaWindow({ label, window, total }: { label: string; window: MemberQu
 }
 
 export function MemberQuotas() {
-  const [models, setModels] = useState<MemberModelQuota[] | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [provider, setProvider] = useState("");
-  const request = useRef<AbortController | null>(null);
-  const version = useRef(0);
-  const refresh = useCallback(async () => {
-    const current = ++version.current;
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    // Previously authorized percentages disappear while permissions are rechecked.
-    setModels(null); setLoading(true); setError("");
-    try {
-      const result = await loadMemberQuotas(controller.signal);
-      if (current === version.current) setModels(result.models);
-    } catch (cause) {
-      if (current === version.current) setError(cause instanceof Error ? cause.message : "Unable to load quotas");
-    } finally {
-      if (current === version.current) { setLoading(false); request.current = null; }
-    }
-  }, []);
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible" && !request.current) void refresh(); }, 30_000);
-    const focus = () => { void refresh(); };
-    const visibility = () => {
-      if (document.visibilityState === "visible") void refresh();
-      else { version.current++; request.current?.abort(); request.current = null; setModels(null); }
-    };
-    window.addEventListener("focus", focus);
-    document.addEventListener("visibilitychange", visibility);
-    return () => { version.current++; request.current?.abort(); window.clearInterval(timer); window.removeEventListener("focus", focus); document.removeEventListener("visibilitychange", visibility); };
-  }, [refresh]);
-  const providers = [...new Set(models?.map(model => model.provider))];
-  const shown = models?.filter(model => !provider || model.provider === provider);
+  const { models, error, loading, provider, setProvider, providers, shown, refresh } = useMemberQuotasViewModel();
   return <section className="view-stack member-accounts" aria-labelledby="member-quota-heading">
     <header className="section-heading"><div><h2 id="member-quota-heading">Available quota</h2></div><button className="quiet-button" disabled={loading} onClick={() => void refresh()}>Refresh quotas</button></header>
     <p>Available quota for your permitted models. Percentages are averages across shared accounts that reported recent data. Models from the same provider may share quota; this is not a personal budget.</p>
