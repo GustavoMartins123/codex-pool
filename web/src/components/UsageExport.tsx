@@ -1,21 +1,7 @@
-import { useState } from "react";
-import { downloadUsageExport } from "../api";
+import { useUsageExportViewModel } from "./UsageExport.viewmodel";
 
 export function UsageExport({ scope, hours, principal }: { scope: "console" | "me"; hours: number; principal?: string }) {
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
-
-  const run = async (format: "csv" | "json") => {
-    setBusy(format);
-    setError("");
-    try {
-      await downloadUsageExport(scope, { hours, format, principal });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Export failed");
-    } finally {
-      setBusy("");
-    }
-  };
+  const { busy, error, run } = useUsageExportViewModel({ scope, hours, principal });
 
   return <div className="usage-export">
     <button type="button" className="quiet-button" disabled={Boolean(busy)} onClick={() => run("csv")}>{busy === "csv" ? "Exporting…" : "Export CSV"}</button>

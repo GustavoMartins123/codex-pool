@@ -1,37 +1,13 @@
-import { useEffect, useState } from "react";
-import { loadQwenTokenPlan, refreshQwenTokenPlan, saveQwenTokenPlan, type QwenTokenPlanConfig } from "../api";
+import { useState } from "react";
 import type { TokenPlanCredits } from "../types";
 import { Instrument } from "../ui";
 import { QwenLogin } from "./QwenLogin";
-
-export interface QwenTokenPlanDraft {
-  mode: "none" | "personal_manual" | "team_api" | "personal_cloud" | "personal_browser";
-  plan: string;
-  total: string;
-  remaining: string;
-  cycleStart: string;
-  cycleEnd: string;
-  accessKeyID: string;
-  accessKeySecret: string;
-  securityToken: string;
-  seatID: string;
-}
-
-export const emptyQwenTokenPlan = (): QwenTokenPlanDraft => ({ mode: "none", plan: "", total: "", remaining: "", cycleStart: "", cycleEnd: "", accessKeyID: "", accessKeySecret: "", securityToken: "", seatID: "" });
-
-export function qwenTokenPlanConfig(draft: QwenTokenPlanDraft): QwenTokenPlanConfig | null {
-  if (draft.mode === "none") return null;
-  if (draft.mode === "personal_browser" || draft.mode === "personal_cloud") throw new Error("Sign in to Alibaba Cloud to link automatic credit tracking.");
-  if (draft.mode === "team_api") {
-    if (!draft.accessKeyID.trim() || !draft.accessKeySecret.trim() || !draft.seatID.trim()) throw new Error("AccessKey ID, AccessKey secret and seat ID are required.");
-    return { mode: draft.mode, access_key_id: draft.accessKeyID.trim(), access_key_secret: draft.accessKeySecret.trim(), security_token: draft.securityToken.trim(), seat_id: draft.seatID.trim() };
-  }
-  const total = Number(draft.total), remaining = Number(draft.remaining);
-  const start = new Date(draft.cycleStart), end = new Date(draft.cycleEnd);
-  if (!draft.total.trim() || !draft.remaining.trim() || !Number.isFinite(total) || !Number.isFinite(remaining) || total <= 0 || remaining < 0 || remaining > total) throw new Error("Enter a positive credit allowance and a remaining balance between zero and the allowance.");
-  if (!Number.isFinite(start.valueOf()) || !Number.isFinite(end.valueOf()) || start.valueOf() > Date.now() || end.valueOf() <= Date.now() || end <= start) throw new Error("Enter the current subscription cycle start and end.");
-  return { mode: draft.mode, plan: draft.plan.trim(), total_credits: total, remaining_credits: remaining, cycle_start: start.toISOString(), cycle_end: end.toISOString() };
-}
+import {
+  emptyQwenTokenPlan,
+  useQwenCreditViewModel,
+  type QwenTokenPlanDraft,
+} from "./QwenTokenPlan.viewmodel";
+export { emptyQwenTokenPlan, qwenTokenPlanConfig, type QwenTokenPlanDraft } from "./QwenTokenPlan.viewmodel";
 
 export function QwenTokenPlanFields({ draft, onChange }: { draft: QwenTokenPlanDraft; onChange: (draft: QwenTokenPlanDraft) => void }) {
   const field = (key: keyof QwenTokenPlanDraft, value: string) => onChange({ ...draft, [key]: value });
@@ -92,41 +68,12 @@ export function QwenCreditManager({ id, onChanged }: { id: string; onChanged?: (
 }
 
 function QwenCreditForm({ id, onChanged }: { id: string; onChanged?: () => Promise<void> }) {
-  const [draft, setDraft] = useState(emptyQwenTokenPlan);
-  const [credits, setCredits] = useState<TokenPlanCredits | null>(null);
-  const [balanceError, setBalanceError] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(true);
-  const [loaded, setLoaded] = useState(false);
-  const [savedSource, setSavedSource] = useState<QwenTokenPlanConfig["mode"] | "none">("none");
-  useEffect(() => {
-    let active = true;
-    loadQwenTokenPlan(id).then(view => {
-      if (!active) return;
-      const plan = view.token_plan;
-      setDraft({ ...emptyQwenTokenPlan(), mode: plan?.mode ?? "none", plan: plan?.plan ?? "", total: plan?.mode === "personal_manual" ? String(plan.total_credits) : "", remaining: plan?.mode === "personal_manual" ? String(plan.remaining_credits ?? 0) : "", cycleStart: localDate(plan?.cycle_start), cycleEnd: localDate(plan?.cycle_end), seatID: plan?.seat_id ?? "" });
-      setCredits(view.credits); setBalanceError(view.error); setSavedSource(plan?.mode ?? "none"); setLoaded(true);
-    }).catch(cause => { if (active) setError(cause instanceof Error ? cause.message : "Could not load Token Plan credits"); }).finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
-  }, [id]);
-  const submit = async (refresh = false) => {
-    setBusy(true); setError("");
-    try {
-      const view = refresh ? await refreshQwenTokenPlan(id) : await saveQwenTokenPlan(id, qwenTokenPlanConfig(draft));
-      setCredits(view.credits); setBalanceError(view.error); setSavedSource(view.token_plan?.mode ?? "none");
-      setDraft(current => ({ ...current, accessKeyID: "", accessKeySecret: "", securityToken: "" }));
-      await onChanged?.();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update Token Plan credits"); if (refresh) { setCredits(null); setBalanceError("Automatic credit refresh failed."); } }
-    finally { setBusy(false); }
-  };
+  const { draft, credits, balanceError, error, busy, loaded, savedSource, setDraft, submit, reloadAfterLogin } = useQwenCreditViewModel(id, onChanged);
   return <form onSubmit={event => { event.preventDefault(); void submit(); }}>
     <QwenCreditBalance credits={credits} error={balanceError} />
     {loaded && <QwenTokenPlanFields draft={draft} onChange={setDraft} />}
     {loaded && (draft.mode === "personal_browser" || draft.mode === "personal_cloud") && <QwenLogin accountID={id} onLinked={async () => {
-      const view = await loadQwenTokenPlan(id);
-      setCredits(view.credits); setBalanceError(view.error); setSavedSource(view.token_plan?.mode ?? "none");
-      setDraft(current => ({ ...current, mode: view.token_plan?.mode ?? "none" }));
-      await onChanged?.();
+      await reloadAfterLogin();
     }} />}
     {error && <p role="alert">{error}</p>}
     {loaded && <div className="row-actions">{draft.mode !== "personal_browser" && draft.mode !== "personal_cloud" && <button type="submit" disabled={busy}>Save credit tracking</button>}{(savedSource === "team_api" || savedSource === "personal_cloud" || savedSource === "personal_browser") && <button type="button" disabled={busy} onClick={() => void submit(true)}>{savedSource === "team_api" ? "Refresh Team balance" : "Refresh Cloud balance"}</button>}</div>}

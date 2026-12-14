@@ -1,26 +1,10 @@
-import { useState } from "react";
-import { setAccountPlanSharing } from "../api";
+import { usePlanSharingControlViewModel } from "./PlanSharingControl.viewmodel";
 
 // PlanSharingControl records whether an Antigravity account's plan comes from
 // a Google One family subscription that another member pays for. Google
 // reports the family's plan for every member and does not say who pays.
 export function PlanSharingControl({ accountID, sharing, onChanged }: { accountID: string; sharing?: string; onChanged: () => Promise<void> }) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const family = sharing === "family";
-  const toggle = async () => {
-    if (saving) return;
-    setSaving(true);
-    setError("");
-    try {
-      await setAccountPlanSharing(accountID, family ? "" : "family");
-      await onChanged();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to save the plan sharing. Try again.");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const { family, saving, error, toggle } = usePlanSharingControlViewModel({ accountID, sharing, onChanged });
   return (
     <section className="inspector-plan-sharing" aria-label="Plan sharing">
       <label>
