@@ -4,58 +4,50 @@ import (
 	"strings"
 
 	"codex-pool-proxy/internal/requestjson"
+	"codex-pool-proxy/internal/routing"
 )
 
-type providerModelRoute struct {
-	accountType AccountType
-	matches     func(string) bool
-	canonical   func(string) string
-	rewrite     func([]byte, string) []byte
-	discover    bool
-}
+type providerModelRoute = routing.ModelRoute
 
-func (route providerModelRoute) modelID(model string) string {
-	if route.canonical == nil {
-		return model
-	}
-	return route.canonical(model)
-}
+const resolvedProviderRouteKey = "\x00resolved-provider"
 
 func configuredModelRoutes() (buffered, streamed []providerModelRoute) {
 	qwen := providerModelRoute{
-		accountType: AccountTypeQwen, matches: isQwenModel, canonical: strings.TrimSpace,
-		rewrite: requestjson.RewriteModel, discover: true,
+		Provider: string(AccountTypeQwen), Match: isQwenModel, Canonical: strings.TrimSpace,
+		Rewrite: requestjson.RewriteModel, Discover: true,
 	}
 	claude := providerModelRoute{
-		accountType: AccountTypeClaude, matches: isClaudeModel,
-		canonical: claudeCanonicalModel, rewrite: requestjson.RewriteModel,
+		Provider: string(AccountTypeClaude), Match: isClaudeModel,
+		Canonical: claudeCanonicalModel, Rewrite: requestjson.RewriteModel,
 	}
-	kimi := providerModelRoute{accountType: AccountTypeKimi, matches: isKimiModel}
+	kimi := providerModelRoute{Provider: string(AccountTypeKimi), Match: isKimiModel}
 	minimax := providerModelRoute{
-		accountType: AccountTypeMinimax, matches: isMinimaxModel,
-		canonical: minimaxCanonicalModel, rewrite: requestjson.RewriteModel,
+		Provider: string(AccountTypeMinimax), Match: isMinimaxModel,
+		Canonical: minimaxCanonicalModel, Rewrite: requestjson.RewriteModel,
 	}
 	zai := providerModelRoute{
-		accountType: AccountTypeZAI, matches: isZAIModel,
-		canonical: zaiCanonicalModel, rewrite: requestjson.RewriteModel,
+		Provider: string(AccountTypeZAI), Match: isZAIModel,
+		Canonical: zaiCanonicalModel, Rewrite: requestjson.RewriteModel,
 	}
 	xiaomi := providerModelRoute{
-		accountType: AccountTypeXiaomi, matches: isXiaomiModel,
-		canonical: xiaomiCanonicalModel, rewrite: requestjson.RewriteModel,
+		Provider: string(AccountTypeXiaomi), Match: isXiaomiModel,
+		Canonical: xiaomiCanonicalModel, Rewrite: requestjson.RewriteModel,
 	}
 	grok := providerModelRoute{
-		accountType: AccountTypeGrok, matches: isGrokModel,
-		canonical: grokCanonicalModel, rewrite: rewriteAndSanitizeGrokRequestBody,
+		Provider: string(AccountTypeGrok), Match: isGrokModel,
+		Canonical: grokCanonicalModel, Rewrite: rewriteAndSanitizeGrokRequestBody,
 	}
 	adverserial := providerModelRoute{
-		accountType: AccountTypeAdverserial, matches: isAdverserialModel, rewrite: rewriteAndClampAdverserialRequestBody,
+		Provider: string(AccountTypeAdverserial), Match: isAdverserialModel,
+		Rewrite: rewriteAndClampAdverserialRequestBody,
 	}
 	opencodeGo := providerModelRoute{
-		accountType: AccountTypeOpencodeGo, matches: isOpencodeGoModel, rewrite: opencodeGoUpstreamBody,
+		Provider: string(AccountTypeOpencodeGo), Match: isOpencodeGoModel,
+		Rewrite: opencodeGoUpstreamBody,
 	}
 	opencodeGoStreamed := opencodeGo
-	opencodeGoStreamed.canonical = opencodeGoStreamCanonicalModel
-	codex := providerModelRoute{accountType: AccountTypeCodex, matches: isOpenAIModel}
+	opencodeGoStreamed.Canonical = opencodeGoStreamCanonicalModel
+	codex := providerModelRoute{Provider: string(AccountTypeCodex), Match: isOpenAIModel}
 
 	buffered = []providerModelRoute{qwen, kimi, minimax, zai, xiaomi, adverserial, grok, opencodeGo, codex, claude}
 	streamed = []providerModelRoute{qwen, claude, kimi, minimax, zai, xiaomi, grok, adverserial, opencodeGoStreamed}
@@ -63,49 +55,68 @@ func configuredModelRoutes() (buffered, streamed []providerModelRoute) {
 }
 
 func (r *ProviderRegistry) resolveBufferedModel(pool *poolState, model string, body []byte) (ProviderDriver, []byte) {
-	if provider, canonical, ok := r.ResolveModel(model); ok {
-		return provider, requestjson.RewriteModel(body, canonical)
-	}
-	for _, route := range r.bufferedModelRoutes {
-		if !route.matches(model) {
-			continue
-		}
-		provider := r.ForType(route.accountType)
-		if provider == nil || route.rewrite == nil {
-			return provider, nil
-		}
-		canonical := route.modelID(model)
-		if pool != nil && route.discover {
-			if discovered, ok := pool.discoveredCanonicalModel(route.accountType, model); ok {
-				canonical = discovered
+	var resolvedProvider ProviderDriver
+	decision := routing.ResolveBufferedModel(model, body, r.bufferedModelRoutes,
+		func(model string) (string, string, bool) {
+			provider, canonical, ok := r.ResolveModel(model)
+			if !ok {
+				return "", "", false
 			}
-		}
-		return provider, route.rewrite(body, canonical)
+			resolvedProvider = provider
+			return resolvedProviderRouteKey, canonical, true
+		},
+		requestjson.RewriteModel,
+		func(provider, model string) (string, bool) {
+			if pool == nil {
+				return "", false
+			}
+			return pool.discoveredCanonicalModel(AccountType(provider), model)
+		})
+	if !decision.Matched {
+		return nil, nil
 	}
-	return nil, nil
+	if decision.Provider == resolvedProviderRouteKey {
+		return resolvedProvider, decision.Body
+	}
+	if decision.Provider == "" {
+		return nil, nil
+	}
+	provider := r.ForType(AccountType(decision.Provider))
+	if provider == nil {
+		return nil, nil
+	}
+	return provider, decision.Body
 }
 
 func (r *ProviderRegistry) resolveStreamedModel(pool *poolState, model string) (ProviderDriver, string) {
-	if provider, canonical, ok := r.ResolveModel(model); ok {
-		return provider, canonical
+	var resolvedProvider ProviderDriver
+	decision := routing.ResolveStreamedModel(model, r.streamedModelRoutes,
+		func(model string) (string, string, bool) {
+			provider, canonical, ok := r.ResolveModel(model)
+			if !ok {
+				return "", "", false
+			}
+			resolvedProvider = provider
+			return resolvedProviderRouteKey, canonical, true
+		},
+		func(provider, model string) (string, bool) {
+			if pool == nil {
+				return "", false
+			}
+			return pool.discoveredCanonicalModel(AccountType(provider), model)
+		})
+	if !decision.Matched {
+		return nil, model
 	}
-	for _, route := range r.streamedModelRoutes {
-		var canonical string
-		var discovered bool
-		if pool != nil {
-			canonical, discovered = pool.discoveredCanonicalModel(route.accountType, model)
-		}
-		if !discovered && !route.matches(model) {
-			continue
-		}
-		provider := r.ForType(route.accountType)
-		if provider == nil {
-			return nil, model
-		}
-		if !discovered {
-			canonical = route.modelID(model)
-		}
-		return provider, canonical
+	if decision.Provider == resolvedProviderRouteKey {
+		return resolvedProvider, decision.CanonicalModel
 	}
-	return nil, model
+	if decision.Provider == "" {
+		return nil, model
+	}
+	provider := r.ForType(AccountType(decision.Provider))
+	if provider == nil {
+		return nil, model
+	}
+	return provider, decision.CanonicalModel
 }
