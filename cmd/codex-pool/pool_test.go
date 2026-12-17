@@ -207,6 +207,26 @@ func TestCandidateUnpinsRateLimitedCodexAccount(t *testing.T) {
 	}
 }
 
+func TestCodexTeamPreferredOverPlusTier(t *testing.T) {
+	for _, plan := range []string{"team", "TEAM", " Team ", "team_basic"} {
+		if got := accountTier(AccountTypeCodex, plan); got != 2 {
+			t.Fatalf("accountTier(codex, %q) = %d, want 2", plan, got)
+		}
+	}
+	if got := accountTier(AccountTypeCodex, "plus"); got != 3 {
+		t.Fatalf("accountTier(codex, %q) = %d, want 3", "plus", got)
+	}
+
+	team := &Account{ID: "team", Type: AccountTypeCodex, PlanType: "team", Usage: UsageSnapshot{PrimaryUsedPercent: 0.6, SecondaryUsedPercent: 0.6}}
+	plus := &Account{ID: "plus", Type: AccountTypeCodex, PlanType: "plus", Usage: UsageSnapshot{PrimaryUsedPercent: 0.05, SecondaryUsedPercent: 0.05}}
+	p := newPoolState([]*Account{plus, team}, false)
+
+	got := p.selectRoute(routing.Request{Profile: string(RoutingLegacy), Provider: string(AccountTypeCodex)}).Account
+	if got == nil || got.ID != "team" {
+		t.Fatalf("expected team account to outrank plus regardless of score, got %+v", got)
+	}
+}
+
 func TestCandidateRequiredPlanFiltersAccounts(t *testing.T) {
 	plus := &Account{ID: "plus", Type: AccountTypeCodex, PlanType: "plus", Usage: UsageSnapshot{PrimaryUsedPercent: 0.1}}
 	pro := &Account{ID: "pro", Type: AccountTypeCodex, PlanType: "pro", Usage: UsageSnapshot{PrimaryUsedPercent: 0.2}}
