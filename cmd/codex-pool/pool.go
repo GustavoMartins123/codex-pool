@@ -313,7 +313,7 @@ func (p *poolState) count() int {
 
 // accountTier returns the preference tier for an account (1 = best, 2 = mid, 3 = last resort).
 // Claude: tier 1 = max/team/max_team, tier 2 = unknown/other, tier 3 = pro
-// Codex: tier 1 = pro/promax/prolite, tier 2 = everything else
+// Codex: tier 1 = pro/promax/prolite, tier 2 = team, tier 3 = everything else (plus/free/unknown)
 // Gemini: tier 1 = ultra, tier 2 = everything else
 func accountTier(accType AccountType, planType string) int {
 	switch accType {
@@ -331,7 +331,10 @@ func accountTier(accType AccountType, planType string) int {
 		if isCodexProAccessPlan(planType) {
 			return 1
 		}
-		return 2
+		if codexAccountTier(planType) == AccountTierTeamBasic {
+			return 2
+		}
+		return 3
 	case AccountTypeGemini, AccountTypeAntigravity:
 		plan := strings.ToLower(strings.TrimSpace(planType))
 		if strings.Contains(plan, "ultra") || strings.Contains(plan, "pro") || strings.Contains(plan, "paid") {
