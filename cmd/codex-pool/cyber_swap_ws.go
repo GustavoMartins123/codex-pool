@@ -1262,7 +1262,7 @@ const maxCodexCapacitySwaps = 3
 
 // codexCapacitySwapDelay is how long a turn refused for lack of model
 // capacity waits before it is replayed on another account.
-var codexCapacitySwapDelay = 2 * time.Minute
+var codexCapacitySwapDelay = time.Minute
 
 // isCodexCapacityError matches the upstream error frame sent when the
 // requested model has no capacity ("Our servers are currently
