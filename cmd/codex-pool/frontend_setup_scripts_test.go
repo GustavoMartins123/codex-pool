@@ -934,24 +934,24 @@ func TestServeAntigravitySetupScript_Bash(t *testing.T) {
 	body := rr.Body.String()
 	for _, want := range []string{
 		"AIzaSy-pool-",
-		`export GEMINI_API_KEY="AIzaSy-pool-`,
-		`export GOOGLE_GEMINI_BASE_URL="http://example.com"`,
-		`"modelProvider": "gemini"`,
-		".gemini/antigravity-cli",
+		`export AGY_LLM_GATEWAY_URL="$BASE_URL"`,
+		`export AGY_LLM_GATEWAY_API_KEY="$API_KEY"`,
+		`export AGY_LLM_GATEWAY_HEADERS="$GATEWAY_HEADER: antigravity"`,
+		`data["modelProvider"] = None`,
 		"# >>> Antigravity Pool Configuration >>>",
 		"# <<< Antigravity Pool Configuration <<<",
 		"command -v agy",
 		"https://antigravity.google/cli/install.sh",
-		"python3",
-		"node",
-		"tmp_fd, tmp = tempfile.mkstemp",
-		"os.fsync(handle.fileno())",
-		"os.replace(tmp, path)",
-		"fs.fsyncSync(fd)",
-		"fs.renameSync(tmp,p)",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected Antigravity bash setup to contain %q, got:\n%s", want, body)
+		}
+	}
+	// API key mode lists the CLI's built-in models, so the setup must not
+	// select it nor leak a pool key into GEMINI_API_KEY.
+	for _, unwanted := range []string{"export GEMINI_API_KEY=", "export GOOGLE_GEMINI_BASE_URL=", `data["modelProvider"] = "gemini"`} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("Antigravity bash setup must not contain %q, got:\n%s", unwanted, body)
 		}
 	}
 
@@ -999,7 +999,7 @@ func TestServeAntigravitySetupScript_BashIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	settingsFile := filepath.Join(settingsDir, "settings.json")
-	if err := os.WriteFile(settingsFile, []byte("{\n  \"theme\": \"dark\"\n}\n"), 0o600); err != nil {
+	if err := os.WriteFile(settingsFile, []byte("{\n  \"modelProvider\": \"gemini\",\n  \"theme\": \"dark\"\n}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1017,8 +1017,9 @@ func TestServeAntigravitySetupScript_BashIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	settingsText := string(settings)
-	if !strings.Contains(settingsText, `"modelProvider": "gemini"`) || !strings.Contains(settingsText, `"theme": "dark"`) {
-		t.Fatalf("settings.json must keep existing keys and select gemini:\n%s", settingsText)
+	// modelProvider=gemini makes the CLI refuse to start without GEMINI_API_KEY.
+	if !strings.Contains(settingsText, `"modelProvider": null`) || !strings.Contains(settingsText, `"theme": "dark"`) {
+		t.Fatalf("settings.json must keep existing keys and clear modelProvider:\n%s", settingsText)
 	}
 	if count := strings.Count(settingsText, "modelProvider"); count != 1 {
 		t.Fatalf("modelProvider count = %d, want 1:\n%s", count, settingsText)
@@ -1038,7 +1039,7 @@ func TestServeAntigravitySetupScript_BashIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 		profileText := string(profileBytes)
-		if !strings.Contains(profileText, `export GEMINI_API_KEY="AIzaSy-pool-`) || !strings.Contains(profileText, `export GOOGLE_GEMINI_BASE_URL="http://example.com"`) {
+		if !strings.Contains(profileText, `export AGY_LLM_GATEWAY_API_KEY="AIzaSy-pool-`) || !strings.Contains(profileText, `export AGY_LLM_GATEWAY_URL="http://example.com"`) {
 			t.Fatalf("%s missing pool env exports:\n%s", profileName, profileText)
 		}
 		if count := strings.Count(profileText, "# >>> Antigravity Pool Configuration >>>"); count != 1 {
@@ -1053,7 +1054,7 @@ func TestServeAntigravitySetupScript_BashIdempotent(t *testing.T) {
 	}
 }
 
-func TestServeAntigravitySetupScript_BashInvalidSettingsAborts(t *testing.T) {
+func TestServeAntigravitySetupScript_BashInvalidSettingsWarns(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bash script semantics are verified on Linux and CI")
 	}
@@ -1083,7 +1084,7 @@ func TestServeAntigravitySetupScript_BashInvalidSettingsAborts(t *testing.T) {
 		t.Fatal(err)
 	}
 	settingsFile := filepath.Join(settingsDir, "settings.json")
-	broken := "{\n  \"theme\": \"dark\"\n"
+	broken := "{\n  \"modelProvider\": \"gemini\",\n  \"theme\": \"dark\"\n"
 	if err := os.WriteFile(settingsFile, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1092,19 +1093,20 @@ func TestServeAntigravitySetupScript_BashInvalidSettingsAborts(t *testing.T) {
 	cmd.Stdin = strings.NewReader(rr.Body.String())
 	cmd.Env = append(os.Environ(), "HOME="+home, "SHELL=/bin/bash")
 	output, err := cmd.CombinedOutput()
-	if err == nil {
-		t.Fatalf("installer must abort on invalid settings.json:\n%s", output)
+	if err != nil {
+		t.Fatalf("run installer: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "A copy was saved as") {
-		t.Fatalf("installer must point at the settings.json backup:\n%s", output)
+	// The env vars install anyway; the user is told what to fix by hand.
+	if !strings.Contains(string(output), "Remove \"modelProvider\" from") || !strings.Contains(string(output), "A copy was saved as") {
+		t.Fatalf("installer must point at the manual fix and the settings.json backup:\n%s", output)
 	}
 
-	// The original file survives via backup, and profiles are left untouched.
+	// The original file survives via backup, unmodified.
 	current, readErr := os.ReadFile(settingsFile)
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if !strings.Contains(string(current), `"theme": "dark"`) || strings.Contains(string(current), "modelProvider") {
+	if string(current) != broken {
 		t.Fatalf("broken settings.json was modified in place:\n%s", current)
 	}
 	backups, globErr := filepath.Glob(settingsFile + ".bak.*")
@@ -1112,8 +1114,8 @@ func TestServeAntigravitySetupScript_BashInvalidSettingsAborts(t *testing.T) {
 		t.Fatalf("expected one backup of the broken file, got %v (err=%v)", backups, globErr)
 	}
 	bashrc := string(mustReadFile(t, filepath.Join(home, ".bashrc")))
-	if strings.Contains(bashrc, "Antigravity Pool Configuration") {
-		t.Fatalf("profile was modified before settings.json aborted:\n%s", bashrc)
+	if !strings.Contains(bashrc, "export AGY_LLM_GATEWAY_URL=") {
+		t.Fatalf("profile did not receive the pool block:\n%s", bashrc)
 	}
 }
 
@@ -1126,7 +1128,7 @@ func mustReadFile(t *testing.T, path string) []byte {
 	return data
 }
 
-func TestServeAntigravitySetupScript_BashNullProvider(t *testing.T) {
+func TestServeAntigravitySetupScript_BashClearsLegacyProvider(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bash script semantics are verified on Linux and CI")
 	}
@@ -1156,9 +1158,9 @@ func TestServeAntigravitySetupScript_BashNullProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	settingsFile := filepath.Join(settingsDir, "settings.json")
-	// A text-match edit reports success on modelProvider=null without fixing
-	// it; the parser-based edit must set the string value.
-	if err := os.WriteFile(settingsFile, []byte("{\n  \"modelProvider\": null,\n  \"theme\": \"dark\"\n}\n"), 0o600); err != nil {
+	// An earlier pool setup wrote modelProvider=gemini; the parser-based edit
+	// must clear it without touching the other keys.
+	if err := os.WriteFile(settingsFile, []byte("{\n  \"modelProvider\": \"gemini\",\n  \"theme\": \"dark\"\n}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1170,11 +1172,11 @@ func TestServeAntigravitySetupScript_BashNullProvider(t *testing.T) {
 	}
 
 	settingsText := string(mustReadFile(t, settingsFile))
-	if !strings.Contains(settingsText, `"modelProvider": "gemini"`) {
-		t.Fatalf("modelProvider=null was not replaced by the parser edit:\n%s", settingsText)
+	if !strings.Contains(settingsText, `"modelProvider": null`) || strings.Contains(settingsText, `"modelProvider": "gemini"`) {
+		t.Fatalf("legacy modelProvider=gemini was not cleared by the parser edit:\n%s", settingsText)
 	}
-	if strings.Contains(settingsText, "modelProvider\": null") || !strings.Contains(settingsText, `"theme": "dark"`) {
-		t.Fatalf("parser edit lost or kept the wrong value:\n%s", settingsText)
+	if !strings.Contains(settingsText, `"theme": "dark"`) {
+		t.Fatalf("parser edit lost the other settings:\n%s", settingsText)
 	}
 }
 
@@ -1199,24 +1201,30 @@ func TestServeAntigravitySetupScript_PowerShell(t *testing.T) {
 	}
 	body := rr.Body.String()
 	for _, want := range []string{
-		"$env:GEMINI_API_KEY",
-		"$env:GOOGLE_GEMINI_BASE_URL",
+		"$env:AGY_LLM_GATEWAY_URL",
+		"$env:AGY_LLM_GATEWAY_API_KEY",
+		"$env:AGY_LLM_GATEWAY_HEADERS",
 		"AIzaSy-pool-",
 		".gemini\\antigravity-cli",
-		"ConvertFrom-Json",
-		"Add-Member -NotePropertyName modelProvider",
-		"[Environment]::SetEnvironmentVariable('GEMINI_API_KEY', $ApiKey, 'User')",
-		"[Environment]::SetEnvironmentVariable('GOOGLE_GEMINI_BASE_URL', $BaseUrl, 'User')",
+		"$settings.modelProvider = $null",
 		"Copy-Item $settingsPath $backup",
 		"Set-Utf8NoBomAtomic -Path $settingsPath -Value $json",
 		"[System.IO.File]::Replace($tmp, $Path, $null)",
 		"$stream.Flush($true)",
+		"[Environment]::SetEnvironmentVariable('AGY_LLM_GATEWAY_URL', $BaseUrl, 'User')",
+		"[Environment]::SetEnvironmentVariable('AGY_LLM_GATEWAY_API_KEY', $ApiKey, 'User')",
+		"[Environment]::SetEnvironmentVariable('AGY_LLM_GATEWAY_HEADERS', $GatewayHeaders, 'User')",
 		"Get-Command agy -ErrorAction SilentlyContinue",
 		"https://antigravity.google/cli/install.ps1",
 		"# >>> Antigravity Pool Configuration >>>",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected PowerShell script to contain %q, got:\n%s", want, body)
+		}
+	}
+	for _, unwanted := range []string{"$env:GEMINI_API_KEY", "'GEMINI_API_KEY',", "'GOOGLE_GEMINI_BASE_URL',", "modelProvider = 'gemini'"} {
+		if strings.Contains(body, unwanted) {
+			t.Fatalf("PowerShell script must not contain %q, got:\n%s", unwanted, body)
 		}
 	}
 	if strings.Contains(body, "`") {
@@ -1244,9 +1252,10 @@ func TestServeAntigravitySettingsConfig(t *testing.T) {
 	for _, want := range []string{
 		`"api_key":"AIzaSy-pool-`,
 		`"base_url":"http://example.com"`,
-		`"modelProvider":"gemini"`,
-		`"GEMINI_API_KEY":"AIzaSy-pool-`,
-		`"GOOGLE_GEMINI_BASE_URL":"http://example.com"`,
+		`"AGY_LLM_GATEWAY_URL":"http://example.com"`,
+		`"AGY_LLM_GATEWAY_API_KEY":"AIzaSy-pool-`,
+		`"AGY_LLM_GATEWAY_HEADERS":"X-Pool-Client: antigravity"`,
+		`"settings":{"modelProvider":null}`,
 		`"settings_file":"~/.gemini/antigravity-cli/settings.json"`,
 	} {
 		if !strings.Contains(body, want) {
