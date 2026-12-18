@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -607,6 +608,7 @@ func TestAntigravityGatewayModeChain(t *testing.T) {
 	var mu sync.Mutex
 	upstreamCalls := make(map[string]int)
 	upstreamModels := make(map[string]bool)
+	var upstreamHeaders []http.Header
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var envelope struct {
 			Model string `json:"model"`
@@ -615,6 +617,7 @@ func TestAntigravityGatewayModeChain(t *testing.T) {
 		mu.Lock()
 		upstreamCalls[r.URL.Path]++
 		upstreamModels[envelope.Model] = true
+		upstreamHeaders = append(upstreamHeaders, r.Header.Clone())
 		mu.Unlock()
 		if r.URL.Path == "/v1internal:countTokens" {
 			w.Header().Set("Content-Type", "application/json")
@@ -686,6 +689,27 @@ func TestAntigravityGatewayModeChain(t *testing.T) {
 		return resp.StatusCode, string(got)
 	}
 
+	// X-Pool-Client routes inside the pool only: Google sees just the headers
+	// the pool puts on its own request. The caller holds mu.
+	assertUpstreamCarriesNoPoolHeaders := func(stage string) {
+		t.Helper()
+		names := make(map[string]bool)
+		for _, header := range upstreamHeaders {
+			for name, values := range header {
+				names[name] = true
+				if strings.HasPrefix(strings.ToLower(name), "x-pool-") {
+					t.Fatalf("%s: %s reached the upstream", stage, name)
+				}
+				for _, value := range values {
+					if strings.Contains(value, apiKey) {
+						t.Fatalf("%s: header %s carried the pool key upstream", stage, name)
+					}
+				}
+			}
+		}
+		t.Logf("%s: upstream headers %v", stage, slices.Sorted(maps.Keys(names)))
+	}
+
 	status, catalog := do(http.MethodGet, "/v1beta/models?pageSize=1000", apiKey, true, "")
 	if status != http.StatusOK {
 		t.Fatalf("gateway GET /v1beta/models status = %d body=%s", status, catalog)
@@ -718,6 +742,7 @@ func TestAntigravityGatewayModeChain(t *testing.T) {
 	if upstreamCalls["/v1internal:streamGenerateContent"] != 1 || upstreamModels["claude-opus-5-5"] != true {
 		t.Fatalf("upstream calls = %v models = %v, want one Antigravity call for claude-opus-5-5", upstreamCalls, upstreamModels)
 	}
+	assertUpstreamCarriesNoPoolHeaders("http")
 	mu.Unlock()
 
 	t.Run("installed CLI", func(t *testing.T) {
@@ -744,7 +769,7 @@ func TestAntigravityGatewayModeChain(t *testing.T) {
 			"AGY_LLM_GATEWAY_HEADERS="+antigravityGatewayHeader+": antigravity",
 		)
 		mu.Lock()
-		upstreamCalls, upstreamModels = map[string]int{}, map[string]bool{}
+		upstreamCalls, upstreamModels, upstreamHeaders = map[string]int{}, map[string]bool{}, nil
 		mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -768,5 +793,6 @@ func TestAntigravityGatewayModeChain(t *testing.T) {
 				t.Fatalf("agy request left the Antigravity upstream: %s", path)
 			}
 		}
+		assertUpstreamCarriesNoPoolHeaders("installed CLI")
 	})
 }
