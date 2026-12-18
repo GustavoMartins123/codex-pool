@@ -2,6 +2,46 @@
 
 Formato por fase do roadmap (`codex-pool-roadmap.md`, local). Datas em UTC.
 
+## 2026-12-18 — Antigravity: o CLI passa a listar o catálogo do pool (gateway mode) e par 1.6.0
+
+O `agy` configurado pelo pool mostrava modelos que as contas não têm e não
+via os novos. O setup o colocava em Gemini API key mode, em que o CLI lista
+os próprios modelos embutidos e nunca pergunta ao pool. Agora o setup o coloca
+em gateway mode, e o pool responde a esse cliente com o seu catálogo
+Antigravity.
+[docs/antigravity-client-parity.md](docs/antigravity-client-parity.md)
+descreve os dois modos.
+
+### Cliente (`agy`)
+- O setup exporta `AGY_LLM_GATEWAY_URL`, `AGY_LLM_GATEWAY_API_KEY` e
+  `AGY_LLM_GATEWAY_HEADERS` (`X-Pool-Client: antigravity`) em todos os caminhos:
+  `agy-pool`, o comando do Windows e os scripts bash e PowerShell. A chave do
+  pool vai como Bearer token.
+- Com `modelProvider` em `settings.json` e sem `GEMINI_API_KEY`, o `agy` 1.6.0
+  recusa iniciar mesmo em gateway mode, e `--settings` faz merge sobre o
+  `settings.json` em vez de substituí-lo. Os setups gravam `modelProvider: null`
+  no `settings.json` (o setup antigo gravava `"gemini"`), e o `agy-pool` passa o
+  mesmo valor por `--settings`.
+- Quem já usava o setup antigo roda o comando da página Setup de novo para
+  migrar. Até lá o `agy-pool` fica em API key mode, que o pool continua
+  aceitando.
+
+### Pool
+- `/v1beta/models` com `X-Pool-Client: antigravity` devolve só o catálogo
+  Antigravity: os `recommended` primeiro, depois os modelos Gemini, depois os
+  Claude. O `agy` usa o primeiro da lista como default. Sem o header a resposta
+  não muda.
+- Um modelo desse catálogo, em pedido com o header, vai para as contas
+  Antigravity mesmo quando o nome pertence a outro provider (`claude-opus-5-5`
+  iria para o provider Claude pelo nome).
+- `Authorization: Bearer <chave gemini do pool>` agora autentica como
+  `gemini_api_key`, além de `x-goog-api-key` e `?key=`.
+
+### Identidade
+- O par fixado de versão e changelist do CLI passa a ser `1.6.0` / `1046865824`,
+  lidos do binário da publicação do manifest. A comparação de tráfego com o CLI
+  1.6.0 (passo 3 do procedimento de troca de versão) ainda não foi refeita.
+
 ## 2026-12-08 — Antigravity: paridade com o CLI 1.5.26 e estado de sessão persistente
 
 Uma captura do CLI oficial (`agy` 1.5.26) mostrou onde o tráfego do pool para

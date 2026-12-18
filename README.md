@@ -184,11 +184,13 @@ export ANTHROPIC_API_KEY="pool"
 export CODE_ASSIST_ENDPOINT="http://127.0.0.1:8989"
 ```
 
-**Antigravity CLI** (`agy`): install with `curl -fsSL https://antigravity.google/cli/install.sh | bash` (Windows: `irm https://antigravity.google/cli/install.ps1 | iex`). The setup script selects Gemini API key mode in `~/.gemini/antigravity-cli/settings.json` (`modelProvider: "gemini"`) and exports the pool key, so requests hit `/v1beta/` with `x-goog-api-key` authentication:
+**Antigravity CLI** (`agy`): install with `curl -fsSL https://antigravity.google/cli/install.sh | bash` (Windows: `irm https://antigravity.google/cli/install.ps1 | iex`). The setup script puts the CLI in gateway mode, which is what makes it list the pool's Antigravity models, and exports:
 ```bash
-export GEMINI_API_KEY="AIzaSy-pool-..."
-export GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:8989"
+export AGY_LLM_GATEWAY_URL="http://127.0.0.1:8989"
+export AGY_LLM_GATEWAY_API_KEY="AIzaSy-pool-..."
+export AGY_LLM_GATEWAY_HEADERS="X-Pool-Client: antigravity"
 ```
+Requests then hit `/v1beta/` with the pool key as a Bearer token. Do not set `modelProvider` in `~/.gemini/antigravity-cli/settings.json`. Its Gemini API key mode (`modelProvider: "gemini"` with `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL`) makes the CLI list its own built-in models instead of asking the pool, and the CLI refuses to start while `modelProvider` is set and `GEMINI_API_KEY` is not. An earlier version of this setup selected that mode; the current one clears it.
 
 Smoke-test the full chain with the real CLI:
 ```bash
@@ -196,13 +198,13 @@ agy models
 agy -p "Reply with exactly: pool-ok" --model gemini-3.8-flash-high --output-format json
 ```
 
-To disconnect a client and restore the default Google sign-in, delete the `Antigravity Pool Configuration` block from `~/.zshrc`/`~/.bashrc` (Windows: clear the user-scope variables with `[Environment]::SetEnvironmentVariable('GEMINI_API_KEY', $null, 'User')` and the same for `GOOGLE_GEMINI_BASE_URL`), then remove `modelProvider` from `~/.gemini/antigravity-cli/settings.json`.
+To disconnect a client and restore the default Google sign-in, delete the `Antigravity Pool Configuration` block from `~/.zshrc`/`~/.bashrc` (Windows: clear the user-scope variables with `[Environment]::SetEnvironmentVariable('AGY_LLM_GATEWAY_URL', $null, 'User')` and the same for `AGY_LLM_GATEWAY_API_KEY` and `AGY_LLM_GATEWAY_HEADERS`).
 
 To keep `agy` on its default Google sign-in and reach the pool through a separate command, open "Keep agy on its Google sign-in" on the Setup page instead of running the main setup command. It installs `agy-pool` (`~/.local/bin/agy-pool` on macOS and Linux, `agy-pool.cmd` next to `agy` on Windows):
 ```bash
 curl -sL "https://pool.example.com/setup/antigravity/<one-time link>?mode=command" | bash
 ```
-The pool key goes to `~/.config/codex-pool/agy.env` (mode 600 on Unix), and Gemini API key mode goes to `~/.config/codex-pool/agy-settings.json`. `agy-pool` loads the key and runs `agy --settings ~/.config/codex-pool/agy-settings.json`, which applies to that session only, so `settings.json`, the shell profiles and plain `agy` stay as they are. To rotate the key, run the command again with a new link. If an earlier setup already pointed `agy` at the pool, the installer says so; remove that configuration as described above to give `agy` its Google sign-in back.
+The pool key goes to `~/.config/codex-pool/agy.env` (mode 600 on Unix). `agy-pool` loads those variables and runs `agy --settings ~/.config/codex-pool/agy-settings.json`, whose `modelProvider: null` undoes the API key mode an earlier setup may have left in `settings.json`. Both apply to that session only, so `settings.json`, the shell profiles and plain `agy` stay as they are. To rotate the key, run the command again with a new link. If an earlier setup already pointed `agy` at the pool, the installer says so; remove that configuration as described above to give `agy` its Google sign-in back.
 
 **Google Antigravity account**: open the dashboard, choose "Contribute an account", then press "Google Antigravity". The popup completes the callback automatically. Pasting the callback URL remains available when popups are blocked.
 
@@ -557,7 +559,7 @@ Native-tool endpoints are same-origin relative paths. The `native_tools` map key
 
 OpenCode Go models are namespaced as `opencode-go/<model-id>` (e.g. `opencode-go/longcat-2.0`), matching OpenCode's own config convention. Bare IDs also route to Go unless another provider already claims them (`kimi-k3` is Go-only; bare `mimo-v2.5-pro` stays on Xiaomi, bare `grok-4.6` stays on Grok). Go quota (rolling/weekly/monthly from `GET /zen/go/v1/usage`) is polled every 15 minutes; the weekly window drives routing score. Configure a different endpoint with `UPSTREAM_OPENCODE_GO_BASE`.
 
-Antigravity model names come from Google's live `fetchAvailableModels` response. Use `antigravity/<model-id>` to force this provider. `/api/pool/models`, `/v1/models`, `/v1beta/models`, Pi, Cute Code, and the Codex catalog consume the same registry. Temporary quota exhaustion changes `available_now` without removing a supported model from the catalog.
+Antigravity model names come from Google's live `fetchAvailableModels` response. Use `antigravity/<model-id>` to force this provider. `/api/pool/models`, `/v1/models`, `/v1beta/models`, Pi, Cute Code, and the Codex catalog consume the same registry. Temporary quota exhaustion changes `available_now` without removing a supported model from the catalog. An Antigravity CLI in gateway mode sends `X-Pool-Client: antigravity`; for those requests `/v1beta/models` answers with this catalog alone and every model in it routes to the Antigravity accounts.
 
 ---
 
