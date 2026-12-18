@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -427,24 +428,57 @@ func geminiOnlyModel(model poolModelDescriptor) bool {
 	return len(protocols) > 0
 }
 
-func serveUnifiedGeminiModels(w http.ResponseWriter, pool *poolState) {
+// antigravityGatewayHeader is sent by an Antigravity CLI configured for the
+// pool in gateway mode. The CLI takes the first listed model as its default,
+// so its catalog lists the pool's Antigravity models alone.
+const antigravityGatewayHeader = "X-Pool-Client"
+
+func isAntigravityGatewayRequest(r *http.Request) bool {
+	return r != nil && strings.EqualFold(strings.TrimSpace(r.Header.Get(antigravityGatewayHeader)), "antigravity")
+}
+
+// antigravityGatewayCatalog puts the recommended models first, then the
+// Gemini models ahead of the Claude ones, each group sorted by ID.
+func antigravityGatewayCatalog(catalog []AntigravityCatalogModel) []AntigravityCatalogModel {
+	ordered := append([]AntigravityCatalogModel(nil), catalog...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		left, right := ordered[i], ordered[j]
+		if left.Recommended != right.Recommended {
+			return left.Recommended
+		}
+		leftClaude, rightClaude := isClaudeModel(left.ID), isClaudeModel(right.ID)
+		if leftClaude != rightClaude {
+			return rightClaude
+		}
+		return left.ID < right.ID
+	})
+	return ordered
+}
+
+func serveUnifiedGeminiModels(w http.ResponseWriter, r *http.Request, pool *poolState) {
 	models := make([]map[string]any, 0)
-	for _, model := range modelsForProvider(AccountTypeGemini) {
-		if pool != nil && pool.catalogScoped && pool.countByType(AccountTypeGemini) == 0 {
-			continue
+	gateway := isAntigravityGatewayRequest(r)
+	if !gateway {
+		for _, model := range modelsForProvider(AccountTypeGemini) {
+			if pool != nil && pool.catalogScoped && pool.countByType(AccountTypeGemini) == 0 {
+				continue
+			}
+			if !catalogModelAllowed(pool, AccountTypeGemini, model.ID) {
+				continue
+			}
+			models = append(models, map[string]any{
+				"name": "models/" + model.ID, "displayName": model.DisplayName,
+				"inputTokenLimit": model.ContextWindow, "outputTokenLimit": model.MaxTokens,
+				"supportedGenerationMethods": []string{"generateContent", "streamGenerateContent", "countTokens"},
+			})
 		}
-		if !catalogModelAllowed(pool, AccountTypeGemini, model.ID) {
-			continue
-		}
-		models = append(models, map[string]any{
-			"name": "models/" + model.ID, "displayName": model.DisplayName,
-			"inputTokenLimit": model.ContextWindow, "outputTokenLimit": model.MaxTokens,
-			"supportedGenerationMethods": []string{"generateContent", "streamGenerateContent", "countTokens"},
-		})
 	}
 	var antigravityCatalog []AntigravityCatalogModel
 	if pool != nil {
 		antigravityCatalog = pool.antigravity.models.Models(pool)
+		if gateway {
+			antigravityCatalog = antigravityGatewayCatalog(antigravityCatalog)
+		}
 	}
 	for _, model := range antigravityCatalog {
 		if !catalogModelAllowed(pool, AccountTypeAntigravity, model.ID) {

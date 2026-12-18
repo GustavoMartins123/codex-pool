@@ -72,6 +72,17 @@ func shouldRouteAntigravityModel(rt *antigravityRuntime, model string) bool {
 	return isAntigravityModel(rt, model)
 }
 
+// routesToAntigravity reports whether a request for model belongs to the
+// Antigravity accounts. An Antigravity CLI in gateway mode names the models
+// of its catalog bare, so claude-opus-5-5 would otherwise take the Claude
+// provider's model route.
+func (h *proxyHandler) routesToAntigravity(r *http.Request, model string) bool {
+	if isAntigravityGatewayRequest(r) && h.pool != nil {
+		return isAntigravityModel(h.pool.antigravity, model)
+	}
+	return shouldRouteAntigravityModel(h.pool.antigravity, model)
+}
+
 // antigravityTieredModel maps a client's model id to the Antigravity catalog
 // id. The Antigravity CLI sends the base model with the tier as a thinking
 // level (gemini-4-neon plus thinkingLevel XHIGH for gemini-4-neon-xhigh) and
@@ -600,7 +611,7 @@ func cloneAnyMap(input map[string]any) map[string]any {
 }
 
 func (h *proxyHandler) handleAntigravityProxy(w http.ResponseWriter, r *http.Request, body []byte, requestedModel, conversationID, userID, originID, clientIP, reqID string, routingProfile RoutingProfile) bool {
-	if !shouldRouteAntigravityModel(h.pool.antigravity, requestedModel) {
+	if !h.routesToAntigravity(r, requestedModel) {
 		return false
 	}
 	canonical := antigravityCanonicalModel(h.pool.antigravity, requestedModel)
