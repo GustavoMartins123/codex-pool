@@ -41,7 +41,7 @@ func TestAntigravityCommandSetupKeepsAgyAndInstallsAgyPool(t *testing.T) {
 	}
 	fakeBin := t.TempDir()
 	record := filepath.Join(t.TempDir(), "agy-call")
-	fakeAgy := "#!/bin/bash\nprintf 'key=%s\\nurl=%s\\nargs=%s\\n' \"$GEMINI_API_KEY\" \"$GOOGLE_GEMINI_BASE_URL\" \"$*\" > " + record + "\n"
+	fakeAgy := "#!/bin/bash\nprintf 'key=%s\\nurl=%s\\nheaders=%s\\nlegacy_key=%s\\nargs=%s\\n' \"$AGY_LLM_GATEWAY_API_KEY\" \"$AGY_LLM_GATEWAY_URL\" \"$AGY_LLM_GATEWAY_HEADERS\" \"$GEMINI_API_KEY\" \"$*\" > " + record + "\n"
 	if err := os.WriteFile(filepath.Join(fakeBin, "agy"), []byte(fakeAgy), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -85,10 +85,14 @@ func TestAntigravityCommandSetupKeepsAgyAndInstallsAgyPool(t *testing.T) {
 	}
 	call := string(mustReadFile(t, record))
 	settingsFile := filepath.Join(home, ".config", "codex-pool", "agy-settings.json")
-	if !strings.Contains(call, "key=AIzaSy-pool-v2.") || !strings.Contains(call, "url=http://example.com\n") || !strings.Contains(call, "args=--settings "+settingsFile+" -p hello\n") {
+	// Gateway mode: the wrapper passes the pool key, the pool address and the
+	// request marker, and never the API key mode variables.
+	if !strings.Contains(call, "key=AIzaSy-pool-v2.") || !strings.Contains(call, "url=http://example.com\n") || !strings.Contains(call, "headers=X-Pool-Client: antigravity\n") || !strings.Contains(call, "legacy_key=\n") || !strings.Contains(call, "args=--settings "+settingsFile+" -p hello\n") {
 		t.Fatalf("agy-pool ran agy with:\n%s", call)
 	}
-	if got := string(mustReadFile(t, settingsFile)); !strings.Contains(got, `"modelProvider": "gemini"`) {
+	// --settings merges over agy's own settings.json, so null undoes the API
+	// key mode an earlier pool setup may have selected there.
+	if got := string(mustReadFile(t, settingsFile)); !strings.Contains(got, `"modelProvider": null`) {
 		t.Fatalf("agy-settings.json = %s", got)
 	}
 }

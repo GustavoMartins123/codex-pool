@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -187,7 +188,7 @@ func TestPoolModelDescriptorsUseRelativeNativeToolEndpoints(t *testing.T) {
 func TestUnifiedGeminiCatalogIncludesGeminiAccounts(t *testing.T) {
 	pool := newPoolState([]*Account{{ID: "gemini", Type: AccountTypeGemini}}, false)
 	recorder := httptest.NewRecorder()
-	serveUnifiedGeminiModels(recorder, pool)
+	serveUnifiedGeminiModels(recorder, httptest.NewRequest(http.MethodGet, "/v1beta/models", nil), pool)
 
 	var body struct {
 		Models []struct {
@@ -203,6 +204,54 @@ func TestUnifiedGeminiCatalogIncludesGeminiAccounts(t *testing.T) {
 		}
 	}
 	t.Fatal("Gemini OAuth catalog is absent from the native models endpoint")
+}
+
+func TestUnifiedGeminiCatalogAntigravityGatewayListsOnlyAntigravity(t *testing.T) {
+	t.Parallel()
+
+	rt := newAntigravityRuntime()
+	rt.models.ReplaceAccount("acc", AntigravityAccountSnapshot{
+		FetchedAt: time.Now(),
+		Models: map[string]AntigravityModelInfo{
+			"claude-opus-5-5":       {ID: "claude-opus-5-5", DisplayName: "Claude Opus 5.5"},
+			"gemini-3.8-flash-high": {ID: "gemini-3.8-flash-high", DisplayName: "Gemini 3.8 Flash (High)"},
+			"gemini-4-helium-high":  {ID: "gemini-4-helium-high", DisplayName: "Gemini 4 Helium (High)", Recommended: true},
+		},
+	})
+	pool := newPoolState([]*Account{{ID: "acc", Type: AccountTypeAntigravity}}, false)
+	pool.antigravity = rt
+
+	serve := func(header string) []string {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
+		if header != "" {
+			request.Header.Set(antigravityGatewayHeader, header)
+		}
+		recorder := httptest.NewRecorder()
+		serveUnifiedGeminiModels(recorder, request, pool)
+		var body struct {
+			Models []struct {
+				Name string `json:"name"`
+			} `json:"models"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(body.Models))
+		for _, model := range body.Models {
+			names = append(names, model.Name)
+		}
+		return names
+	}
+
+	// The CLI takes the first listed model as its default.
+	want := []string{"models/gemini-4-helium-high", "models/gemini-3.8-flash-high", "models/claude-opus-5-5"}
+	if got := serve("antigravity"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("gateway catalog = %v, want %v", got, want)
+	}
+	if got := serve(""); !slices.Contains(got, "models/gemini-3.7-flash") || !slices.Contains(got, "models/claude-opus-5-5") {
+		t.Fatalf("unmarked catalog = %v, want the Gemini provider and Antigravity models", got)
+	}
 }
 
 func TestServePoolModelsOmitsCredentials(t *testing.T) {

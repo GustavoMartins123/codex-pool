@@ -21,6 +21,7 @@ func TestProxyHeaderCleanupDropsPoolCredentials(t *testing.T) {
 	h.Set("X-Pool-Canary-Bypass", "1")
 	h.Set("X-Pool-Shadow", "shadow")
 	h.Set("X-Pool-Federation-Node", "node-a")
+	h.Set("X-Pool-Client", "antigravity")
 	h.Set("X-Codex-Pool-Image-Fanout", "1")
 	h.Set("X-Codex-Pool-Image-Fanout-Index", "0")
 	h.Set("X-Codex-Pool-Image-Fanout-Attempt", "1")
@@ -41,6 +42,7 @@ func TestProxyHeaderCleanupDropsPoolCredentials(t *testing.T) {
 		"X-Pool-Canary-Bypass",
 		"X-Pool-Shadow",
 		"X-Pool-Federation-Node",
+		"X-Pool-Client",
 		"X-Codex-Pool-Image-Fanout",
 		"X-Codex-Pool-Image-Fanout-Index",
 		"X-Codex-Pool-Image-Fanout-Attempt",
@@ -112,6 +114,7 @@ func TestProxiedRequestCarriesNoPoolCredentials(t *testing.T) {
 	req.Header.Set("X-Pool-Routing", "balanced")
 	req.Header.Set("X-Pool-Priority", "10")
 	req.Header.Set("X-Pool-Canary-Bypass", "1")
+	req.Header.Set("X-Pool-Client", "antigravity")
 	req.Header.Set("X-Codex-Pool-Image-Fanout", "1")
 	req.Header.Set("X-Codex-Pool-Image-Fanout-Token", "fanout-secret")
 	req.Header.Set("X-Admin-Token", "admin-secret")
@@ -131,6 +134,7 @@ func TestProxiedRequestCarriesNoPoolCredentials(t *testing.T) {
 		"X-Pool-Routing",
 		"X-Pool-Priority",
 		"X-Pool-Canary-Bypass",
+		"X-Pool-Client",
 		"X-Codex-Pool-Image-Fanout",
 		"X-Codex-Pool-Image-Fanout-Token",
 		"X-Admin-Token",

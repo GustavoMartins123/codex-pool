@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,13 +20,13 @@ func TestAntigravityCommandPowerShellInstallsAgyPool(t *testing.T) {
 	}
 	config := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"api_key":"AIzaSy-pool-v2.test","base_url":"http://pool.example","settings_file":"~/.gemini/antigravity-cli/settings.json","settings":{"modelProvider":"gemini"},"env":{"GEMINI_API_KEY":"AIzaSy-pool-v2.test","GOOGLE_GEMINI_BASE_URL":"http://pool.example"}}`))
+		_, _ = w.Write([]byte(`{"api_key":"AIzaSy-pool-v2.test","base_url":"http://pool.example","settings_file":"~/.gemini/antigravity-cli/settings.json","settings":{"modelProvider":null},"env":{"AGY_LLM_GATEWAY_URL":"http://pool.example","AGY_LLM_GATEWAY_API_KEY":"AIzaSy-pool-v2.test","AGY_LLM_GATEWAY_HEADERS":"X-Pool-Client: antigravity"}}`))
 	}))
 	defer config.Close()
 
 	home := t.TempDir()
 	fakeBin := t.TempDir()
-	fakeAgy := "@echo off\r\n> \"%~dp0call.txt\" echo key=%GEMINI_API_KEY%\r\n>> \"%~dp0call.txt\" echo url=%GOOGLE_GEMINI_BASE_URL%\r\n>> \"%~dp0call.txt\" echo args=%*\r\n"
+	fakeAgy := "@echo off\r\n> \"%~dp0call.txt\" echo key=%AGY_LLM_GATEWAY_API_KEY%\r\n>> \"%~dp0call.txt\" echo url=%AGY_LLM_GATEWAY_URL%\r\n>> \"%~dp0call.txt\" echo headers=%AGY_LLM_GATEWAY_HEADERS%\r\n>> \"%~dp0call.txt\" echo args=%*\r\n"
 	if err := os.WriteFile(filepath.Join(fakeBin, "agy.cmd"), []byte(fakeAgy), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestAntigravityCommandPowerShellInstallsAgyPool(t *testing.T) {
 	}
 
 	configDir := filepath.Join(home, ".config", "codex-pool")
-	if got := string(mustReadFile(t, filepath.Join(configDir, "agy.env"))); !strings.Contains(got, "GEMINI_API_KEY=AIzaSy-pool-v2.test") || !strings.Contains(got, "GOOGLE_GEMINI_BASE_URL=http://pool.example") {
+	if got := string(mustReadFile(t, filepath.Join(configDir, "agy.env"))); !strings.Contains(got, "AGY_LLM_GATEWAY_API_KEY=AIzaSy-pool-v2.test") || !strings.Contains(got, "AGY_LLM_GATEWAY_URL=http://pool.example") || strings.Contains(got, "GEMINI_API_KEY") {
 		t.Fatalf("agy.env = %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".gemini")); !os.IsNotExist(err) {
@@ -59,12 +60,18 @@ func TestAntigravityCommandPowerShellInstallsAgyPool(t *testing.T) {
 	}
 	call := string(mustReadFile(t, filepath.Join(fakeBin, "call.txt")))
 	settings := filepath.Join(configDir, "agy-settings.json")
-	for _, want := range []string{"key=AIzaSy-pool-v2.test", "url=http://pool.example", `args=--settings "` + settings + `" -p hello`} {
+	for _, want := range []string{"key=AIzaSy-pool-v2.test", "url=http://pool.example", "headers=X-Pool-Client: antigravity", `args=--settings "` + settings + `" -p hello`} {
 		if !strings.Contains(call, want) {
 			t.Fatalf("agy-pool ran agy with %q, missing %q", call, want)
 		}
 	}
-	if got := string(mustReadFile(t, settings)); !strings.Contains(got, "modelProvider") || !strings.Contains(got, "gemini") {
-		t.Fatalf("agy-settings.json = %q", got)
+	// API key mode would list the CLI's built-in models, and --settings merges
+	// over the user's settings.json, so the file must clear modelProvider.
+	var settingsObject map[string]any
+	if got := string(mustReadFile(t, settings)); json.Unmarshal([]byte(got), &settingsObject) != nil || len(settingsObject) != 1 {
+		t.Fatalf("agy-settings.json = %q, want only modelProvider", got)
+	}
+	if settingsObject["modelProvider"] != nil {
+		t.Fatalf("agy-settings.json modelProvider = %#v, want null", settingsObject["modelProvider"])
 	}
 }

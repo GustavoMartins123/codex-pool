@@ -127,6 +127,38 @@ accounts that are gone or disabled, are dropped when it is loaded.
   account, look different from a single person using the CLI, whatever the
   wire looks like.
 
+## The CLI through the pool
+
+The CLI has two ways to reach the pool, and only one of them shows the pool's
+models. Every pool setup uses the first.
+
+- **Gateway mode.** `AGY_LLM_GATEWAY_URL` and `AGY_LLM_GATEWAY_API_KEY` select
+  it. The CLI sends the key as a Bearer token, which the pool accepts as a
+  Gemini API key credential, and on start-up it fetches
+  `<url>/v1beta/models?pageSize=1000` and lists what came back, taking the
+  first model of that list as its default.
+- **API key mode.** `modelProvider: "gemini"` in `settings.json`, with
+  `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL`, sends the key as
+  `x-goog-api-key`. The CLI then lists its own built-in models and never asks
+  the pool which ones exist, so it offers models the pool's accounts do not
+  have and never learns of new ones. The pool still serves these requests.
+
+`AGY_LLM_GATEWAY_HEADERS` adds `X-Pool-Client: antigravity` to every request of
+a gateway-mode setup. For a marked request the pool answers `/v1beta/models`
+with its Antigravity catalog alone, recommended models first and then the
+Gemini models ahead of the Claude ones, and routes every model of that catalog
+to the Antigravity accounts. Without the mark a catalog model named
+`claude-*` would take the Claude provider's route. Unmarked requests get the
+same answer as before, with the Gemini provider's models first.
+
+Two rules of the CLI shaped the setups. With `modelProvider` set in
+`settings.json` and no `GEMINI_API_KEY`, the CLI refuses to start even in
+gateway mode. And `--settings` merges over `settings.json` instead of
+replacing it. The setups therefore write `modelProvider: null` into
+`settings.json`, and `agy-pool` passes the same value through `--settings`.
+
+Checked against `agy` 1.6.0 (changelist `1046865824`).
+
 ## Moving to a new CLI version
 
 The pool reads the CLI updater manifest at start-up and every 3 hours to learn
@@ -158,7 +190,7 @@ To do it by hand:
    rule still gives the pair the pool already pins.
 3. Capture a few sessions of the official CLI and compare them with what the
    pool sends. Run the CLI signed in with Google, not through the pool: unset
-   `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` and pass
+   `AGY_LLM_GATEWAY_URL`, `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` and pass
    `--settings '{"modelProvider":""}'`. Useful scenarios: start-up plus one
    turn, several turns with `-c`, a turn with sequential tool calls, and a turn
    with parallel tool calls.

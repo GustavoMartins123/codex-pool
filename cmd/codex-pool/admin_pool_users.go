@@ -130,10 +130,13 @@ func (h *proxyHandler) serveConfigDownload(w http.ResponseWriter, r *http.Reques
 			"api_key":       apiKey,
 			"base_url":      baseURL,
 			"settings_file": "~/.gemini/antigravity-cli/settings.json",
-			"settings":      map[string]any{"modelProvider": "gemini"},
+			"settings":      antigravityGatewaySettings,
+			// Gateway mode makes the CLI list the pool's Antigravity catalog
+			// instead of its built-in models; the header marks its requests.
 			"env": map[string]string{
-				"GEMINI_API_KEY":         apiKey,
-				"GOOGLE_GEMINI_BASE_URL": baseURL,
+				"AGY_LLM_GATEWAY_URL":     baseURL,
+				"AGY_LLM_GATEWAY_API_KEY": apiKey,
+				"AGY_LLM_GATEWAY_HEADERS": antigravityGatewayHeader + ": antigravity",
 			},
 		})
 	case "claude":

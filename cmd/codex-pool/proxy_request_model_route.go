@@ -98,7 +98,7 @@ func (h *proxyHandler) handOffModelRoute(w http.ResponseWriter, r *http.Request,
 	// Antigravity owns its complete upstream envelope and protocol conversion.
 	// Handle it before the generic provider translator so every public protocol
 	// consumes the same model registry and quota scheduler.
-	if requestedModel != "" && shouldRouteAntigravityModel(h.pool.antigravity, requestedModel) {
+	if requestedModel != "" && h.routesToAntigravity(r, requestedModel) {
 		if !h.enforcePolicy(w, admission, func() error { return admission.CheckProvider(AccountTypeAntigravity) }) {
 			return bodyBytes, true
 		}

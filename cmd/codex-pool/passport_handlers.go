@@ -73,6 +73,11 @@ func parsePoolCredentialWithSecret(r *http.Request, secret string) (identity str
 	if geminiKey == "" {
 		geminiKey = r.URL.Query().Get("key")
 	}
+	if geminiKey == "" {
+		// An Antigravity CLI in gateway mode has no API key header and sends
+		// its gateway key as a Bearer token.
+		geminiKey = strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	}
 	if identity, issuedAt, ok = pooltoken.ParseGeminiAPIKey(secret, geminiKey); ok {
 		return identity, issuedAt, "gemini_api_key", true
 	}

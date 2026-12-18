@@ -69,7 +69,7 @@ func (h *proxyHandler) admitProxyRequest(w http.ResponseWriter, r *http.Request,
 		serveUnifiedOpenAIModels(w, h.catalogPool(userID))
 		return nil, nil, nil, false
 	case admission.EarlyResponseGeminiModels:
-		serveUnifiedGeminiModels(w, h.catalogPool(userID))
+		serveUnifiedGeminiModels(w, r, h.catalogPool(userID))
 		return nil, nil, nil, false
 	}
 	grantState := newGrantRequestState()
