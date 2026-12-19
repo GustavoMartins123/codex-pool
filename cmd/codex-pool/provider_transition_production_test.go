@@ -138,7 +138,7 @@ func TestAntigravityTransitionHTTPErrorMatrix(t *testing.T) {
 						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 					}
 					calls++
-					body, _ := io.ReadAll(req.Body)
+					body := readAntigravityTestBody(t, req)
 					status, payload := strictAntigravityTransitionStatus(body, scenario.name)
 					return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload)), Request: req}, nil
 				}),

@@ -56,7 +56,7 @@ func TestAntigravityCLISmokeChain(t *testing.T) {
 	upstreamModel := ""
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		body := readAntigravityTestBody(t, r)
 		var envelope struct {
 			Model string `json:"model"`
 		}
@@ -613,7 +613,8 @@ func TestAntigravityGatewayModeChain(t *testing.T) {
 		var envelope struct {
 			Model string `json:"model"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&envelope)
+		body := readAntigravityTestBody(t, r)
+		_ = json.Unmarshal(body, &envelope)
 		mu.Lock()
 		upstreamCalls[r.URL.Path]++
 		upstreamModels[envelope.Model] = true

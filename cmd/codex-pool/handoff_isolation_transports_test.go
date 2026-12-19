@@ -79,11 +79,7 @@ func testAuthenticatedTransportIsolation(t *testing.T, recovering bool) {
 			_, _ = io.WriteString(w, `{}`)
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Error(err)
-			return
-		}
+		body := readAntigravityTestBody(t, r)
 		captured <- string(body)
 		answer := answerFor(string(body))
 		w.Header().Set("Content-Type", "text/event-stream")

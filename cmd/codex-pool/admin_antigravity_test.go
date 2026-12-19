@@ -489,7 +489,7 @@ func TestAntigravityTrajectoryACLRunsOncePerAccountAndNeverBlocks(t *testing.T) 
 		var aclUAs []string
 		var genTrajectoryIDs []string
 		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			raw, _ := io.ReadAll(req.Body)
+			raw := readAntigravityTestBody(t, req)
 			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
 				var body struct {
 					TrajectoryID string `json:"trajectoryId"`
