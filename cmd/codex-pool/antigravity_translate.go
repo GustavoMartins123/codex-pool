@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -1150,8 +1151,26 @@ func (h *proxyHandler) doAntigravityRequest(ctx context.Context, incoming http.H
 			query.Set("alt", "sse")
 			u.RawQuery = query.Encode()
 		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(prepared.Body))
+		body := prepared.Body
+		compressed := false
+		if operation == "streamGenerateContent" {
+			var buffer bytes.Buffer
+			writer := gzip.NewWriter(&buffer)
+			if _, err := writer.Write(body); err != nil {
+				_ = writer.Close()
+				return nil, fmt.Errorf("compress Antigravity request: %w", err)
+			}
+			if err := writer.Close(); err != nil {
+				return nil, fmt.Errorf("compress Antigravity request: %w", err)
+			}
+			body = buffer.Bytes()
+			compressed = true
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 		provider.SetAuthHeaders(req, account)
+		if compressed {
+			req.Header.Set("Content-Encoding", "gzip")
+		}
 		transport := h.antigravityRoundTripper(account)
 		return transport.RoundTrip(req)
 	}
