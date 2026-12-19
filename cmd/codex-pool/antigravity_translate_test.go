@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -14,6 +16,27 @@ import (
 	"codex-pool-proxy/internal/jsonvalue"
 	"codex-pool-proxy/internal/wire"
 )
+
+func readAntigravityTestBody(t *testing.T, req *http.Request) []byte {
+	t.Helper()
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Header.Get("Content-Encoding") != "gzip" {
+		return raw
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
 
 func decodeMap(t *testing.T, raw []byte) map[string]any {
 	t.Helper()

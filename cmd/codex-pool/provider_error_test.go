@@ -154,7 +154,7 @@ func TestAntigravityRetriesInputLimitWithCompactedBody(t *testing.T) {
 			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 			}
-			raw, _ := io.ReadAll(req.Body)
+			raw := readAntigravityTestBody(t, req)
 			calls++
 			requestSizes = append(requestSizes, len(raw))
 			if calls == 1 {

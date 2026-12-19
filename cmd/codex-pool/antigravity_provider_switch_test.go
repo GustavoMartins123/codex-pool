@@ -47,7 +47,7 @@ func TestConversationSwitchCodexToAntigravity(t *testing.T) {
 			}, nil
 		}
 		if strings.Contains(req.URL.Host, "example") {
-			reqBody, _ := io.ReadAll(req.Body)
+			reqBody := readAntigravityTestBody(t, req)
 			var root map[string]any
 			_ = json.Unmarshal(reqBody, &root)
 			requestMap, _ := root["request"].(map[string]any)

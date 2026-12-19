@@ -158,6 +158,9 @@ func (b antigravitySessionBoot) internal(ctx context.Context, method string, pay
 		return nil
 	}
 	b.provider.SetAuthHeaders(req, b.account)
+	if method == "fetchUserInfo" {
+		req.Header.Set("User-Agent", antigravityUserInfoUserAgent(b.provider.antigravityRuntime()))
+	}
 	return b.send(req)
 }
 

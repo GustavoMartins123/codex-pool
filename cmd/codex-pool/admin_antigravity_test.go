@@ -50,7 +50,7 @@ func TestAntigravityAddUsesConfiguredOAuthIdentity(t *testing.T) {
 	if got := antigravityOAuthClientSecret(); got != "test-client-secret" {
 		t.Fatalf("client secret = %q", got)
 	}
-	wantUA := "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1046865824; auth_method=consumer)"
+	wantUA := "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1046865824; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)"
 	if got := antigravityUserAgent(newAntigravityRuntime()); got != wantUA {
 		t.Fatalf("user agent = %q, want %q", got, wantUA)
 	}
@@ -61,7 +61,7 @@ func TestAntigravityUserAgentMatchesOfficialCLI(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CLIENT_CL", "")
 
 	rt := newAntigravityRuntime()
-	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1046865824; auth_method=consumer)" {
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1046865824; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)" {
 		t.Fatalf("default UA = %q", got)
 	}
 
@@ -73,20 +73,20 @@ func TestAntigravityUserAgentMatchesOfficialCLI(t *testing.T) {
 	if err := rt.versions.Refresh(context.Background(), manifest.Client(), manifest.URL, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1046865824; auth_method=consumer)" {
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/1.6.0 (aidev_client; os_type=linux; arch=amd64; cl=1046865824; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)" {
 		t.Fatalf("pinned UA drifted after unpaired manifest refresh: %q", got)
 	}
 
 	// Explicit env override with both version and CL updates the pair cleanly.
 	t.Setenv("ANTIGRAVITY_CLIENT_VERSION", "9.9.9")
 	t.Setenv("ANTIGRAVITY_CLIENT_CL", "1040000000")
-	if got := antigravityUserAgent(rt); got != "antigravity/cli/9.9.9 (aidev_client; os_type=linux; arch=amd64; cl=1040000000; auth_method=consumer)" {
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/9.9.9 (aidev_client; os_type=linux; arch=amd64; cl=1040000000; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)" {
 		t.Fatalf("override UA = %q", got)
 	}
 
 	// Explicit version override without CL must omit a stale CL number.
 	t.Setenv("ANTIGRAVITY_CLIENT_CL", "")
-	if got := antigravityUserAgent(rt); got != "antigravity/cli/9.9.9 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)" {
+	if got := antigravityUserAgent(rt); got != "antigravity/cli/9.9.9 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)" {
 		t.Fatalf("version-only override UA = %q", got)
 	}
 }
@@ -489,7 +489,7 @@ func TestAntigravityTrajectoryACLRunsOncePerAccountAndNeverBlocks(t *testing.T) 
 		var aclUAs []string
 		var genTrajectoryIDs []string
 		transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			raw, _ := io.ReadAll(req.Body)
+			raw := readAntigravityTestBody(t, req)
 			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
 				var body struct {
 					TrajectoryID string `json:"trajectoryId"`

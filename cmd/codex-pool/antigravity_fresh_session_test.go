@@ -30,7 +30,7 @@ func TestAntigravityStartsFreshNativeSessionOnEachEntry(t *testing.T) {
 			if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 			}
-			body, _ := io.ReadAll(req.Body)
+			body := readAntigravityTestBody(t, req)
 			var envelope map[string]any
 			if err := json.Unmarshal(body, &envelope); err != nil {
 				t.Fatalf("upstream payload: %v", err)

@@ -170,6 +170,10 @@ func TestAntigravitySessionBootReplaysAgyStartupBeforeFirstGenerate(t *testing.T
 			if record.method != http.MethodPost || metadata["ideType"] != "ANTIGRAVITY" {
 				t.Fatalf("loadCodeAssist = %+v", record)
 			}
+		case "fetchUserInfo":
+			if !strings.Contains(record.userAgent, "datacollection_opt_in=false") || strings.Contains(record.userAgent, "telemetry_force_disabled=true") {
+				t.Fatalf("fetchUserInfo User-Agent = %q", record.userAgent)
+			}
 		default:
 			if record.method != http.MethodPost || record.body["project"] != "aicode-consumers" || !strings.Contains(record.userAgent, "(aidev_client;") || record.contentType != "application/json" {
 				t.Fatalf("%s = %+v", record.call, record)

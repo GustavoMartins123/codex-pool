@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -9,6 +12,45 @@ import (
 	"testing"
 	"time"
 )
+
+func TestAntigravityStreamRequestUsesGzipEncoding(t *testing.T) {
+	daily, _ := url.Parse("https://daily.example")
+	production, _ := url.Parse("https://prod.example")
+	var gotEncoding string
+	var gotBody []byte
+	handler := &proxyHandler{transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		gotEncoding = request.Header.Get("Content-Encoding")
+		gotBody, _ = io.ReadAll(request.Body)
+		return antigravityTestResponse(http.StatusOK, `{"response":{}}`), nil
+	})}
+	response, err := handler.doAntigravityRequest(context.Background(), nil, &Account{AccessToken: "token"}, NewAntigravityProvider(daily, production), antigravityPreparedRequest{
+		Body:      []byte(`{"hello":"world"}`),
+		Operation: "streamGenerateContent",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if gotEncoding != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", gotEncoding)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(gotBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(decoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["hello"] != "world" {
+		t.Fatalf("decoded body = %s", decoded)
+	}
+}
 
 func TestAntigravityRequestFallsBackToProductionAfterDailyRateLimit(t *testing.T) {
 	daily, _ := url.Parse("https://daily.example")

@@ -148,9 +148,17 @@ func decodeAntigravityPublicOAuthValue(encoded []byte) string {
 func antigravityUserAgent(rt *antigravityRuntime) string {
 	version, cl := antigravityClientIdentity(rt)
 	if cl != "" {
-		return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; cl=%s; auth_method=consumer)", version, cl)
+		return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; cl=%s; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)", version, cl)
 	}
-	return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)", version)
+	return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; auth_method=consumer; datacollection_opt_in=false; telemetry_force_disabled=true)", version)
+}
+
+func antigravityUserInfoUserAgent(rt *antigravityRuntime) string {
+	version, cl := antigravityClientIdentity(rt)
+	if cl != "" {
+		return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; cl=%s; auth_method=consumer; datacollection_opt_in=false)", version, cl)
+	}
+	return fmt.Sprintf("antigravity/cli/%s (aidev_client; os_type=linux; arch=amd64; auth_method=consumer; datacollection_opt_in=false)", version)
 }
 
 // antigravityClientIdentity returns a consistent (version, cl) pair. The CLI

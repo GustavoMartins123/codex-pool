@@ -40,7 +40,7 @@ func TestAntigravityTransitionRecoveryRetriesOnce(t *testing.T) {
 					if strings.HasSuffix(req.URL.Path, ":writeTrajectoryAcls") {
 						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`)), Request: req}, nil
 					}
-					body, _ := io.ReadAll(req.Body)
+					body := readAntigravityTestBody(t, req)
 					var root map[string]any
 					if err := json.Unmarshal(body, &root); err != nil {
 						t.Fatal(err)
